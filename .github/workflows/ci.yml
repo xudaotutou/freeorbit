@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install wasmtime (pinned)
+        run: |
+          V=48.0.11
+          curl -sSfL "https://github.com/bytecodealliance/wasmtime/releases/download/v$V/wasmtime-v$V-x86_64-linux.tar.xz" \
+            | tar -xJ -C /usr/local/bin --strip-components=1 "wasmtime-v$V-x86_64-linux/wasmtime"
+
+      - name: Install wasm-tools (import audit)
+        run: |
+          V=1.264.0
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$V/wasm-tools-$V-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$V-x86_64-linux/wasm-tools"
+
+      - name: Build the kernel and run the offline suite
+        run: make test
+
+      - name: Audit the kernel's imports
+        run: make check-imports

@@ -1,0 +1,182 @@
+#!/bin/sh
+# freeorbit — the harness loop. It owns transport, the transcript and the meter, and
+# decides nothing about the task: every step is compiled by the MoonBit kernel into a
+# typed action, and model text is never spliced into this script's own shell.
+set -eu
+
+VERSION="0.1.0"
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ORBIT_WASMTIME=${ORBIT_WASMTIME:-wasmtime}
+ORBIT_KERNEL=${ORBIT_KERNEL:-$SELF_DIR/../dist/orbit-kernel.wasm}
+ORBIT_HOME=${ORBIT_HOME:-$PWD/.orbit}
+ORBIT_MODEL=${ORBIT_MODEL:-gpt-4o-mini}
+ORBIT_API_BASE=${ORBIT_API_BASE:-https://api.openai.com/v1}
+ORBIT_CTX_LIMIT=${ORBIT_CTX_LIMIT:-128000}
+ORBIT_MAX_TURNS=${ORBIT_MAX_TURNS:-40}
+ORBIT_TOOL_OUTPUT_MAX=${ORBIT_TOOL_OUTPUT_MAX:-24000}
+ORBIT_MOCK=${ORBIT_MOCK:-}
+
+die() { printf 'orbit: %s\n' "$*" >&2; exit 1; }
+
+kernel() {
+  [ -f "$ORBIT_KERNEL" ] || die "kernel not found at $ORBIT_KERNEL (run make kernel)"
+  "$ORBIT_WASMTIME" run "$ORBIT_KERNEL" "$@"
+}
+
+usage() {
+  cat <<'EOF'
+usage: orbit <command> [args]
+
+  run <task>     run an agent loop on the task in the current directory
+  prompt         print the model-facing system prompt (from the kernel)
+  version        print the component versions
+  doctor         check the runtime this machine provides
+
+environment:
+  ORBIT_MODEL, ORBIT_API_BASE, ORBIT_API_KEY   the model endpoint
+  ORBIT_KERNEL, ORBIT_WASMTIME                 the kernel wasm and its runtime
+  ORBIT_HOME                                   session directory (default ./.orbit)
+  ORBIT_CTX_LIMIT, ORBIT_MAX_TURNS             budget shown on the meter
+  ORBIT_MOCK=<file>                            replay scripted model replies (tests)
+EOF
+}
+
+doctor() {
+  printf 'wasmtime: %s\n' "$("$ORBIT_WASMTIME" --version 2>/dev/null || echo missing)"
+  printf 'kernel:   %s\n' "$ORBIT_KERNEL"
+  kernel version
+  # The kernel is only allowed standard WASI imports; show them so drift is visible.
+  if command -v wasm-tools >/dev/null 2>&1; then
+    printf 'imports:  %s\n' "$(wasm-tools print "$ORBIT_KERNEL" | grep -c '(import' || true)"
+  fi
+}
+
+ctx_tokens() {
+  # A deliberately cheap meter: bytes/4 over the transcript, which is what the model
+  # is resent each turn. The kernel makes the pruning decision from this number.
+  bytes=$(wc -c < "$ORBIT_HOME/transcript.json" | tr -d ' ')
+  echo $((bytes / 4))
+}
+
+model_reply() {
+  turn=$1
+  if [ -n "$ORBIT_MOCK" ]; then
+    [ -f "$ORBIT_MOCK" ] || die "mock file not found: $ORBIT_MOCK"
+    sed -n "${turn}p" "$ORBIT_MOCK"
+    return 0
+  fi
+  [ -n "${ORBIT_API_KEY:-}" ] || die "ORBIT_API_KEY is not set (or use ORBIT_MOCK=<file>)"
+  body=$(jq -nc --arg model "$ORBIT_MODEL" --slurpfile msgs "$ORBIT_HOME/transcript.json" \
+    '{model: $model, messages: $msgs[0]}')
+  resp=$(curl -sS --max-time 300 -X POST "$ORBIT_API_BASE/chat/completions" \
+    -H "Authorization: Bearer $ORBIT_API_KEY" -H 'content-type: application/json' \
+    -d "$body") || die "the model request failed"
+  out=$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty')
+  if [ -z "$out" ]; then
+    printf 'orbit: the model returned no content; response head: %s\n' \
+      "$(printf '%s' "$resp" | head -c 400)" >&2
+    return 1
+  fi
+  printf '%s' "$out"
+}
+
+append_msg() {
+  role=$1 content=$2
+  tmp="$ORBIT_HOME/.transcript.tmp"
+  jq -c --arg role "$role" --arg content "$content" '. + [{role: $role, content: $content}]' \
+    "$ORBIT_HOME/transcript.json" > "$tmp" && mv "$tmp" "$ORBIT_HOME/transcript.json"
+}
+
+apply_memory() {
+  keep=$1
+  tmp="$ORBIT_HOME/.transcript.tmp"
+  jq -c --argjson keep "$keep" \
+    'if length <= ($keep + 1) then . else [.[0]] + .[-$keep:] end' \
+    "$ORBIT_HOME/transcript.json" > "$tmp" && mv "$tmp" "$ORBIT_HOME/transcript.json"
+}
+
+truncate_output() {
+  # Keep the head and the tail: the beginning says what ran, the end says how it failed.
+  f=$1 max=$2
+  size=$(wc -c < "$f" | tr -d ' ')
+  if [ "$size" -le "$max" ]; then
+    cat "$f"
+    return 0
+  fi
+  half=$((max / 2))
+  head -c "$half" "$f"
+  printf '\n…[%s bytes omitted; full output in %s]…\n' "$((size - max))" "$f"
+  tail -c "$half" "$f"
+}
+
+run_agent() {
+  task=$1
+  mkdir -p "$ORBIT_HOME/log/outputs"
+  [ -f "$ORBIT_HOME/transcript.json" ] || \
+    jq -nc --arg sys "$(kernel prompt)" --arg task "$task" \
+      '[{role: "system", content: $sys}, {role: "user", content: $task}]' \
+      > "$ORBIT_HOME/transcript.json"
+
+  turn=0
+  while [ "$turn" -lt "$ORBIT_MAX_TURNS" ]; do
+    turn=$((turn + 1))
+    reply=$(model_reply "$turn") || exit 1
+    req=$(jq -nc --argjson turn "$turn" --argjson ctx "$(ctx_tokens)" \
+      --argjson limit "$ORBIT_CTX_LIMIT" --arg reply "$reply" \
+      '{turn: $turn, ctx_tokens: $ctx, ctx_limit: $limit, reply: $reply}')
+    action=$(kernel step "$req") || die "the kernel rejected the step"
+    kind=$(printf '%s' "$action" | jq -r '.action')
+
+    case $kind in
+      exec)
+        shell=$(printf '%s' "$action" | jq -r '.shell')
+        timeout_s=$(printf '%s' "$action" | jq -r '.timeout_s')
+        keep=$(printf '%s' "$action" | jq -r '.memory.keep // 0')
+        out_file="$ORBIT_HOME/log/outputs/t$(printf '%03d' "$turn").txt"
+        printf '$ %s\n' "$shell" > "$out_file"
+        set +e
+        timeout "${timeout_s}s" bash -lc "$shell" >> "$out_file" 2>&1
+        rc=$?
+        set -e
+        if [ "$rc" -eq 124 ]; then
+          printf '[killed after %ss timeout]\n' "$timeout_s" >> "$out_file"
+        fi
+        append_msg assistant "$(printf '%s' "$action" | jq -c '{action: .action, shell: .shell, timeout_s: .timeout_s}')"
+        append_msg user "$(printf '%s\n[exit %s]' "$(truncate_output "$out_file" "$ORBIT_TOOL_OUTPUT_MAX")" "$rc")"
+        printf '[orbit] turn %s exec (exit %s, %ss) ctx %s/%s\n' "$turn" "$rc" "$timeout_s" "$(ctx_tokens)" "$ORBIT_CTX_LIMIT" >&2
+        if [ "$keep" -gt 0 ]; then
+          apply_memory "$keep"
+          printf '[orbit] kernel pruned context to the last %s messages\n' "$keep" >&2
+        fi
+        ;;
+      done)
+        summary=$(printf '%s' "$action" | jq -r '.summary')
+        printf '{"turns": %s, "summary": %s}\n' "$turn" "$(printf '%s' "$summary" | jq -Rs .)" \
+          > "$ORBIT_HOME/log/result.json"
+        printf '%s\n' "$summary"
+        return 0
+        ;;
+      retry)
+        reason=$(printf '%s' "$action" | jq -r '.reason')
+        append_msg user "[harness] the step was rejected — $reason"
+        printf '[orbit] turn %s rejected: %s\n' "$turn" "$reason" >&2
+        ;;
+      *)
+        die "unknown action from the kernel: $kind"
+        ;;
+    esac
+  done
+  die "stopped after $ORBIT_MAX_TURNS turns without finishing"
+}
+
+cmd=${1:-}
+[ -n "$cmd" ] || { usage; exit 2; }
+shift || true
+case $cmd in
+  run) [ $# -ge 1 ] || die "run needs a task"; run_agent "$*" ;;
+  prompt) kernel prompt ;;
+  version) printf 'freeorbit %s\n' "$VERSION"; kernel version ;;
+  doctor) doctor ;;
+  -h|--help|help) usage ;;
+  *) usage; exit 2 ;;
+esac

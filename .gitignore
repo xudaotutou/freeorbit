@@ -1,0 +1,6 @@
+.orbit/
+dist/
+kernel/_build/
+kernel/.mooncakes/
+*.wasm
+!docs/*.wasm
