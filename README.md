@@ -146,10 +146,10 @@ podman run --rm -it --userns=keep-id \
   -v "$PWD:/work:z" -e ORBIT_API_KEY -e ORBIT_MODEL \
   freeorbit:dev run "inspect this repository"
 
-# the no-Rust reference runtime, same image:
+# the no-Rust reference runtime, same image (the entrypoint is orbitd, so override it):
 podman run --rm -it --userns=keep-id -v "$PWD:/work:z" \
-  -e ORBIT_API_KEY -e ORBIT_MODEL freeorbit:dev \
-  /usr/local/bin/orbit run "inspect this repository"
+  -e ORBIT_API_KEY -e ORBIT_MODEL --entrypoint /usr/local/bin/orbit freeorbit:dev \
+  run "inspect this repository"
 ```
 
 The image is Debian slim + `wasmtime` + `orbitd` + both components (~180 MB); it runs as

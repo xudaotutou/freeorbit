@@ -102,4 +102,4 @@ jobs:
         run: |
           docker build -f container/Containerfile -t freeorbit:ci .
           docker run --rm freeorbit:ci version
-          docker run --rm freeorbit:ci /usr/local/bin/orbit version
+          docker run --rm --entrypoint /usr/local/bin/orbit freeorbit:ci version
