@@ -10,16 +10,21 @@ around both. No Rust toolchain to deploy, no daemon, no custom host.
 
 ```
 [ VPS host ]
-  └── Podman container, rootless            ← boundary: namespaces, cgroups, fs, network
+  └── Podman container, rootless          ← boundary: namespaces, cgroups, fs, network
         │
-        ├── driver: orbit (POSIX sh)        ← loop, sessions, meter, model HTTP, exec
+        ├── runtime A: orbit (POSIX sh)    ← reference path: loop, sessions, meter, exec
+        │     └── wasmtime run --invoke ...  (stock CLI, no embedding, one process per step)
         │
-        └── wasmtime run --invoke ...       ← stock runtime, no embedding
-              │
-              └── orbit-kernel.component.wasm   (MoonBit → component)
-                    world orbit-kernel { export api }
-                    step(turn: u32, ctx-tokens: u32, ctx-limit: u32, reply: string) -> string
+        └── runtime B: orbitd (Rust)       ← embedded host (ADR 0002, in progress)
+              └── Component in-process     (one warm instance, typed calls, no wave encoding)
+                    │
+                    └── orbit-kernel.component.wasm   (MoonBit → component)
+                          world orbit-kernel { export api }
+                          step(turn: u32, ctx-tokens: u32, ctx-limit: u32, reply: string) -> string
 ```
+
+Both runtimes load the **same** component and the same typed contract; they differ only in
+who serves the imports and where the loop lives.
 
 ## The typed boundary
 
@@ -87,6 +92,8 @@ make kernel          # compile + embed + component-new -> dist/orbit-kernel.comp
 make bindings        # regenerate kernel/gen + kernel/world after editing the WIT
 make test            # 34 offline checks: component ABI, validation, loops, budget, resume, fleet
 make check-imports   # assert the component imports nothing non-WASI
+make host            # build orbitd, the embedded Rust host (first build compiles wasmtime)
+make host-run        # load the component in-process and call it
 make image           # rootless container image
 ```
 

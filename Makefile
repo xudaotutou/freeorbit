@@ -8,7 +8,7 @@ COMPONENT := $(DIST)/orbit-kernel.component.wasm
 GEN_WASM := kernel/_build/wasm/release/build/gen/gen.wasm
 WIT := kernel/wit
 
-.PHONY: all kernel bindings test check-imports clean image
+.PHONY: all kernel bindings test check-imports clean image host host-run
 
 all: kernel
 
@@ -33,6 +33,14 @@ test: kernel
 
 check-imports: kernel
 	@sh scripts/check_imports.sh
+
+# The embedded Rust host (ADR 0002): loads the same component in-process and calls its
+# typed interface, with no wasmtime CLI and no wave encoding in between.
+host: kernel
+	cd host && cargo build --release
+
+host-run: host
+	cd host && ./target/release/orbitd ../$(COMPONENT)
 
 image: kernel
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .

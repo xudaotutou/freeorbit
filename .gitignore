@@ -1,6 +1,7 @@
+!docs/*.wasm
+*.wasm
 .orbit/
 dist/
-kernel/_build/
+host/target/
 kernel/.mooncakes/
-*.wasm
-!docs/*.wasm
+kernel/_build/
