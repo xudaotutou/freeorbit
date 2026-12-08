@@ -169,6 +169,31 @@ check "every fleet session finished" "4" \
   "$(jq -r .status "$work5"/.orbit/sessions/*/meta.json | grep -c done)"
 check "fleet reported a spend" "yes" "$(grep -q 'spend \$' "$TMP/fleet.out" && echo yes || echo no)"
 
+# ---- a session moves between nodes: ship, adopt, resume ------------------------------
+# Two "nodes" are two ORBIT_HOME roots with nothing shared but the bundle.
+nodeA=$TMP/nodeA && nodeB=$TMP/nodeB && work=$TMP/nodes && mkdir -p "$nodeA" "$nodeB" "$work"
+cat > "$TMP/moves1.txt" <<'MOCK'
+{"action":"exec","shell":"printf stage1 > a.txt","timeout_s":5}
+MOCK
+# The mock is indexed by global turn, so the second node's script starts at line 2.
+cat > "$TMP/moves2.txt" <<'MOCK'
+{"action":"exec","shell":"true","timeout_s":1}
+{"action":"exec","shell":"printf stage2 > b.txt","timeout_s":5}
+{"action":"done","summary":"finished on the second node"}
+MOCK
+(cd "$work" && ORBIT_MOCK="$TMP/moves1.txt" ORBIT_HOME="$nodeA/.orbit" ORBIT_MAX_TURNS=1 \
+  "$ORBIT" run --session job-7 "start" >/dev/null 2>&1 || true)
+(cd "$work" && ORBIT_HOME="$nodeA/.orbit" "$ORBIT" ship job-7 "$TMP/job-7.tar.gz" > "$TMP/ship.out")
+check "ship bundles only the session" "job-7/" "$(tar -tzf "$TMP/job-7.tar.gz" | head -1)"
+(cd "$work" && ORBIT_HOME="$nodeB/.orbit" "$ORBIT" adopt "$TMP/job-7.tar.gz" > "$TMP/adopt.out")
+check "adopt lands the session on the other node" "job-7" "$(cat "$TMP/adopt.out" | sed 's/^adopted //')"
+(cd "$work" && ORBIT_MOCK="$TMP/moves2.txt" ORBIT_HOME="$nodeB/.orbit" \
+  "$ORBIT" run --session job-7 "continue" > "$TMP/moves.out" 2>/dev/null)
+check "the moved session continues where it stopped" "3" "$(jq -r .turns "$nodeB/.orbit/sessions/job-7/meta.json")"
+check "the moved session finishes its work" "finished on the second node" "$(cat "$TMP/moves.out")"
+check "the first node's turn is still in the moved transcript" "yes" \
+  "$(jq -r '[.[] | select(.content | test("stage1"))] | length > 0 | if . then "yes" else "no" end' "$nodeB/.orbit/sessions/job-7/transcript.json")"
+
 # ---- a turn-budget stop is reported, not silently swallowed -------------------------
 work6=$TMP/work6 && mkdir -p "$work6"
 printf '{"action":"exec","shell":"true","timeout_s":1}\n' > "$TMP/mock6.txt"

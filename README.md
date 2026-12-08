@@ -177,8 +177,25 @@ sessions/<id>/log/outputs/tNNN.txt full tool output per turn
 sessions/<id>/log/result.json      final summary
 ```
 
-The session is a plain directory, so a run can be copied to another node and continued
-with `--session`.
+The session is a plain directory, so a run can be moved between nodes and continue there:
+
+```bash
+# on node A: stop where you like, then ship the session state
+orbit ship night-1 night-1.tar.gz
+
+# on node B: adopt it and keep going, with the same transcript and spend
+orbit adopt night-1.tar.gz
+orbit run --session night-1 "continue"
+```
+
+What travels is **session state** (transcript, meta, tool logs); the project tree is the
+volume you mount into both nodes, and the shell runtime's `--budget-file` / the driver's
+shared spend file is how a fleet keeps one budget across them. The embedded runtime
+(`orbitd`) keeps the same layout under `ORBIT_SESSION`, so the two are interchangeable for
+a hand-off.
+
+That is the current multi-VPS story in whole: no scheduler, no service discovery — a
+directory and a bundle. Placement is on the roadmap.
 
 ## Commands
 
@@ -186,6 +203,8 @@ with `--session`.
 orbit run [--session <id>] [--task-file <f>] <task>   run or resume a session
 orbit sessions                                        list sessions
 orbit show <id>                                       a session's record and result
+orbit ship <id> [file]                                bundle a session for another node
+orbit adopt <file>                                    unpack a bundle into this node
 orbit fleet --tasks <dir> [--parallel N]              one session per *.task file
 orbit kernel <prompt|version|step>                    talk to the component directly
 orbit prompt | version | doctor

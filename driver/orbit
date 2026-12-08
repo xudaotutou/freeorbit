@@ -97,6 +97,8 @@ usage: orbit <command> [args]
   sessions                list sessions under $ORBIT_HOME
   show <id>               show a session's record, spend and result
   fleet --tasks <dir>     run every <dir>/*.task as its own session, in parallel
+  ship <id> [file]        bundle a session for another node (default: <id>.orbit.tar.gz)
+  adopt <file>            unpack a session bundle into this node's $ORBIT_HOME
   prompt                  print the model-facing system prompt (from the kernel)
   version                 print the component versions
   doctor                  check the runtime this machine provides
@@ -419,6 +421,24 @@ case $cmd in
     [ -n "$sid" ] || sid=$(new_session_id)
     [ -n "$task" ] || [ -f "$(session_dir "$sid")/transcript.json" ] || die "run needs a task"
     run_session "$sid" "$task"
+    ;;
+  ship)
+    [ $# -ge 1 ] || die "ship needs a session id"
+    sid=$1
+    bundle=${2:-$sid.orbit.tar.gz}
+    [ -d "$(session_dir "$sid")" ] || die "no such session: $sid"
+    # A session is a plain directory, so a bundle is all another node needs. The bundle is
+    # built from the session root so paths inside stay relative.
+    tar -czf "$bundle" -C "$SESSIONS" "$sid"
+    printf 'shipped %s -> %s (%s bytes)\n' "$sid" "$bundle" "$(wc -c < "$bundle" | tr -d ' ')"
+    ;;
+  adopt)
+    [ $# -ge 1 ] || die "adopt needs a bundle path"
+    bundle=$1
+    [ -f "$bundle" ] || die "bundle not found: $bundle"
+    mkdir -p "$SESSIONS"
+    tar -xzf "$bundle" -C "$SESSIONS"
+    printf 'adopted %s\n' "$(tar -tzf "$bundle" | head -1 | cut -d/ -f1)"
     ;;
   sessions)
     [ -d "$SESSIONS" ] || { echo "no sessions under $SESSIONS"; exit 0; }
