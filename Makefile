@@ -7,8 +7,12 @@ CORE := $(DIST)/orbit-kernel.core.wasm
 COMPONENT := $(DIST)/orbit-kernel.component.wasm
 GEN_WASM := kernel/_build/wasm/release/build/gen/gen.wasm
 WIT := kernel/wit
+AGENT_CORE := $(DIST)/orbit-agent.core.wasm
+AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
+AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
+AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check-imports clean image host host-run
+.PHONY: all kernel bindings test check-imports clean image host host-run host-test host-agent
 
 all: kernel
 
@@ -21,11 +25,16 @@ kernel:
 	$(WASMTOOLS) component embed $(WIT) $(GEN_WASM) --encoding utf16 --output $(CORE)
 	$(WASMTOOLS) component new $(CORE) --output $(COMPONENT)
 	@printf 'built %s (%s bytes)\n' "$(COMPONENT)" "$$(wc -c < $(COMPONENT) | tr -d ' ')"
+	$(WASMTOOLS) component embed $(AGENT_WIT) $(AGENT_WASM) --encoding utf16 --output $(AGENT_CORE)
+	$(WASMTOOLS) component new $(AGENT_CORE) --output $(AGENT_COMPONENT)
+	@printf 'built %s (%s bytes)\n' "$(AGENT_COMPONENT)" "$$(wc -c < $(AGENT_COMPONENT) | tr -d ' ')"
 
 # Regenerate the typed bindings after editing kernel/wit/world.wit.
 bindings:
 	cd kernel && $(WITBINDGEN) moonbit wit/world.wit --out-dir . \
 		--ignore-module-file --project-name freeorbit/kernel
+	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
+		--ignore-module-file --project-name freeorbit/kernel --gen-dir gen-agent
 	@sh scripts/gen-abi-shim.sh
 
 test: kernel
@@ -40,7 +49,15 @@ host: kernel
 	cd host && cargo build --release
 
 host-run: host
-	cd host && ./target/release/orbitd ../$(COMPONENT)
+	cd host && ./target/release/orbitd smoke ../$(COMPONENT)
+
+# The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
+# scripted model, so it runs in CI without a key.
+host-test: kernel host
+	@sh tests/host_tests.sh
+
+host-agent: host
+	cd host && ORBIT_AGENT_COMPONENT=../$(AGENT_COMPONENT) ./target/release/orbitd run "$(TASK)"
 
 image: kernel
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .

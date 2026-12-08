@@ -1,0 +1,52 @@
+package freeorbit:agent@0.1.0;
+
+/// OS capabilities the guest cannot perform itself, injected as typed imports.
+/// The guest decides when and how to use them; the host only makes them possible.
+interface executor {
+    record exec-result {
+        exit-code: u32,
+        output: string,
+    }
+
+    /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
+    /// how long a command deserves instead of polling against a fixed cutoff.
+    execute: func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+}
+
+/// The agent's working memory, as the agent wants it. Read, then write back what to keep:
+/// no fixed-threshold compactor decides this for the model.
+interface memory {
+    /// The conversation so far, as a JSON array of {role, content} messages.
+    read: func() -> string;
+    /// Replace the conversation with exactly this array.
+    write: func(transcript: string) -> result<_, string>;
+}
+
+/// One model completion. The host owns transport, retries and usage accounting; it
+/// decides nothing about the conversation.
+interface llm {
+    complete: func(messages: string) -> result<string, string>;
+}
+
+/// Bounds the host sets: they limit what the agent may spend, not how it should work.
+interface config {
+    record settings {
+        max-turns: u32,
+        context-limit: u32,
+    }
+
+    current: func() -> settings;
+}
+
+interface agent {
+    /// The whole agent: loop until the task is done and return the summary.
+    run: func(task: string) -> result<string, string>;
+}
+
+world orbit-agent {
+    import executor;
+    import memory;
+    import llm;
+    import config;
+    export agent;
+}

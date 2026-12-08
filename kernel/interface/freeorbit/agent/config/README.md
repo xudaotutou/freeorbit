@@ -1,0 +1,1 @@
+Bounds the host sets: they limit what the agent may spend, not how it should work.

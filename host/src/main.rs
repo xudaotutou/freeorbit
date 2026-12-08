@@ -1,39 +1,41 @@
-//! orbitd — the embedded FreeOrbit host.
+//! orbitd — the FreeOrbit host.
 //!
-//! For now it proves the embedding: it loads the kernel component, instantiates it with
-//! stock WASI only, and calls the typed interface. The executor/memory/llm imports and a
-//! warm per-session loop are ADR 0002's next step.
+//! Two runtimes live here:
+//! * `smoke` loads the pure kernel component and calls its typed interface (embedding).
+//! * `run`   loads the agent component, serves its `executor` / `memory` / `llm` /
+//!   `config` imports, and lets the guest own the whole loop (ADR 0002).
+//!
+//! The host provides capabilities only. It does not decide how to solve the task, what
+//! to remember, or how long a command may run.
 
-use anyhow::Result;
-use wasmtime::component::{Component, Linker};
-use wasmtime::error::Context as _;
-use wasmtime::{Engine, Store};
+use std::path::PathBuf;
 
-wasmtime::component::bindgen!({
-    path: "../kernel/wit",
-    world: "orbit-kernel",
-});
+mod agent_host;
+mod kernel_host;
 
-fn main() -> Result<()> {
-    let kernel = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "../dist/orbit-kernel.component.wasm".to_string());
-    let engine = Engine::default();
-    let component = Component::from_file(&engine, &kernel)
-        .with_context(|| format!("loading the kernel component at {kernel}"))?;
-    let linker: Linker<()> = Linker::new(&engine);
-    let mut store = Store::new(&engine, ());
-    let api = OrbitKernel::instantiate(&mut store, &component, &linker)?;
+fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap_or_else(|| "smoke".to_string());
+    match mode.as_str() {
+        "smoke" => kernel_host::smoke(args.next()),
+        "run" => {
+            let task = args.collect::<Vec<_>>().join(" ");
+            if task.trim().is_empty() {
+                anyhow::bail!("usage: orbitd run <task>");
+            }
+            agent_host::run(&task)
+        }
+        "version" => {
+            println!("orbitd {} (embedded wasmtime host)", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        other => anyhow::bail!("unknown mode {other}: expected smoke, run or version"),
+    }
+}
 
-    println!("version: {}", api.interface0.call_version(&mut store)?);
-    let prompt = api.interface0.call_prompt(&mut store)?;
-    println!("prompt: {} bytes", prompt.len());
-
-    let reply = r#"{"action":"exec","shell":"ls -la","timeout_s":30}"#;
-    let action = api.interface0.call_step(&mut store, 1, 100, 1000, reply)?;
-    println!("step: {action}");
-
-    let rejected = api.interface0.call_step(&mut store, 2, 10, 1000, "Sure, I will run ls.")?;
-    println!("rejected: {rejected}");
-    Ok(())
+/// Where a session keeps its state; `ORBIT_SESSION` or `./.orbit/session`.
+pub fn session_dir() -> PathBuf {
+    std::env::var_os("ORBIT_SESSION")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".orbit/session"))
 }

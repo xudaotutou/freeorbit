@@ -1,0 +1,6 @@
+import {
+  "freeorbit/kernel/agent" @agent,
+}
+
+// The generated FFI uses inline wasm helpers the wasm backend warns about by design.
+warnings = "-44"

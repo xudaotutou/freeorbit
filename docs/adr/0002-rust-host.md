@@ -1,6 +1,7 @@
 # ADR 0002 — an embedded Rust host, and a guest that owns the whole loop
 
-Status: proposed (next milestone). Builds on [ADR 0001](0001-kernel-boundary.md).
+Status: accepted and implemented in v0.4 for the agent runtime; the pure kernel runtime
+remains as the no-Rust path. Builds on [ADR 0001](0001-kernel-boundary.md).
 
 ## Context
 
@@ -105,6 +106,22 @@ Bad, and accepted:
   the reference, and the offline suite runs both.
 - The guest is trusted to end its own loop: a hung or looping guest needs a host-side turn
   and wall-clock budget, which the host enforces around `run`.
+
+## Implementation notes (v0.4)
+
+Built as specified, with three details the plan left open:
+
+- **`wasi:http` stayed out.** `llm.complete` is a synchronous import whose host
+  implementation makes the HTTP call (via `curl` today, a client library later). Same
+  reason as above: the guest cannot await an async import yet.
+- **`timeout(1)` executes the deadline**, the same primitive the shell driver uses, so the
+  host needs no signal handling or libc for it. The guest still chooses the timeout value.
+- **Two components, not one.** `orbit-agent` (imports + `run`) is the embedded runtime;
+  `orbit-kernel` (pure `step`/`prompt`/`version`) stays for the shell driver and for
+  testing the protocol without a host. They share `kernel/src` for the logic that both use.
+
+`make host-test` proves the guest loop offline: scripted model, real `bash` commands, a
+transcript the guest rewrites, and a typed failure when the turn budget is exhausted.
 
 ## Alternatives rejected
 

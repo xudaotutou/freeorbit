@@ -71,5 +71,5 @@ jobs:
       - name: Build the component
         run: make kernel
 
-      - name: Build and run the embedded host against it
-        run: make host-run
+      - name: Build the agent component and run the embedded runtime's tests
+        run: make host-test
