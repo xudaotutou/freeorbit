@@ -105,7 +105,7 @@ make check-imports   # assert the component imports nothing non-WASI
 make host            # build orbitd, the embedded Rust host (first build compiles wasmtime)
 make host-run        # load the pure kernel in-process and call it
 make host-test       # the agent runtime's offline suite: the guest owns the loop
-make host-agent TASK="write a hello world"   # run one task with the embedded runtime
+make host-agent TASK="write a hello world" WORKDIR=$PWD   # run one task (WORKDIR = where commands run)
 make image           # rootless container image
 ```
 

@@ -56,8 +56,11 @@ host-run: host
 host-test: kernel host
 	@sh tests/host_tests.sh
 
+# Run one task with the embedded runtime. WORKDIR is where the agent's commands run.
+WORKDIR ?= $(CURDIR)
 host-agent: host
-	cd host && ORBIT_AGENT_COMPONENT=../$(AGENT_COMPONENT) ./target/release/orbitd run "$(TASK)"
+	@ORBIT_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) ORBIT_WORKDIR=$(WORKDIR) \
+		host/target/release/orbitd run "$(TASK)"
 
 image: kernel
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .
