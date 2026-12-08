@@ -26,6 +26,7 @@ kernel:
 bindings:
 	cd kernel && $(WITBINDGEN) moonbit wit/world.wit --out-dir . \
 		--ignore-module-file --project-name freeorbit/kernel
+	@sh scripts/gen-abi-shim.sh
 
 test: kernel
 	@sh tests/run_tests.sh
