@@ -1,25 +1,42 @@
-# FreeOrbit container: stock wasmtime, the kernel wasm, and a POSIX shell. No Rust, no
-# custom host, no daemon. Rootless Podman supplies the OS boundary around all of it.
-FROM alpine:3.20 AS wasmtime-fetch
+# FreeOrbit container: both runtimes, stock wasmtime, no daemon.
+# Rootless Podman supplies the OS boundary around all of it.
+#
+#   orbitd   — embedded wasmtime host; the guest owns the loop (agent component)
+#   orbit    — POSIX sh reference runtime; no Rust needed (pure kernel component)
+#
+# Debian slim rather than Alpine because the shipped orbitd is glibc-linked; building
+# orbitd for musl would shrink this image further.
+FROM debian:stable-slim AS wasmtime-fetch
 ARG WASMTIME_VERSION=48.0.11
 ARG TARGET=x86_64-linux
-RUN apk add --no-cache curl xz
+RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 RUN curl -sSfL \
       "https://github.com/bytecodealliance/wasmtime/releases/download/v${WASMTIME_VERSION}/wasmtime-v${WASMTIME_VERSION}-${TARGET}.tar.xz" \
     | tar -xJ -C /usr/local/bin --strip-components=1 \
         "wasmtime-v${WASMTIME_VERSION}-${TARGET}/wasmtime"
 
-FROM alpine:3.20
-RUN apk add --no-cache bash curl jq ca-certificates \
-    && adduser -D -u 1000 orbit \
-    && mkdir -p /work && chown orbit /work
+FROM debian:stable-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash curl jq ca-certificates procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 orbit \
+    && mkdir -p /work /opt/freeorbit && chown orbit /work
+
 COPY --from=wasmtime-fetch /usr/local/bin/wasmtime /usr/local/bin/wasmtime
-COPY dist/orbit-kernel.component.wasm /opt/freeorbit/orbit-kernel.wasm
+COPY host/target/release/orbitd /usr/local/bin/orbitd
+COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
+COPY dist/orbit-kernel.component.wasm /opt/freeorbit/orbit-kernel.component.wasm
 COPY driver/orbit /usr/local/bin/orbit
-RUN chmod +x /usr/local/bin/orbit
-ENV ORBIT_KERNEL=/opt/freeorbit/orbit-kernel.wasm \
-    ORBIT_WASMTIME=/usr/local/bin/wasmtime
+RUN chmod +x /usr/local/bin/orbit /usr/local/bin/orbitd
+
+ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
+    ORBIT_KERNEL=/opt/freeorbit/orbit-kernel.component.wasm \
+    ORBIT_WASMTIME=/usr/local/bin/wasmtime \
+    ORBIT_SESSION=/work/.orbit/session
+
 USER 1000
 WORKDIR /work
-ENTRYPOINT ["orbit"]
-CMD ["--help"]
+# Default to the embedded runtime; `orbit` is one PATH lookup away.
+ENTRYPOINT ["orbitd"]
+CMD ["version"]
