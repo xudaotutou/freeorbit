@@ -1,19 +1,25 @@
 #!/bin/sh
-# The kernel must import standard WASI preview1 and nothing else. This is the invariant
-# that lets stock wasmtime (no custom host, no Rust) run it.
+# The kernel is a WebAssembly component that imports nothing but WASI, so the stock
+# wasmtime CLI can run it with no custom host and no embedding: that is the invariant
+# the whole deployment rests on. Catch drift here instead of at runtime.
 set -eu
-KERNEL=${ORBIT_KERNEL:-dist/orbit-kernel.wasm}
+KERNEL=${ORBIT_KERNEL:-dist/orbit-kernel.component.wasm}
 [ -f "$KERNEL" ] || { echo "kernel not found: $KERNEL" >&2; exit 1; }
-if command -v wasm-tools >/dev/null 2>&1; then
-  imports=$(wasm-tools print "$KERNEL" | sed -n 's/.*(import "\([^"]*\)".*/\1/p' | sort -u)
-else
-  echo "wasm-tools not installed; skipping the import audit" >&2
-  exit 0
+command -v wasm-tools >/dev/null 2>&1 || { echo "wasm-tools not installed; skipping" >&2; exit 0; }
+if ! wasm-tools component wit "$KERNEL" >/dev/null 2>&1; then
+  echo "$KERNEL is not a WebAssembly component" >&2
+  exit 1
 fi
-bad=$(printf '%s\n' "$imports" | grep -v '^wasi_snapshot_preview1$' | grep -v '^$' || true)
+imports=$(wasm-tools component wit "$KERNEL" | sed -n 's/^  import \(.*\);/\1/p')
+bad=$(printf '%s\n' "$imports" | grep -v '^wasi:' | grep -v '^$' || true)
 if [ -n "$bad" ]; then
-  echo "the kernel imports non-WASI modules:" >&2
+  echo "the kernel imports non-WASI interfaces:" >&2
   printf '  %s\n' $bad >&2
   exit 1
 fi
-printf 'kernel imports standard WASI only: %s\n' "$(printf '%s' "$imports" | tr '\n' ' ')"
+if [ -n "$imports" ]; then
+  printf 'kernel imports WASI only: %s\n' "$(printf '%s' "$imports" | tr '\n' ' ')"
+else
+  printf 'kernel is a component with no imports (pure), interface: %s\n' \
+    "$(wasm-tools component wit "$KERNEL" | sed -n 's/^  export \(.*\);/\1/p' | tr '\n' ' ')"
+fi

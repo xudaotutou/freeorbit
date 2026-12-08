@@ -1,10 +1,10 @@
 #!/bin/sh
-# Offline tests: the kernel against stock wasmtime, and the full loop against a scripted
-# model. No network, no model API, no container needed.
+# Offline tests: the component against stock wasmtime, and the full loop against a
+# scripted model. No network, no model API, no container needed.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-KERNEL=${ORBIT_KERNEL:-$ROOT/dist/orbit-kernel.wasm}
+KERNEL=${ORBIT_KERNEL:-$ROOT/dist/orbit-kernel.component.wasm}
 WASMTIME=${ORBIT_WASMTIME:-wasmtime}
 ORBIT=$ROOT/driver/orbit
 TMP=$(mktemp -d)
@@ -13,19 +13,32 @@ fails=0
 
 ok()   { printf 'ok   %s\n' "$1"; }
 bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
-check() { # name, expected, actual
-  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi
-}
-k() { "$WASMTIME" run "$KERNEL" "$@"; }
-
-step() { k step "$1"; }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 [ -f "$KERNEL" ] || { echo "kernel missing: $KERNEL (run make kernel)"; exit 1; }
+k() { "$ORBIT" kernel "$@"; }
+step() { k step "$1" "$2" "$3" "$4"; }
 
-# ---- the kernel is only allowed standard WASI ---------------------------------------
+# ---- the kernel is a component that imports only WASI --------------------------------
 if command -v wasm-tools >/dev/null 2>&1; then
-  mods=$(wasm-tools print "$KERNEL" | sed -n 's/.*(import "\([^"]*\)".*/\1/p' | sort -u | tr '\n' ' ')
-  check "imports are standard WASI only" "wasi_snapshot_preview1 " "$mods"
+  wit=$(wasm-tools component wit "$KERNEL")
+  case $wit in
+    *'world root {'*) ok "kernel is a WebAssembly component" ;;
+    *) bad "kernel is not a component" ;;
+  esac
+  case $wit in
+    *'freeorbit:kernel/api@0.1.0'*) ok "the component exports the typed orbit interface" ;;
+    *) bad "the component does not export freeorbit:kernel/api" ;;
+  esac
+  case $wit in
+    *'import '*)
+      case $(printf '%s' "$wit" | sed -n 's/^  import \(.*\);/\1/p' | grep -v '^wasi:' | head -1) in
+        '') ok "the component imports WASI only" ;;
+        *) bad "the component imports a non-WASI interface" ;;
+      esac
+      ;;
+    *) ok "the component imports nothing at all (pure)" ;;
+  esac
 fi
 
 # ---- prompt and version --------------------------------------------------------------
@@ -35,72 +48,134 @@ case $prompt in
   *) bad "prompt does not state the wire protocol" ;;
 esac
 case $(k version) in
-  *wasi-preview1*) ok "version names the runtime contract" ;;
+  *component*) ok "version names the runtime contract" ;;
   *) bad "version line unexpected" ;;
 esac
 
 # ---- typed action compilation --------------------------------------------------------
-out=$(step '{"ctx_tokens":100,"ctx_limit":1000,"reply":"{\"action\":\"exec\",\"shell\":\"ls -la\",\"timeout_s\":30}"}')
+out=$(step 1 100 1000 '{"action":"exec","shell":"ls -la","timeout_s":30}')
 check "exec compiles" "exec" "$(printf '%s' "$out" | jq -r .action)"
 check "exec keeps timeout" "30" "$(printf '%s' "$out" | jq -r .timeout_s)"
-check "exec has no memory hint when context is small" "null" "$(printf '%s' "$out" | jq -r '.memory // null')"
+check "no memory hint on a small context" "null" "$(printf '%s' "$out" | jq -r '.memory // null')"
 
-out=$(step '{"ctx_tokens":950,"ctx_limit":1000,"reply":"{\"action\":\"exec\",\"shell\":\"echo hi\"}"}')
+out=$(step 9 950 1000 '{"action":"exec","shell":"echo hi"}')
 check "memory pressure adds a keep hint" "12" "$(printf '%s' "$out" | jq -r .memory.keep)"
 check "missing timeout defaults" "120" "$(printf '%s' "$out" | jq -r .timeout_s)"
 
-out=$(step '{"ctx_tokens":1,"ctx_limit":10,"reply":"{\"action\":\"exec\",\"shell\":\"x\",\"timeout_s\":999999}"}')
+out=$(step 1 1 10 '{"action":"exec","shell":"x","timeout_s":999999}')
 check "timeout is clamped to the maximum" "86400" "$(printf '%s' "$out" | jq -r .timeout_s)"
 
-out=$(step '{"ctx_tokens":1,"ctx_limit":10,"reply":"Sure, I will run ls now."}')
+out=$(step 1 1 10 'Sure, I will run ls now.')
 check "prose reply is rejected, not guessed at" "retry" "$(printf '%s' "$out" | jq -r .action)"
 check "rejection is typed" "not-json" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
-out=$(step '{"ctx_tokens":1,"ctx_limit":10,"reply":"{\"action\":\"exec\",\"shell\":\"\"}"}')
+out=$(step 1 1 10 '{"action":"exec","shell":""}')
 check "empty shell is rejected" "empty-shell" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
-out=$(step '{"ctx_tokens":1,"ctx_limit":10,"reply":"{\"action\":\"exec\"}"}')
+out=$(step 1 1 10 '{"action":"exec"}')
 check "missing shell is rejected" "missing-shell" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
-out=$(step '{"ctx_tokens":1,"ctx_limit":10,"reply":"{\"action\":\"done\",\"summary\":\"finished\"}"}')
+out=$(step 1 1 10 '{"action":"done","summary":"finished"}')
 check "done compiles" "done" "$(printf '%s' "$out" | jq -r .action)"
+
+# ---- the typed boundary survives awkward bytes ---------------------------------------
+quote_reply=$(jq -nc --arg sh "echo \"it's fine\" > q.txt" '{action: "exec", shell: $sh, timeout_s: 5}')
+out=$(step 7 10 1000 "$quote_reply")
+check "quotes in a shell survive the component ABI" "exec" "$(printf '%s' "$out" | jq -r .action)"
+check "the shell came back byte for byte" "echo \"it's fine\" > q.txt" \
+  "$(printf '%s' "$out" | jq -r .shell)"
+out=$(step 7 10 1000 '{"action":"done","summary":"写入了中文文件"}')
+check "utf-8 crosses the boundary intact" "写入了中文文件" "$(printf '%s' "$out" | jq -r .summary)"
 
 # ---- the full loop against a scripted model ------------------------------------------
 work=$TMP/work && mkdir -p "$work"
-mock=$TMP/mock.txt
-cat > "$mock" <<'MOCK'
+cat > "$TMP/mock.txt" <<'MOCK'
 {"action":"exec","shell":"printf 'hello from the kernel\n' > out.txt","timeout_s":10}
 {"action":"exec","shell":"cat out.txt","timeout_s":5}
 {"action":"done","summary":"wrote out.txt with a greeting"}
 MOCK
-( cd "$work" && ORBIT_MOCK="$mock" ORBIT_HOME="$work/.orbit" "$ORBIT" run "write a greeting" \
-    > "$TMP/stdout" 2> "$TMP/stderr" )
+(cd "$work" && ORBIT_MOCK="$TMP/mock.txt" ORBIT_HOME="$work/.orbit" "$ORBIT" run "write a greeting" \
+  > "$TMP/stdout" 2> "$TMP/stderr")
 check "loop wrote the file the model asked for" "hello from the kernel" "$(cat "$work/out.txt")"
 check "loop reports the summary on stdout" "wrote out.txt with a greeting" "$(cat "$TMP/stdout")"
-check "loop recorded the turn count" "3" "$(jq -r .turns "$work/.orbit/log/result.json")"
-check "tool output was recorded" "6" "$(jq -r 'length' "$work/.orbit/transcript.json")"
+check "loop recorded the turn count" "3" "$(jq -r .turns "$work/.orbit/sessions"/*/meta.json)"
+check "the session is marked done" "done" "$(jq -r .status "$work/.orbit/sessions"/*/meta.json)"
 
 # ---- a rejected step is fed back, and the loop recovers ------------------------------
 work2=$TMP/work2 && mkdir -p "$work2"
-mock2=$TMP/mock2.txt
-cat > "$mock2" <<'MOCK'
+cat > "$TMP/mock2.txt" <<'MOCK'
 I think I should look at the files first.
 {"action":"exec","shell":"printf recovered > r.txt","timeout_s":5}
 {"action":"done","summary":"recovered after a rejected step"}
 MOCK
-( cd "$work2" && ORBIT_MOCK="$mock2" ORBIT_HOME="$work2/.orbit" "$ORBIT" run "recover" \
-    > /dev/null 2> "$TMP/stderr2" )
-check "the model's prose reply was fed back as a typed rejection" \
-  "yes" "$(jq -r '[.[] | select(.content | test("the step was rejected"))] | length > 0 | if . then "yes" else "no" end' "$work2/.orbit/transcript.json")"
+(cd "$work2" && ORBIT_MOCK="$TMP/mock2.txt" ORBIT_HOME="$work2/.orbit" "$ORBIT" run "recover" \
+  > /dev/null 2> "$TMP/stderr2")
+t=$(ls "$work2"/.orbit/sessions/*/transcript.json | head -1)
+check "the prose reply was fed back as a typed rejection" "yes" \
+  "$(jq -r '[.[] | select(.content | test("the step was rejected"))] | length > 0 | if . then "yes" else "no" end' "$t")"
 check "the loop recovered after the rejection" "recovered" "$(cat "$work2/r.txt")"
 
-# ---- a budget stop is reported, not silently swallowed -------------------------------
+# ---- cost and budget ----------------------------------------------------------------
 work3=$TMP/work3 && mkdir -p "$work3"
-printf '{"action":"exec","shell":"true","timeout_s":1}\n' > "$TMP/mock3.txt"
-for i in 1 2 3 4; do printf '{"action":"exec","shell":"true","timeout_s":1}\n' >> "$TMP/mock3.txt"; done
+cat > "$TMP/mock3.txt" <<'MOCK'
+{"action":"exec","shell":"true","timeout_s":1}
+{"action":"exec","shell":"true","timeout_s":1}
+{"action":"done","summary":"should not get here"}
+MOCK
 set +e
-( cd "$work3" && ORBIT_MOCK="$TMP/mock3.txt" ORBIT_HOME="$work3/.orbit" ORBIT_MAX_TURNS=2 \
-    "$ORBIT" run "never ends" > /dev/null 2>&1 )
+(cd "$work3" && ORBIT_MOCK="$TMP/mock3.txt" ORBIT_HOME="$work3/.orbit" \
+  ORBIT_PRICE_IN=1000 ORBIT_PRICE_OUT=1000 ORBIT_MAX_COST=0.000001 \
+  "$ORBIT" run "never finishes" > /dev/null 2> "$TMP/stderr3")
+rc=$?
+set -e
+check "a budget stop fails the run" "1" "$rc"
+check "the budget stop names the spend" "yes" \
+  "$(grep -q 'reached the budget' "$TMP/stderr3" && echo yes || echo no)"
+
+# ---- sessions resume after a stop ----------------------------------------------------
+work4=$TMP/work4 && mkdir -p "$work4"
+# The mock is indexed by global turn, so one script spans the stop and the resume.
+cat > "$TMP/mock4.txt" <<'MOCK'
+{"action":"exec","shell":"printf one > a.txt","timeout_s":5}
+{"action":"exec","shell":"printf two > b.txt","timeout_s":5}
+{"action":"done","summary":"resumed and finished"}
+MOCK
+(cd "$work4" && ORBIT_MOCK="$TMP/mock4.txt" ORBIT_HOME="$work4/.orbit" ORBIT_MAX_TURNS=1 \
+  "$ORBIT" run --session resume-me "start" >/dev/null 2>&1 || true)
+(cd "$work4" && ORBIT_MOCK="$TMP/mock4.txt" ORBIT_HOME="$work4/.orbit" \
+  "$ORBIT" run --session resume-me "continue" > "$TMP/stdout4" 2>/dev/null)
+check "a resumed session keeps its old turns" "3" "$(jq -r .turns "$work4/.orbit/sessions/resume-me/meta.json")"
+check "a resumed session finishes the work" "resumed and finished" "$(cat "$TMP/stdout4")"
+check "the resumed session kept both files" "true" \
+  "$([ -f "$work4/a.txt" ] && [ -f "$work4/b.txt" ] && echo true || echo false)"
+
+# ---- fleet runs many sessions on one host under one budget --------------------------
+tasks=$TMP/tasks && mkdir -p "$tasks"
+i=1
+while [ $i -le 4 ]; do
+  printf 'task %s\n' "$i" > "$tasks/t$i.task"
+  i=$((i + 1))
+done
+cat > "$TMP/mockfleet.txt" <<'MOCK'
+{"action":"exec","shell":"printf ok > done.txt","timeout_s":5}
+{"action":"done","summary":"fleet task finished"}
+MOCK
+work5=$TMP/work5 && mkdir -p "$work5"
+(cd "$work5" && ORBIT_MOCK="$TMP/mockfleet.txt" ORBIT_HOME="$work5/.orbit" \
+  ORBIT_BUDGET_FILE="$work5/budget" \
+  "$ORBIT" fleet --tasks "$tasks" --parallel 2 > "$TMP/fleet.out" 2>/dev/null)
+check "fleet ran every task as its own session" "4" "$(ls "$work5/.orbit/sessions" | wc -l | tr -d ' ')"
+check "every fleet session finished" "4" \
+  "$(jq -r .status "$work5"/.orbit/sessions/*/meta.json | grep -c done)"
+check "fleet reported a spend" "yes" "$(grep -q 'spend \$' "$TMP/fleet.out" && echo yes || echo no)"
+
+# ---- a turn-budget stop is reported, not silently swallowed -------------------------
+work6=$TMP/work6 && mkdir -p "$work6"
+printf '{"action":"exec","shell":"true","timeout_s":1}\n' > "$TMP/mock6.txt"
+for i in 1 2 3 4; do printf '{"action":"exec","shell":"true","timeout_s":1}\n' >> "$TMP/mock6.txt"; done
+set +e
+(cd "$work6" && ORBIT_MOCK="$TMP/mock6.txt" ORBIT_HOME="$work6/.orbit" ORBIT_MAX_TURNS=2 \
+  "$ORBIT" run "never ends" > /dev/null 2>&1)
 rc=$?
 set -e
 check "exhausting the turn budget is a failure exit" "1" "$rc"

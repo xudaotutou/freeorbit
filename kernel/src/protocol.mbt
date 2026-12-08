@@ -1,6 +1,9 @@
-// The wire protocol between the driver and the kernel. Everything crossing this
-// boundary is parsed into typed values and validated here, so the driver never has
-// to trust, splice or re-parse model text.
+// The agent logic. It is an ordinary MoonBit library so it can be unit-tested without
+// a component, and the generated package is a thin ABI shim over it.
+//
+// Nothing here trusts the model. The reply is parsed into typed values, validated and
+// compiled into one canonical action; every rejection is a typed reason the loop feeds
+// back to the model, never something the driver has to guess about.
 
 const MAX_SHELL : Int = 8192
 const MAX_SUMMARY : Int = 4096
@@ -38,7 +41,7 @@ fn parse_json(s : String) -> Json? {
   }
 }
 
-/// One JSON object out of typed fields, so escaping is the JSON library's job.
+/// One JSON object out of typed fields, so escaping stays the JSON library's job.
 fn emit(fields : Map[String, Json]) -> String {
   Json::object(fields).stringify()
 }
@@ -74,8 +77,8 @@ fn emit_exec(shell : String, timeout_s : Int, keep : Int) -> String {
 }
 
 /// How many messages to keep, given how full the context is. A pure function of the
-/// meter: the kernel advises, the driver applies, and no fixed threshold decides for
-/// the model in advance.
+/// meter: the kernel advises, the driver applies, and no fixed threshold decided in
+/// advance for the model.
 fn memory_keep(ctx_tokens : Int, ctx_limit : Int) -> Int {
   if ctx_limit <= 0 || ctx_tokens <= 0 {
     return 0
@@ -104,24 +107,10 @@ fn clamp_timeout(raw : Int?) -> Int {
   }
 }
 
-/// Compile the model's envelope into the canonical action the driver executes.
-/// Every rejection is a typed reason fed back to the model, never a driver guess.
-pub fn step(request_json : String) -> String {
-  let outer = match parse_json(request_json) {
-    Some(j) => j
-    None => return emit_error("bad-request", "the step request was not valid JSON")
-  }
-  let ctx_tokens = match field_int(outer, "ctx_tokens") {
-    Some(n) => n
-    None => 0
-  }
-  let ctx_limit = match field_int(outer, "ctx_limit") {
-    Some(n) => n
-    None => 0
-  }
-  let reply = match field_str(outer, "reply") {
-    Some(s) => s
-    None => return emit_error("bad-request", "the step request had no reply field")
+/// Compile the model's envelope into the canonical action for this turn.
+pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> String {
+  if turn <= 0 {
+    return emit_error("bad-turn", "the turn number must be positive")
   }
   if reply.length() == 0 {
     return emit_error("empty-reply", "reply with one JSON object as the protocol describes")
@@ -169,5 +158,5 @@ pub fn step(request_json : String) -> String {
 }
 
 pub fn version_line() -> String {
-  "freeorbit-kernel 0.1.0 (wasi-preview1, no custom host imports)"
+  "freeorbit-kernel 0.2.0 (component model, wasi-preview2)"
 }

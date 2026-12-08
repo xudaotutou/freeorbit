@@ -1,26 +1,37 @@
 MOON ?= moon
 WASMTOOLS ?= wasm-tools
+WITBINDGEN ?= wit-bindgen
 PODMAN ?= podman
 DIST := dist
-KERNEL := kernel/_build/wasm/release/build/src/src.wasm
+CORE := $(DIST)/orbit-kernel.core.wasm
+COMPONENT := $(DIST)/orbit-kernel.component.wasm
+GEN_WASM := kernel/_build/wasm/release/build/gen/gen.wasm
+WIT := kernel/wit
 
-.PHONY: all kernel test check-imports clean image
+.PHONY: all kernel bindings test check-imports clean image
 
 all: kernel
 
+# The kernel is a MoonBit WebAssembly component: wit-bindgen supplies the ABI, the
+# compiler emits core wasm, and wasm-tools turns it into a component whose typed
+# interface wasmtime can call without a custom host.
 kernel:
 	cd kernel && $(MOON) build --target wasm --release
 	@mkdir -p $(DIST)
-	@cp $(KERNEL) $(DIST)/orbit-kernel.wasm
-	@printf 'built %s/orbit-kernel.wasm (%s bytes)\n' "$(DIST)" "$$(wc -c < $(DIST)/orbit-kernel.wasm | tr -d ' ')"
+	$(WASMTOOLS) component embed $(WIT) $(GEN_WASM) --encoding utf16 --output $(CORE)
+	$(WASMTOOLS) component new $(CORE) --output $(COMPONENT)
+	@printf 'built %s (%s bytes)\n' "$(COMPONENT)" "$$(wc -c < $(COMPONENT) | tr -d ' ')"
 
-# The kernel may import standard WASI only. A custom host import would mean the design
-# has drifted: stock wasmtime cannot serve it, so catch it here rather than at runtime.
-check-imports: kernel
-	@sh scripts/check_imports.sh
+# Regenerate the typed bindings after editing kernel/wit/world.wit.
+bindings:
+	cd kernel && $(WITBINDGEN) moonbit wit/world.wit --out-dir . \
+		--ignore-module-file --project-name freeorbit/kernel
 
 test: kernel
 	@sh tests/run_tests.sh
+
+check-imports: kernel
+	@sh scripts/check_imports.sh
 
 image: kernel
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .

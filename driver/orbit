@@ -1,13 +1,13 @@
 #!/bin/sh
-# freeorbit — the harness loop. It owns transport, the transcript and the meter, and
-# decides nothing about the task: every step is compiled by the MoonBit kernel into a
-# typed action, and model text is never spliced into this script's own shell.
+# freeorbit — the harness loop. It owns transport, sessions, the transcript and the
+# meter, and decides nothing about the task: every step is compiled by the MoonBit
+# kernel into a typed action, and model text is never spliced into this script's shell.
 set -eu
 
-VERSION="0.1.0"
+VERSION="0.3.0"
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ORBIT_WASMTIME=${ORBIT_WASMTIME:-wasmtime}
-ORBIT_KERNEL=${ORBIT_KERNEL:-$SELF_DIR/../dist/orbit-kernel.wasm}
+ORBIT_KERNEL=${ORBIT_KERNEL:-$SELF_DIR/../dist/orbit-kernel.component.wasm}
 ORBIT_HOME=${ORBIT_HOME:-$PWD/.orbit}
 ORBIT_MODEL=${ORBIT_MODEL:-gpt-4o-mini}
 ORBIT_API_BASE=${ORBIT_API_BASE:-https://api.openai.com/v1}
@@ -15,50 +15,166 @@ ORBIT_CTX_LIMIT=${ORBIT_CTX_LIMIT:-128000}
 ORBIT_MAX_TURNS=${ORBIT_MAX_TURNS:-40}
 ORBIT_TOOL_OUTPUT_MAX=${ORBIT_TOOL_OUTPUT_MAX:-24000}
 ORBIT_MOCK=${ORBIT_MOCK:-}
+# USD per 1M tokens, so the meter can show money. 0 means "count tokens only".
+ORBIT_PRICE_IN=${ORBIT_PRICE_IN:-0}
+ORBIT_PRICE_OUT=${ORBIT_PRICE_OUT:-0}
+# A session stops when its own spend reaches this, and a fleet stops launching.
+ORBIT_MAX_COST=${ORBIT_MAX_COST:-}
+# Shared spend file for a fleet; every worker charges its turns into it.
+ORBIT_BUDGET_FILE=${ORBIT_BUDGET_FILE:-}
+ORBIT_JSON=${ORBIT_JSON:-0}
+
+SESSIONS=$ORBIT_HOME/sessions
 
 die() { printf 'orbit: %s\n' "$*" >&2; exit 1; }
+note() { [ "$ORBIT_JSON" = 1 ] || printf '[orbit] %s\n' "$*" >&2; }
 
-kernel() {
-  [ -f "$ORBIT_KERNEL" ] || die "kernel not found at $ORBIT_KERNEL (run make kernel)"
-  "$ORBIT_WASMTIME" run "$ORBIT_KERNEL" "$@"
+# The kernel is a WebAssembly component. wasmtime takes the call as a wave-encoded
+# expression and returns a wave-encoded value, so a returned string comes back quoted.
+# wasmtime prints an invoked function's result as a wave value: a quoted string whose
+# escapes are WAT's (\\, \", \', \n, \t, \r), which is not quite JSON. Decode it before
+# handing the payload to jq.
+wat_unescape() {
+  awk '{
+    s = $0
+    sub(/^"/, "", s)
+    sub(/"$/, "", s)
+    out = ""
+    i = 1
+    n = length(s)
+    while (i <= n) {
+      c = substr(s, i, 1)
+      if (c == "\\" && i < n) {
+        d = substr(s, i + 1, 1)
+        if (d == "\\") { out = out "\\"; i += 2 }
+        else if (d == "\"") { out = out "\""; i += 2 }
+        else if (d == "\047") { out = out "\047"; i += 2 }
+        else if (d == "n") { out = out "\n"; i += 2 }
+        else if (d == "t") { out = out "\t"; i += 2 }
+        else if (d == "r") { out = out "\r"; i += 2 }
+        else { out = out c; i += 1 }
+      } else {
+        out = out c
+        i += 1
+      }
+    }
+    printf "%s\n", out
+  }'
+}
+
+kernel_prompt() {
+  "$ORBIT_WASMTIME" run --invoke 'prompt()' "$ORBIT_KERNEL" | wat_unescape
+}
+
+kernel_version() {
+  "$ORBIT_WASMTIME" run --invoke 'version()' "$ORBIT_KERNEL" | wat_unescape
+}
+
+# Escape a string for a WAT/wave string literal: backslash, quote, and the control
+# characters that would otherwise break the expression.
+wat_escape() {
+  # Wave/WAT string literals accept \" \\ \n \t; JSON escaping produces exactly that
+  # subset once control characters outside newline and tab are dropped.
+  printf '%s' "$1" \
+    | tr -d '\000-\010\013\014\016-\037' \
+    | jq -Rs . \
+    | sed 's/^"//; s/"$//'
+}
+
+kernel_step() { # turn, ctx_tokens, ctx_limit, reply
+  esc=$(wat_escape "$4")
+  "$ORBIT_WASMTIME" run --invoke "step($1, $2, $3, \"$esc\")" "$ORBIT_KERNEL" | wat_unescape
 }
 
 usage() {
   cat <<'EOF'
 usage: orbit <command> [args]
 
-  run <task>     run an agent loop on the task in the current directory
-  prompt         print the model-facing system prompt (from the kernel)
-  version        print the component versions
-  doctor         check the runtime this machine provides
+  run <task>              run an agent loop on the task in the current directory
+  run --session <id> [task]
+                          continue that session (resume), optionally with a new instruction
+  run --task-file <file>  take the task from a file
+  sessions                list sessions under $ORBIT_HOME
+  show <id>               show a session's record, spend and result
+  fleet --tasks <dir>     run every <dir>/*.task as its own session, in parallel
+  prompt                  print the model-facing system prompt (from the kernel)
+  version                 print the component versions
+  doctor                  check the runtime this machine provides
 
 environment:
   ORBIT_MODEL, ORBIT_API_BASE, ORBIT_API_KEY   the model endpoint
   ORBIT_KERNEL, ORBIT_WASMTIME                 the kernel wasm and its runtime
-  ORBIT_HOME                                   session directory (default ./.orbit)
+  ORBIT_HOME                                   root for sessions (default ./.orbit)
   ORBIT_CTX_LIMIT, ORBIT_MAX_TURNS             budget shown on the meter
+  ORBIT_PRICE_IN, ORBIT_PRICE_OUT              USD per 1M input/output tokens
+  ORBIT_MAX_COST                               stop a session at this spend
+  ORBIT_BUDGET_FILE                            shared spend file (used by fleet)
   ORBIT_MOCK=<file>                            replay scripted model replies (tests)
+  ORBIT_JSON=1                                 machine-readable progress on stderr
 EOF
 }
 
-doctor() {
-  printf 'wasmtime: %s\n' "$("$ORBIT_WASMTIME" --version 2>/dev/null || echo missing)"
-  printf 'kernel:   %s\n' "$ORBIT_KERNEL"
-  kernel version
-  # The kernel is only allowed standard WASI imports; show them so drift is visible.
-  if command -v wasm-tools >/dev/null 2>&1; then
-    printf 'imports:  %s\n' "$(wasm-tools print "$ORBIT_KERNEL" | grep -c '(import' || true)"
-  fi
-}
-
-ctx_tokens() {
-  # A deliberately cheap meter: bytes/4 over the transcript, which is what the model
-  # is resent each turn. The kernel makes the pruning decision from this number.
-  bytes=$(wc -c < "$ORBIT_HOME/transcript.json" | tr -d ' ')
+# ---- small helpers ------------------------------------------------------------------
+est_tokens() {
+  bytes=$(printf '%s' "$1" | wc -c | tr -d ' ')
   echo $((bytes / 4))
 }
 
-model_reply() {
+cost_of() { # input_tokens, output_tokens -> USD with 6 decimals
+  awk -v i="$1" -v o="$2" -v pi="$ORBIT_PRICE_IN" -v po="$ORBIT_PRICE_OUT" \
+    'BEGIN { printf "%.6f", (i * pi + o * po) / 1000000 }'
+}
+
+ge() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 >= b + 0) }'; }
+plus() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.6f", a + b }'; }
+
+new_session_id() { printf 's%s-%s' "$(date -u +%Y%m%dT%H%M%SZ)" "$$"; }
+
+session_dir() { printf '%s/%s' "$SESSIONS" "$1"; }
+
+meta_init() { # dir, session, task
+  jq -nc --arg s "$2" --arg t "$3" \
+    '{session: $s, task: $t, turns: 0, in_tokens: 0, out_tokens: 0, cost_usd: 0,
+      status: "running", summary: null, started: (now | todate)}' > "$1/meta.json"
+}
+
+meta_field() { jq -r ".$2 // empty" "$1/meta.json"; }
+
+# ---- the shared meter ------------------------------------------------------------------
+budget_charge() { # amount
+  [ -n "$ORBIT_BUDGET_FILE" ] || return 0
+  lock="$ORBIT_BUDGET_FILE.lock"
+  i=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -gt 1200 ] && die "timed out waiting for the budget lock $lock"
+    sleep 0.05
+  done
+  cur=0
+  [ -f "$ORBIT_BUDGET_FILE" ] && cur=$(cat "$ORBIT_BUDGET_FILE")
+  plus "$cur" "$1" > "$ORBIT_BUDGET_FILE"
+  rmdir "$lock" 2>/dev/null || true
+}
+
+budget_spent() {
+  if [ -n "$ORBIT_BUDGET_FILE" ] && [ -f "$ORBIT_BUDGET_FILE" ]; then
+    cat "$ORBIT_BUDGET_FILE"
+  else
+    echo 0
+  fi
+}
+
+# A session stops on its own spend, and a worker also stops when the fleet's shared
+# spend has reached the budget. Both are the same limit seen from two scopes.
+over_budget() { # session_cost_so_far
+  [ -n "$ORBIT_MAX_COST" ] || return 1
+  if ge "$1" "$ORBIT_MAX_COST"; then return 0; fi
+  if [ -n "$ORBIT_BUDGET_FILE" ] && ge "$(budget_spent)" "$ORBIT_MAX_COST"; then return 0; fi
+  return 1
+}
+
+# ---- model and transcript --------------------------------------------------------------
+model_reply() { # global_turn
   turn=$1
   if [ -n "$ORBIT_MOCK" ]; then
     [ -f "$ORBIT_MOCK" ] || die "mock file not found: $ORBIT_MOCK"
@@ -66,11 +182,14 @@ model_reply() {
     return 0
   fi
   [ -n "${ORBIT_API_KEY:-}" ] || die "ORBIT_API_KEY is not set (or use ORBIT_MOCK=<file>)"
-  body=$(jq -nc --arg model "$ORBIT_MODEL" --slurpfile msgs "$ORBIT_HOME/transcript.json" \
+  body=$(jq -nc --arg model "$ORBIT_MODEL" --slurpfile msgs "$TRANSCRIPT" \
     '{model: $model, messages: $msgs[0]}')
   resp=$(curl -sS --max-time 300 -X POST "$ORBIT_API_BASE/chat/completions" \
     -H "Authorization: Bearer $ORBIT_API_KEY" -H 'content-type: application/json' \
     -d "$body") || die "the model request failed"
+  # Real usage when the endpoint reports it; the estimate is the fallback.
+  API_IN=$(printf '%s' "$resp" | jq -r '.usage.prompt_tokens // empty')
+  API_OUT=$(printf '%s' "$resp" | jq -r '.usage.completion_tokens // empty')
   out=$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty')
   if [ -z "$out" ]; then
     printf 'orbit: the model returned no content; response head: %s\n' \
@@ -80,24 +199,30 @@ model_reply() {
   printf '%s' "$out"
 }
 
-append_msg() {
-  role=$1 content=$2
-  tmp="$ORBIT_HOME/.transcript.tmp"
+append_msg() { # role, content
+  role=$1
+  content=$2
+  tmp="$SESSION_DIR/.transcript.tmp"
   jq -c --arg role "$role" --arg content "$content" '. + [{role: $role, content: $content}]' \
-    "$ORBIT_HOME/transcript.json" > "$tmp" && mv "$tmp" "$ORBIT_HOME/transcript.json"
+    "$TRANSCRIPT" > "$tmp" && mv "$tmp" "$TRANSCRIPT"
 }
 
-apply_memory() {
+apply_memory() { # keep last N
   keep=$1
-  tmp="$ORBIT_HOME/.transcript.tmp"
+  tmp="$SESSION_DIR/.transcript.tmp"
   jq -c --argjson keep "$keep" \
     'if length <= ($keep + 1) then . else [.[0]] + .[-$keep:] end' \
-    "$ORBIT_HOME/transcript.json" > "$tmp" && mv "$tmp" "$ORBIT_HOME/transcript.json"
+    "$TRANSCRIPT" > "$tmp" && mv "$tmp" "$TRANSCRIPT"
 }
 
-truncate_output() {
-  # Keep the head and the tail: the beginning says what ran, the end says how it failed.
-  f=$1 max=$2
+ctx_tokens() {
+  bytes=$(wc -c < "$TRANSCRIPT" | tr -d ' ')
+  echo $((bytes / 4))
+}
+
+truncate_output() { # file, max
+  f=$1
+  max=$2
   size=$(wc -c < "$f" | tr -d ' ')
   if [ "$size" -le "$max" ]; then
     cat "$f"
@@ -109,30 +234,72 @@ truncate_output() {
   tail -c "$half" "$f"
 }
 
-run_agent() {
-  task=$1
-  mkdir -p "$ORBIT_HOME/log/outputs"
-  [ -f "$ORBIT_HOME/transcript.json" ] || \
-    jq -nc --arg sys "$(kernel prompt)" --arg task "$task" \
-      '[{role: "system", content: $sys}, {role: "user", content: $task}]' \
-      > "$ORBIT_HOME/transcript.json"
+# ---- one session -----------------------------------------------------------------------
+run_session() { # session_id, task (may be empty on resume)
+  SESSION_ID=$1
+  task=$2
+  SESSION_DIR=$(session_dir "$SESSION_ID")
+  TRANSCRIPT=$SESSION_DIR/transcript.json
+  META=$SESSION_DIR/meta.json
+  mkdir -p "$SESSION_DIR/log/outputs"
 
-  turn=0
-  while [ "$turn" -lt "$ORBIT_MAX_TURNS" ]; do
-    turn=$((turn + 1))
-    reply=$(model_reply "$turn") || exit 1
-    req=$(jq -nc --argjson turn "$turn" --argjson ctx "$(ctx_tokens)" \
-      --argjson limit "$ORBIT_CTX_LIMIT" --arg reply "$reply" \
-      '{turn: $turn, ctx_tokens: $ctx, ctx_limit: $limit, reply: $reply}')
-    action=$(kernel step "$req") || die "the kernel rejected the step"
+  if [ -f "$META" ]; then
+    turns=$(meta_field "$SESSION_DIR" turns)
+    in_total=$(meta_field "$SESSION_DIR" in_tokens)
+    out_total=$(meta_field "$SESSION_DIR" out_tokens)
+    cost_total=$(meta_field "$SESSION_DIR" cost_usd)
+    turns=${turns:-0}
+    in_total=${in_total:-0}
+    out_total=${out_total:-0}
+    cost_total=${cost_total:-0}
+    note "resuming session $SESSION_ID at turn $turns (spent \$$cost_total)"
+  else
+    meta_init "$SESSION_DIR" "$SESSION_ID" "$task"
+    turns=0
+    in_total=0
+    out_total=0
+    cost_total=0
+  fi
+
+  if [ ! -f "$TRANSCRIPT" ]; then
+    jq -nc --arg sys "$(kernel_prompt)" --arg task "$task" \
+      '[{role: "system", content: $sys}, {role: "user", content: $task}]' > "$TRANSCRIPT"
+  elif [ -n "$task" ]; then
+    append_msg user "$task"
+  fi
+
+  local_turn=0
+  while [ "$local_turn" -lt "$ORBIT_MAX_TURNS" ]; do
+    if over_budget "$cost_total"; then
+      jq -c '.status = "stopped_budget"' "$META" > "$META.tmp" && mv "$META.tmp" "$META"
+      die "stopped: spend \$$cost_total reached the budget of \$${ORBIT_MAX_COST}"
+    fi
+    local_turn=$((local_turn + 1))
+    global_turn=$((turns + local_turn))
+
+    API_IN=""
+    API_OUT=""
+    reply=$(model_reply "$global_turn") || exit 1
+
+    action=$(kernel_step "$global_turn" "$(ctx_tokens)" "$ORBIT_CTX_LIMIT" "$reply") \
+      || die "the kernel rejected the step"
     kind=$(printf '%s' "$action" | jq -r '.action')
+
+    # Accounting for this turn: real usage when the provider gave it.
+    in_tok=${API_IN:-$(est_tokens "$(jq -c . "$TRANSCRIPT")")}
+    out_tok=${API_OUT:-$(est_tokens "$reply")}
+    turn_cost=$(cost_of "$in_tok" "$out_tok")
+    in_total=$((in_total + in_tok))
+    out_total=$((out_total + out_tok))
+    cost_total=$(plus "$cost_total" "$turn_cost")
+    budget_charge "$turn_cost"
 
     case $kind in
       exec)
         shell=$(printf '%s' "$action" | jq -r '.shell')
         timeout_s=$(printf '%s' "$action" | jq -r '.timeout_s')
         keep=$(printf '%s' "$action" | jq -r '.memory.keep // 0')
-        out_file="$ORBIT_HOME/log/outputs/t$(printf '%03d' "$turn").txt"
+        out_file="$SESSION_DIR/log/outputs/t$(printf '%03d' "$global_turn").txt"
         printf '$ %s\n' "$shell" > "$out_file"
         set +e
         timeout "${timeout_s}s" bash -lc "$shell" >> "$out_file" 2>&1
@@ -143,39 +310,158 @@ run_agent() {
         fi
         append_msg assistant "$(printf '%s' "$action" | jq -c '{action: .action, shell: .shell, timeout_s: .timeout_s}')"
         append_msg user "$(printf '%s\n[exit %s]' "$(truncate_output "$out_file" "$ORBIT_TOOL_OUTPUT_MAX")" "$rc")"
-        printf '[orbit] turn %s exec (exit %s, %ss) ctx %s/%s\n' "$turn" "$rc" "$timeout_s" "$(ctx_tokens)" "$ORBIT_CTX_LIMIT" >&2
         if [ "$keep" -gt 0 ]; then
           apply_memory "$keep"
-          printf '[orbit] kernel pruned context to the last %s messages\n' "$keep" >&2
+          note "turn $global_turn: kernel pruned the context to its last $keep messages"
         fi
+        note "turn $global_turn exec (exit $rc, ${timeout_s}s) ctx $(ctx_tokens)/$ORBIT_CTX_LIMIT \$${cost_total}"
         ;;
       done)
         summary=$(printf '%s' "$action" | jq -r '.summary')
-        printf '{"turns": %s, "summary": %s}\n' "$turn" "$(printf '%s' "$summary" | jq -Rs .)" \
-          > "$ORBIT_HOME/log/result.json"
+        jq -c --argjson t "$global_turn" --argjson i "$in_total" --argjson o "$out_total" \
+          --argjson c "$cost_total" --arg s "$summary" \
+          '.turns = $t | .in_tokens = $i | .out_tokens = $o | .cost_usd = $c
+           | .status = "done" | .summary = $s | .finished = (now | todate)' \
+          "$META" > "$META.tmp" && mv "$META.tmp" "$META"
+        jq -nc --argjson t "$global_turn" --arg s "$summary" \
+          --argjson i "$in_total" --argjson o "$out_total" --argjson c "$cost_total" \
+          '{turns: $t, summary: $s, in_tokens: $i, out_tokens: $o, cost_usd: $c}' \
+          > "$SESSION_DIR/log/result.json"
+        note "done in $global_turn turns, \$$cost_total"
         printf '%s\n' "$summary"
+        SESSION_RESULT=$summary
         return 0
         ;;
       retry)
         reason=$(printf '%s' "$action" | jq -r '.reason')
         append_msg user "[harness] the step was rejected — $reason"
-        printf '[orbit] turn %s rejected: %s\n' "$turn" "$reason" >&2
+        note "turn $global_turn rejected: $reason"
         ;;
       *)
         die "unknown action from the kernel: $kind"
         ;;
     esac
+
+    jq -c --argjson t "$global_turn" --argjson i "$in_total" --argjson o "$out_total" \
+      --argjson c "$cost_total" \
+      '.turns = $t | .in_tokens = $i | .out_tokens = $o | .cost_usd = $c' \
+      "$META" > "$META.tmp" && mv "$META.tmp" "$META"
   done
+  jq -c '.status = "stopped_max_turns"' "$META" > "$META.tmp" && mv "$META.tmp" "$META"
   die "stopped after $ORBIT_MAX_TURNS turns without finishing"
 }
 
+# ---- fleet: many sessions on one host ---------------------------------------------------
+fleet() { # tasks_dir, parallel
+  dir=$1
+  parallel=$2
+  [ -d "$dir" ] || die "tasks directory not found: $dir"
+  set -- "$dir"/*.task
+  [ -e "$1" ] || die "no *.task files in $dir"
+  export ORBIT_WASMTIME ORBIT_KERNEL ORBIT_HOME ORBIT_MODEL ORBIT_API_BASE ORBIT_CTX_LIMIT
+  export ORBIT_MAX_TURNS ORBIT_TOOL_OUTPUT_MAX ORBIT_MOCK ORBIT_PRICE_IN ORBIT_PRICE_OUT
+  export ORBIT_MAX_COST ORBIT_BUDGET_FILE ORBIT_JSON
+  export ORBIT_API_KEY=${ORBIT_API_KEY:-}
+  export ORBIT_DRIVER=$0
+  note "fleet: $(($#)) task(s), parallel=$parallel, budget=${ORBIT_MAX_COST:-\$unlimited}"
+  printf '%s\n' "$@" | xargs -P "$parallel" -I{} sh -c '
+    f=$1
+    name=$(basename "$f" .task)
+    if [ -n "${ORBIT_MAX_COST:-}" ] && [ -f "${ORBIT_BUDGET_FILE:-}" ]; then
+      spent=$(cat "$ORBIT_BUDGET_FILE")
+      more=$(awk -v a="$spent" -v b="$ORBIT_MAX_COST" "BEGIN{print (a+0>=b+0)?0:1}")
+      [ "$more" = 1 ] || { echo "[fleet] skip $name: budget spent" >&2; exit 4; }
+    fi
+    "$ORBIT_DRIVER" run --session "$name" --task-file "$f" >/dev/null
+    echo "[fleet] $name ok"
+  ' sh {}
+  rc=$?
+  set +e
+  ok=$(ls "$SESSIONS" 2>/dev/null | wc -l | tr -d ' ')
+  done_n=$(jq -sr 'map(select(.status == "done")) | length' \
+    "$SESSIONS"/*/meta.json 2>/dev/null || echo 0)
+  spent=$(budget_spent)
+  set -e
+  printf 'fleet: %s session(s) on disk, %s done, spend $%s\n' "$ok" "$done_n" "$spent"
+  return $rc
+}
+
+doctor() {
+  printf 'kernel:   %s\n' "$ORBIT_KERNEL"
+  printf 'wasmtime: %s\n' "$("$ORBIT_WASMTIME" --version 2>/dev/null || echo missing)"
+  kernel_version
+  if command -v wasm-tools >/dev/null 2>&1; then
+    printf 'world:    %s\n' "$(wasm-tools component wit "$ORBIT_KERNEL" | sed -n 's/^world \([a-z-]*\).*/\1/p' | head -1)"
+  fi
+  printf 'sessions: %s\n' "$SESSIONS"
+}
+
+# ---- entry -----------------------------------------------------------------------------
 cmd=${1:-}
 [ -n "$cmd" ] || { usage; exit 2; }
 shift || true
 case $cmd in
-  run) [ $# -ge 1 ] || die "run needs a task"; run_agent "$*" ;;
-  prompt) kernel prompt ;;
-  version) printf 'freeorbit %s\n' "$VERSION"; kernel version ;;
+  run)
+    sid=""
+    taskfile=""
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --session) [ $# -ge 2 ] || die "--session needs an id"; sid=$2; shift 2 ;;
+        --task-file) [ $# -ge 2 ] || die "--task-file needs a path"; taskfile=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) die "unknown option: $1" ;;
+        *) break ;;
+      esac
+    done
+    task=""
+    [ -n "$taskfile" ] && { [ -f "$taskfile" ] || die "task file not found: $taskfile"; task=$(cat "$taskfile"); }
+    [ $# -gt 0 ] && task="$*"
+    [ -n "$sid" ] || sid=$(new_session_id)
+    [ -n "$task" ] || [ -f "$(session_dir "$sid")/transcript.json" ] || die "run needs a task"
+    run_session "$sid" "$task"
+    ;;
+  sessions)
+    [ -d "$SESSIONS" ] || { echo "no sessions under $SESSIONS"; exit 0; }
+    for d in "$SESSIONS"/*/; do
+      [ -f "$d/meta.json" ] || continue
+      jq -r '"\(.session)\t\(.status)\t\(.turns) turns\t$\(.cost_usd)\t\(.task[:60] // "")"' "$d/meta.json"
+    done
+    ;;
+  show)
+    [ $# -ge 1 ] || die "show needs a session id"
+    d=$(session_dir "$1")
+    [ -f "$d/meta.json" ] || die "no such session: $1"
+    jq . "$d/meta.json"
+    [ -f "$d/log/result.json" ] && jq . "$d/log/result.json"
+    ;;
+  fleet)
+    tasks=""
+    parallel=2
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --tasks) [ $# -ge 2 ] || die "--tasks needs a directory"; tasks=$2; shift 2 ;;
+        --parallel) [ $# -ge 2 ] || die "--parallel needs a number"; parallel=$2; shift 2 ;;
+        *) die "unknown option for fleet: $1" ;;
+      esac
+    done
+    [ -n "$tasks" ] || die "fleet needs --tasks <dir>"
+    fleet "$tasks" "$parallel"
+    ;;
+  kernel)
+    sub=${1:-}
+    [ -n "$sub" ] && shift
+    case $sub in
+      prompt) kernel_prompt ;;
+      version) kernel_version ;;
+      step)
+        [ $# -ge 4 ] || die "kernel step <turn> <ctx-tokens> <ctx-limit> <reply>"
+        kernel_step "$1" "$2" "$3" "$4"
+        ;;
+      *) die "kernel needs prompt, version or step" ;;
+    esac
+    ;;
+  prompt) kernel_prompt ;;
+  version) printf 'freeorbit %s\n' "$VERSION"; kernel_version ;;
   doctor) doctor ;;
   -h|--help|help) usage ;;
   *) usage; exit 2 ;;
