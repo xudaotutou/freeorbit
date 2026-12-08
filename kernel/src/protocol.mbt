@@ -9,23 +9,23 @@ const TIMEOUT_MIN : Int = 1
 const TIMEOUT_MAX : Int = 86400
 
 fn obj_field(j : Json, k : String) -> Json? {
-  j.value(k)
+  if j is Object(obj) {
+    obj.get(k)
+  } else {
+    None
+  }
 }
 
 fn field_str(j : Json, k : String) -> String? {
   match obj_field(j, k) {
-    Some(v) => v.as_string()
+    Some(v) => if v is String(s) { Some(s) } else { None }
     None => None
   }
 }
 
 fn field_int(j : Json, k : String) -> Int? {
   match obj_field(j, k) {
-    Some(v) =>
-      match v.as_number() {
-        Some(d) => Some(d.to_int())
-        None => None
-      }
+    Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
     None => None
   }
 }
