@@ -1,0 +1,116 @@
+# ADR 0002 — an embedded Rust host, and a guest that owns the whole loop
+
+Status: proposed (next milestone). Builds on [ADR 0001](0001-kernel-boundary.md).
+
+## Context
+
+v0.3 runs the kernel as a component under stock `wasmtime run --invoke`, one process per
+step, with the shell driver owning the loop, the model HTTP call and command execution.
+That is honest but it leaves three things on the table:
+
+1. **One process per step.** A few ms each, and no warm state between turns.
+2. **The loop lives in the driver.** The guest compiles one reply at a time; it cannot
+   itself ask for a command, because it has no import that could run one.
+3. **The model call lives in the driver**, because the guest has no socket.
+
+A Rust host changes all three without changing the philosophy: the model still decides
+everything, and the host still only provides capabilities. It also restores the original
+sketch's `local:runtime/executor` and `local:runtime/memory` imports — which the stock
+`wasmtime` CLI cannot serve, but an embedded host can.
+
+## Decision
+
+Ship a second runtime, `orbitd`, a single Rust binary that embeds `wasmtime` (48.x) and
+hosts the component in-process.
+
+**WIT v0.2** grows imports, and the guest gains the loop:
+
+```wit
+package freeorbit:kernel@0.2.0;
+
+interface executor {
+    record exec-result { exit-code: u32, output: string }
+    /// Runs bash -lc in the sandbox workdir; the timeout is the guest's choice.
+    execute: func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+}
+
+interface memory {
+    /// The conversation as the guest wants it: read it, then write back a new one.
+    read: func() -> string;
+    write: func(transcript: string) -> result<_, string>;
+}
+
+interface llm {
+    /// One completion; the host owns transport, retries and usage accounting.
+    complete: func(messages: string) -> result<string, string>;
+}
+
+interface api {
+    /// The whole agent: the guest loops until done and returns its summary.
+    run: func(task: string) -> result<string, string>;
+}
+
+world orbit-kernel {
+    import executor;
+    import memory;
+    import llm;
+    export api;
+}
+```
+
+Notes on the shape:
+
+- **Imports are synchronous.** wasmtime blocks a guest call by suspending the host call;
+  `tokenizer::process`-style blocking imports are the simple, well-trodden path. MoonBit
+  cannot yet use component-model `async func` (its own `async` needs custom
+  `moonbitlang/async` host imports), so sync imports are what the language can consume
+  today. Real `stream`/`future` waits on MoonBit, not on our design.
+- **`llm.complete` rather than `wasi:http`.** `wasi:http`'s outgoing handler is async in
+  WIT, which the guest cannot await yet. Putting the HTTP call behind a sync import keeps
+  the guest loop synchronous and still leaves transport out of the model's hands.
+- **`memory` is a read/write pair, not an append log.** It keeps the guest's freedom to
+  rewrite its own transcript — the centre of Freehand's design — while the host stays the
+  only writer to disk.
+
+**Host side** (`host/`, Rust):
+
+- `wasmtime::component::bindgen!` generates the host traits; `executor` runs
+  `tokio::process::Command` under a deadline and kills the process group on timeout;
+  `llm` does an HTTP call with retries and returns the completion plus usage; `memory`
+  reads/writes the session transcript with an atomic rename.
+- One `orbitd` process per session, one warm `Store` + `Instance`. A session is still a
+  directory, so `--resume` and cross-node moves keep working unchanged.
+- The shell driver keeps a `--no-daemon` path that calls the component one step at a time,
+  so a host without the Rust binary still works (air-gapped, tiny nodes). The two runtimes
+  share the same WIT contract for the parts they both support.
+
+**Deployment**: `orbitd` is a static-ish musl binary next to `wasmtime`'s CLI in the
+container; `podman run --rm` with a mounted session directory is still the unit of work.
+
+## Consequences
+
+Good:
+
+- The loop, the memory policy and the tool decisions move **into the guest**, which is
+  what the first sketch wanted: the host injects capabilities, not decisions.
+- One process per session instead of per step; no `--invoke` wave-encoding, no WAT
+  unescaping — the host takes typed values from the component directly.
+- `exec` gains a structured result (`exit-code` + output) and the guest owns timeouts.
+
+Bad, and accepted:
+
+- A Rust binary (~10–20 MB with wasmtime) enters the deployment, and the container image
+  grows from ~30 MB to ~80 MB. That is the price of in-process capability injection.
+- Two runtimes to keep honest (CLI path and embedded path). Mitigation: the CLI path is
+  the reference, and the offline suite runs both.
+- The guest is trusted to end its own loop: a hung or looping guest needs a host-side turn
+  and wall-clock budget, which the host enforces around `run`.
+
+## Alternatives rejected
+
+- **Keep one process per step.** Simplest, but it cannot give the guest the loop, and it
+  pays a process start per turn forever.
+- **`wasi:http` in the guest.** Blocks on MoonBit component `async` support, and does not
+  answer the exec question anyway.
+- **Async host imports.** Would let a long command overlap with reasoning, but MoonBit
+  cannot await them yet; adding them later is additive, behind a new WIT version.
