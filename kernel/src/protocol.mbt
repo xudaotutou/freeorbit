@@ -7,6 +7,7 @@
 
 const MAX_SHELL : Int = 8192
 const MAX_COMMANDS : Int = 8
+const MAX_STOP_ON : Int = 256
 const MAX_SUMMARY : Int = 4096
 const TIMEOUT_DEFAULT : Int = 120
 const TIMEOUT_MIN : Int = 1
@@ -111,7 +112,13 @@ fn emit_exec_many(
   emit(m)
 }
 
-fn emit_exec(shell : String, timeout_s : Int, background : Bool, keep : Int) -> String {
+fn emit_exec(
+  shell : String,
+  timeout_s : Int,
+  background : Bool,
+  stop_on : String?,
+  keep : Int,
+) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
   m.set("action", Json::string("exec"))
@@ -119,6 +126,9 @@ fn emit_exec(shell : String, timeout_s : Int, background : Bool, keep : Int) -> 
   m.set("timeout_s", Json::number(timeout_s.to_double()))
   if background {
     m.set("background", Json::boolean(true))
+  }
+  if stop_on is Some(pattern) {
+    m.set("stop_on", Json::string(pattern))
   }
   if keep > 0 {
     let mem : Map[String, Json] = Map::Map([])
@@ -305,10 +315,25 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
   if shell.length() > MAX_SHELL {
     return emit_error("shell-too-long", "the shell command is longer than \{MAX_SHELL} characters")
   }
+  let stop_on = match field_str(env, "stop_on") {
+    Some(pattern) =>
+      if pattern.length() > MAX_STOP_ON {
+        return emit_error(
+          "stop-on-too-long",
+          "stop_on is longer than \{MAX_STOP_ON} characters",
+        )
+      } else if pattern.length() == 0 {
+        None
+      } else {
+        Some(pattern)
+      }
+    None => None
+  }
   emit_exec(
     shell,
     clamp_timeout(field_int(env, "timeout_s")),
     field_bool(env, "background") == Some(true),
+    stop_on,
     keep,
   )
 }

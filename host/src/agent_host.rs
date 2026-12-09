@@ -242,6 +242,135 @@ impl Drop for InflightGuard {
     }
 }
 
+async fn pump_output(
+    mut reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if tx.send(buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Keep the tail of a long output; the model wants the failure, not a gigabyte.
+fn trim_tail(text: &mut String, cap: usize) {
+    if text.len() <= cap {
+        return;
+    }
+    let mut cut = text.len() - cap;
+    while cut < text.len() && !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    text.drain(..cut);
+}
+
+/// `bash -lc` while watching its output, stopping the moment it contains `stop_on`.
+///
+/// A build that fails in the first two seconds should end in the first two seconds, not at
+/// its deadline. The command is still a process group, so stopping it stops its whole tree.
+async fn run_shell_watch(
+    workdir: &Path,
+    shell: &str,
+    timeout_s: u32,
+    stop_on: &str,
+    inflight: &Inflight,
+) -> Result<(u32, String, bool)> {
+    let mut command = Command::new("bash");
+    command
+        .arg("-lc")
+        .arg(shell)
+        .current_dir(workdir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
+        .spawn()
+        .map_err(|e| anyhow!("spawning the command: {e}"))?;
+    let pgid = child.id().map(|id| id as i32);
+    let _registered = pgid.map(|pgid| inflight.add(pgid));
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    if let Some(stdout) = child.stdout.take() {
+        let tx = tx.clone();
+        tokio::spawn(pump_output(stdout, tx));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let tx = tx.clone();
+        tokio::spawn(pump_output(stderr, tx));
+    }
+    drop(tx);
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
+    let mut text = String::new();
+    let mut matched = false;
+    let mut timed_out = false;
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status.ok(),
+            chunk = rx.recv() => {
+                if let Some(bytes) = chunk {
+                    text.push_str(&String::from_utf8_lossy(&bytes));
+                    trim_tail(&mut text, 256 * 1024);
+                    if !stop_on.is_empty() && text.contains(stop_on) {
+                        matched = true;
+                        if let Some(pgid) = pgid {
+                            signal_group(pgid, libc::SIGTERM);
+                            signal_group(pgid, libc::SIGKILL);
+                        }
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            child.wait(),
+                        )
+                        .await;
+                        break None;
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                timed_out = true;
+                if let Some(pgid) = pgid {
+                    signal_group(pgid, libc::SIGTERM);
+                    signal_group(pgid, libc::SIGKILL);
+                }
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+                break None;
+            }
+        }
+    };
+
+    // Collect whatever the pipes still hold, briefly.
+    let drain_until = Instant::now() + std::time::Duration::from_millis(200);
+    while Instant::now() < drain_until {
+        match tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv()).await {
+            Ok(Some(bytes)) => {
+                text.push_str(&String::from_utf8_lossy(&bytes));
+                trim_tail(&mut text, 256 * 1024);
+            }
+            _ => break,
+        }
+    }
+
+    let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
+    if matched {
+        text.push_str(&format!("\n[stopped early: output matched {stop_on:?}]"));
+    } else if timed_out {
+        text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
+    }
+    Ok((code, text, matched))
+}
+
 /// Send a signal to the command's whole process group.
 ///
 /// A negative pid addresses the group; the command was spawned with `process_group(0)`, so
@@ -400,7 +529,47 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
                 use std::io::Write;
                 let _ = writeln!(f, "$ {shell}\n{output}");
             }
-            Ok(ExecResult { exit_code: code, output })
+            Ok(ExecResult {
+                exit_code: code,
+                output,
+                stopped_early: false,
+            })
+        }
+    }
+
+    /// Run a command and stop it as soon as its output contains `stop_on`.
+    fn execute_until(
+        accessor: &Accessor<HostState, Self>,
+        shell: String,
+        timeout_s: u32,
+        stop_on: String,
+    ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
+        let (workdir, session, inflight) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            (
+                state.workdir.clone(),
+                state.session.clone(),
+                state.inflight.clone(),
+            )
+        });
+        async move {
+            let (code, output, stopped_early) =
+                run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let log_dir = session.join("log");
+            let _ = fs::create_dir_all(&log_dir);
+            if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
+                use std::io::Write;
+                let _ = writeln!(f, "$ {shell}\n{output}");
+            }
+            let known = accessor.with(|mut access| known_pids(access.data_mut()));
+            sweep_with(known).await;
+            Ok(ExecResult {
+                exit_code: code,
+                output,
+                stopped_early,
+            })
         }
     }
 
@@ -426,7 +595,11 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
                 set.spawn(async move {
                     let result = run_shell(&workdir, &command.shell, command.timeout_s, &inflight)
                         .await
-                        .map(|(code, output)| ExecResult { exit_code: code, output })
+                        .map(|(code, output)| ExecResult {
+                            exit_code: code,
+                            output,
+                            stopped_early: false,
+                        })
                         .map_err(|e| e.to_string());
                     (i, command.shell, result)
                 });

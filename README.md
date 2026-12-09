@@ -92,6 +92,7 @@ which is the measurement ADR 0001 rests on. It is not in the image.
 ```wit
 world orbit-agent {
     import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
+                       // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
                        // execute-many(list<command>) -> list<result<exec-result, string>>
     import jobs;       // spawn/poll/wait/cancel/all over background commands
     import memory;     // read() -> string / write(transcript) -> result<_, string>
@@ -114,6 +115,11 @@ Five of those signatures are deliberate choices, not conveniences:
   which ones are independent. A reply may carry
   `{"action":"exec","commands":[...]}`; results come back in input order. Measured: two 1 s
   commands in one batch take ~1.15 s.
+- **`execute-until` stops on an output pattern.** The model names the text it is waiting
+  for — `error:`, `tests passed`, a URL — and the host watches the output while the command
+  runs, killing the process group the moment it appears. A build that fails in the first two
+  seconds then ends in the first two seconds instead of running to its deadline. Measured:
+  a 10 s loop stopped at 0.6 s.
 - **`jobs` gives the model a handle, not a scheduler.** A command can be started in the
   background; the model decides when to poll, wait or cancel. The host owns the process —
   `cancel` and a job's own deadline kill its whole process group, and a session never ends
@@ -161,6 +167,8 @@ orbitd run "task"                      ← one process, one session, one Store
                  validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
               exec, one command  → executor.execute(shell, timeout_s)      (async)
               exec, a batch      → executor.execute-many(commands)          (async)
+              exec, stop_on      → executor.execute-until(shell, timeout, pat)   (async)
+                                     host watches output; the match kills the group
               exec, background   → jobs.spawn(shell, timeout_s)             (async)
                                      handle returned; output to log/jobs/<id>.out
               job poll/wait/cancel/all → jobs.*                            (async)
@@ -263,7 +271,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 134 offline checks: 53 protocol+loop, 50 host, 22 cli, 9 http
+make check        # 142 offline checks: 57 protocol+loop, 54 host, 22 cli, 9 http
 ```
 
 | what | when | cost |
@@ -364,15 +372,15 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 134 checks, no key, no network, no container
+make check   # 142 checks, no key, no network, no container
 ```
 
-- **53 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
+- **57 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
   validation and clamping, batch validation (empty, oversized, missing shell, timeout
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **50 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **54 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
@@ -383,7 +391,9 @@ make check   # 134 checks, no key, no network, no container
   its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
   in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
   sweep without touching a running job, and the escapee is reclaimed right after its
-  deadline rather than at session end.
+  deadline rather than at session end. A command with `stop_on` stops on the pattern
+  (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
+  never appears.
 - **22 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
   `prompt`/`version` coming from the component, and `sessions --json` being parseable.
@@ -460,12 +470,13 @@ Done since the first release, and why it changed the shape of the project:
 
 What is next, in order:
 
-1. **Streaming observations** (Stage C in
-   [docs/async-architecture.md](docs/async-architecture.md)): command output reaching the
-   guest while it runs, so a failing build is visible before it finishes. The bindings
-   already exist (`@async-core.Stream[T]`, measured); what is missing is the runtime
-   semantics around cancelling an async subtask, so it stays last. Background jobs cover
-   most of the need by polling a log.
+1. **Streaming, if it ever earns its keep.** The capability it was meant to deliver — reacting
+   to output *while* a command runs — is now `stop_on`: the host watches the output and kills
+   the group on a match, measured at 0.6 s for a command that would otherwise run 10 s. A
+   real WIT stream would additionally need wasmtime's low-level `StreamProducer` plus
+   `Config::concurrency_support`, and the guest cannot observe mid-command anyway (it is
+   single-threaded inside `execute`). So it stays unimplemented, with a reason rather than a
+   hope.
 2. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not

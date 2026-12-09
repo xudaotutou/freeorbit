@@ -329,6 +329,59 @@ else
   esac
 fi
 
+# ---- a command can be stopped the moment its output shows the failure ----------------
+# A build that fails in the first seconds should end in the first seconds, not wait for its
+# deadline: the host watches the output while the command runs.
+workstop=$TMP/workstop && mkdir -p "$workstop"
+cat > "$TMP/mockstop.txt" <<'MOCK'
+{"action":"exec","shell":"for i in $(seq 1 100); do echo line $i; sleep 0.1; done","stop_on":"line 5","timeout_s":60}
+{"action":"done","summary":"stopped early"}
+MOCK
+started=$(date +%s%N)
+(cd "$workstop" && ORBIT_MOCK="$TMP/mockstop.txt" ORBIT_HOME="$workstop/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stop "stop early" > "$TMP/stop.out" 2>&1)
+finished=$(date +%s%N)
+stop_ms=$(( (finished - started) / 1000000 ))
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstop/.orbit/sessions/stop/transcript.json")
+case $notes in
+  *'[stopped early: output matched "line 5"]'*) ok "the command was stopped by its output pattern" ;;
+  *) bad "no early-stop marker in: $notes" ;;
+esac
+if [ "$stop_ms" -lt 3000 ]; then
+  ok "the early stop took ${stop_ms} ms, not the command's 10 s"
+else
+  bad "the early stop took ${stop_ms} ms; the pattern did not stop it promptly"
+fi
+
+# a pattern that never appears must not change the outcome
+worknomatch=$TMP/worknomatch && mkdir -p "$worknomatch"
+cat > "$TMP/mocknomatch.txt" <<'MOCK'
+{"action":"exec","shell":"echo all good; exit 0","stop_on":"never-appears","timeout_s":10}
+{"action":"done","summary":"ran to completion"}
+MOCK
+(cd "$worknomatch" && ORBIT_MOCK="$TMP/mocknomatch.txt" ORBIT_HOME="$worknomatch/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session nomatch "no match" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$worknomatch/.orbit/sessions/nomatch/transcript.json")
+case $notes in
+  *'[stopped early'*) bad "an unmatched pattern still reported an early stop" ;;
+  *'all good'*) ok "an unmatched pattern lets the command finish normally" ;;
+  *) bad "the command's output is missing: $notes" ;;
+esac
+
+# the stop must take the process tree with it
+workstoptree=$TMP/workstoptree && mkdir -p "$workstoptree"
+cat > "$TMP/mockstoptree.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'sleep 30888 & echo ready; sleep 30999'","stop_on":"ready","timeout_s":60}
+{"action":"done","summary":"tree stopped"}
+MOCK
+(cd "$workstoptree" && ORBIT_MOCK="$TMP/mockstoptree.txt" ORBIT_HOME="$workstoptree/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stoptree "stop a tree" > /dev/null 2>&1)
+sleep 0.3
+check "an early stop kills the command's process tree" "0" \
+  "$(ps -eo cmd --no-headers | awk '($1=="sleep" && ($2=="30888" || $2=="30999"))' | wc -l | tr -d ' ')"
+
 # ---- the host owns its whole descendant tree (subreaper + sweep) --------------------
 # A command that calls `setsid` leaves its process group, so the deadline's group kill
 # misses it. The host is a subreaper, so the orphan is reparented to it, and a sweep kills

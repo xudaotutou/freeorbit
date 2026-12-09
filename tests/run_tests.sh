@@ -107,6 +107,17 @@ out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a","background":tru
 check "every command in a background batch carries the flag" "true,true" \
   "$(printf '%s' "$out" | jq -r '[.commands[].background] | join(",")')"
 
+out=$(step 1 10 1000 '{"action":"exec","shell":"make","stop_on":"error:","timeout_s":600}')
+check "a stop_on pattern compiles" "error:" "$(printf '%s' "$out" | jq -r .stop_on)"
+out=$(step 1 10 1000 '{"action":"exec","shell":"make","stop_on":"","timeout_s":600}')
+check "an empty stop_on is dropped" "null" "$(printf '%s' "$out" | jq -r '.stop_on // null')"
+long=$(printf 'x%.0s' $(seq 1 300))
+out=$(step 1 10 1000 "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":\"$long\"}")
+check "an over-long stop_on is rejected" "stop-on-too-long" \
+  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a","stop_on":"x"}]}')
+check "a batch does not carry stop_on" "null" "$(printf '%s' "$out" | jq -r '.commands[0].stop_on // null')"
+
 out=$(step 1 10 1000 '{"action":"job","op":"poll","id":3}')
 check "a job poll compiles" "3" "$(printf '%s' "$out" | jq -r .id)"
 check "a job poll names its op" "poll" "$(printf '%s' "$out" | jq -r .op)"

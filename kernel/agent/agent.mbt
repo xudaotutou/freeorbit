@@ -272,11 +272,25 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           None => 120
         }
         let background = bool_field(action, "background") == Some(true)
+        let stop_on = match string_field(action, "stop_on") {
+          Some(pattern) => pattern
+          None => ""
+        }
         let tool_note = if background {
           match @jobs.spawn(shell, timeout_s.reinterpret_as_uint()) {
             Ok(job) =>
               "[job " + job.id.to_string() + "] " + job_state_text(job.state) + "; log " + job.log
             Err(e) => "[harness] could not start the job: " + e
+          }
+        } else if stop_on.length() > 0 {
+          match @executor.execute_until(
+            shell,
+            timeout_s.reinterpret_as_uint(),
+            stop_on,
+          ) {
+            Ok(res) =>
+              res.output + "\n[exit " + res.exit_code.to_string() + "]"
+            Err(e) => "[harness] the command could not run: " + e
           }
         } else {
           match @executor.execute(shell, timeout_s.reinterpret_as_uint()) {

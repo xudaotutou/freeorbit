@@ -228,3 +228,20 @@ at session end.
 Accepted consequence: shell backgrounding (`nohup cmd &`) has no owner, so the next sweep
 takes it. That is the point — `jobs` is the managed alternative — but it is a behaviour
 change worth stating.
+
+## Revision (v0.8): early stop instead of streaming
+
+Streaming looked like the next capability: output reaching the guest while a command runs.
+Two measurements changed that. First, the guest cannot act mid-command — it is a single
+async task awaiting `execute`, so "output while it runs" has no reader until the call
+returns. Second, the host side of a real WIT `stream` is wasmtime's low-level
+`StreamProducer` plus `Config::concurrency_support`, not a writer handle; that is a large
+amount of coupled machinery for a capability nobody can consume.
+
+What the model actually needs is to stop a long command as soon as its output shows the
+failure: `execute-until(shell, timeout-s, stop-on)`. The host reads the pipes while the
+command runs, matches the pattern, kills the process group, and returns the partial output
+with `stopped-early`. Measured: a command that loops for 10 s stopped at 0.6 s.
+
+The streams route stays open (`@async-core.Stream[T]` is generated and wasmtime accepts a
+stream-returning import), but it is not required for this, and the roadmap now says so.
