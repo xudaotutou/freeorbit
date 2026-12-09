@@ -118,6 +118,21 @@ fn persist(msgs : Array[Json]) -> Result[Unit, String] {
   @memory.write(messages_json(msgs))
 }
 
+/// Lines a person wrote while the run was going. The guest is single-threaded and the
+/// background coroutine only appends (never awaits mid-write), so a plain array is safe.
+let human_queue : Array[String] = []
+
+/// Move anything the human said into the transcript. Returns how many messages arrived.
+fn drain_human(msgs : Array[Json]) -> Int {
+  let mut taken = 0
+  while human_queue.length() > 0 {
+    let line = human_queue.remove(0)
+    msgs.push(message("user", "[human] " + line))
+    taken = taken + 1
+  }
+  taken
+}
+
 /// Adopt what is on disk, if it is usable. A cleared transcript is honoured, but the
 /// runtime description goes back in: without it the model no longer knows how this
 /// harness works, which is a worse outcome than "clearing did not fully clear".
@@ -152,6 +167,17 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
     Err(e) => return Err("could not persist the transcript: " + e)
   }
 
+  // One coroutine parks on the host waiting for the human; the loop below only reads the
+  // queue. This is what the async ABI is for here: waiting costs no thread and no guest time.
+  _background_group.spawn_bg(async fn() {
+    while true {
+      match @control.recv(2) {
+        Some(line) => human_queue.push(line)
+        None => ()
+      }
+    }
+  })
+
   let mut turn = 0
   // A context overflow is fixable once: drop the oldest turns and try again. Any further
   // overflow is a real failure, so the loop cannot spin.
@@ -162,6 +188,7 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
     // the file with a shell command, and those edits must be what it sees next turn.
     let (adopted, cleared) = adopt(msgs)
     msgs = adopted
+    let from_human = drain_human(msgs)
     let mut cleared_note = ""
     if cleared {
       cleared_note = "[harness] your transcript was empty, so the runtime description was re-added at the top.\n"
@@ -224,6 +251,15 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
       None => return Err("the kernel returned an action with no kind")
     }
     if kind == "done" {
+      // A human message that arrived during this last turn would otherwise be dropped by
+      // the exit: it is in the transcript now, so take one more turn to answer it.
+      if drain_human(msgs) > 0 {
+        match persist(msgs) {
+          Ok(_) => ()
+          Err(e) => return Err("could not persist the transcript: " + e)
+        }
+        continue
+      }
       let summary = match string_field(action, "summary") {
         Some(s) => s
         None => ""

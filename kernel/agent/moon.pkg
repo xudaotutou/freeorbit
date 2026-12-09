@@ -1,5 +1,6 @@
 import {
   "freeorbit/kernel/src" @protocol,
+  "freeorbit/kernel/interface/freeorbit/agent/control" @control,
   "freeorbit/kernel/interface/freeorbit/agent/executor" @executor,
   "freeorbit/kernel/interface/freeorbit/agent/jobs" @jobs,
   "freeorbit/kernel/interface/freeorbit/agent/subagents" @subagents,

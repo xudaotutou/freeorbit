@@ -670,6 +670,61 @@ check "an interrupt reclaims setsid escapees too" "0" \
 check "doctor reports the process ownership model" "yes" \
   "$("$ORBITD" doctor 2>/dev/null | grep -qE 'processes: (subreaper|pid 1)' && echo yes || echo no)"
 
+# ---- a person can talk to a running session ----------------------------------------
+# The human's write surface is inbox.jsonl (append-only); the guest drains it at a turn
+# boundary. The transcript is the model's surface, so the human never writes there.
+workhuman=$TMP/workhuman && mkdir -p "$workhuman"
+cat > "$TMP/mockhuman.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 3","timeout_s":30}
+{"action":"exec","shell":"sleep 1","timeout_s":30}
+{"action":"done","summary":"finished after human input"}
+MOCK
+(cd "$workhuman" && ORBIT_MOCK="$TMP/mockhuman.txt" ORBIT_HOME="$workhuman/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session human "long task" \
+  > "$TMP/human.out" 2>&1) &
+human_pid=$!
+sleep 1.2
+printf '请改用 make -j4\n' >> "$workhuman/.orbit/sessions/human/inbox.jsonl"
+wait "$human_pid" || true
+check "the run finished after the human spoke" "finished after human input" "$(cat "$TMP/human.out")"
+check "the human's message reached the model" "1" \
+  "$(jq -r '[.[] | select(.content | startswith("[human]"))] | length' \
+     "$workhuman/.orbit/sessions/human/transcript.json" | tr -d ' ')"
+check "the human's words were kept verbatim" "yes" \
+  "$(jq -r '[.[] | select(.content | startswith("[human]")) | .content] | join("")' \
+     "$workhuman/.orbit/sessions/human/transcript.json" | grep -q 'make -j4' && echo yes || echo no)"
+check "the inbox is not consumed by the run" "yes" \
+  "$([ -f "$workhuman/.orbit/sessions/human/inbox.jsonl" ] && echo yes || echo no)"
+
+# ---- a person can stop the command that is running ---------------------------------
+# Touching <session>/stop kills the running command's group and returns exit 130 as a
+# normal tool result: the run continues, the model sees what happened.
+workstop2=$TMP/workstop2 && mkdir -p "$workstop2"
+cat > "$TMP/mockstop2.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 30","timeout_s":60}
+{"action":"done","summary":"continued after stop"}
+MOCK
+(cd "$workstop2" && ORBIT_MOCK="$TMP/mockstop2.txt" ORBIT_HOME="$workstop2/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stop2 "long command" \
+  > "$TMP/stop2.out" 2>&1) &
+stop_pid=$!
+sleep 1
+touch "$workstop2/.orbit/sessions/stop2/stop"
+wait "$stop_pid" || true
+check "a stopped command does not end the run" "continued after stop" "$(cat "$TMP/stop2.out")"
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstop2/.orbit/sessions/stop2/transcript.json")
+case $notes in
+  *'[stopped by the human]'*) ok "the model is told the command was stopped by a person" ;;
+  *) bad "no human-stop marker in the transcript: $notes" ;;
+esac
+case $notes in
+  *'[exit 130]'*) ok "the stopped command reports exit 130" ;;
+  *) bad "the stopped command did not report exit 130" ;;
+esac
+check "the stopped command left no process behind" "0" \
+  "$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="30"' | wc -l | tr -d ' ')"
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$(ORBIT_KERNEL="$KERNEL" "$ORBITD" kernel version 2>&1)
 case $smoke in

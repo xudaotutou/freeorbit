@@ -47,6 +47,12 @@ pub struct HostState {
     jobs: HashMap<u32, Job>,
     next_job: u32,
     running_jobs: usize,
+    /// The human's write surface: one message per line, drained by `control.recv`.
+    inbox: PathBuf,
+    /// How far into the inbox this session has read.
+    inbox_offset: u64,
+    /// A file whose appearance asks the host to stop the command that is running.
+    stop_file: PathBuf,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
     /// What a driver would need if this session ever spawns a sub-agent.
@@ -149,6 +155,49 @@ fn stop_all_jobs(state: &mut HostState) {
         }
     }
     state.running_jobs = 0;
+}
+
+/// Where the human writes: `inbox.jsonl`, one message per line, append-only.
+fn session_inbox(session: &Path) -> PathBuf {
+    session.join("inbox.jsonl")
+}
+
+/// Touch this file to ask the host to stop the command that is running right now.
+fn session_stop(session: &Path) -> PathBuf {
+    session.join("stop")
+}
+
+/// Read whatever is new in the inbox since `offset`, as whole lines.
+fn drain_inbox(path: &Path, offset: &mut u64) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len <= *offset {
+        // The file may have been replaced; start over rather than stall forever.
+        if len < *offset {
+            *offset = 0;
+        } else {
+            return Vec::new();
+        }
+    }
+    if file.seek(SeekFrom::Start(*offset)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = String::new();
+    if file.read_to_string(&mut buf).is_err() {
+        return Vec::new();
+    }
+    // Keep a partial last line for the next call.
+    let consumed = buf.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    *offset += consumed as u64;
+    buf[..consumed]
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.to_string())
+        .collect()
 }
 
 fn messages_path(session: &Path) -> PathBuf {
@@ -395,7 +444,8 @@ async fn run_shell_watch(
         .arg(shell)
         .current_dir(workdir)
         .env("ORBIT_TRANSCRIPT", transcript)
-        .env("ORBIT_SESSION_DIR", session_dir)
+        .env("ORBIT_SESSION_DIR", session_dir.clone())
+        .env("ORBIT_INBOX", format!("{session_dir}/inbox.jsonl"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -407,6 +457,10 @@ async fn run_shell_watch(
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     let _registered = pgid.map(|pgid| inflight.add(pgid));
+    let stopped = match pgid {
+        Some(pgid) => Some(watch_for_stop(pgid, session_stop(session))),
+        None => None,
+    };
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     if let Some(stdout) = child.stdout.take() {
@@ -470,12 +524,43 @@ async fn run_shell_watch(
     }
 
     let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
+    if stopped
+        .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(false)
+    {
+        text.push_str("\n[stopped by the human]");
+        return Ok((130, text, false));
+    }
     if matched {
         text.push_str(&format!("\n[stopped early: output matched {stop_on:?}]"));
     } else if timed_out {
         text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
     }
     Ok((code, text, matched))
+}
+
+/// Watch for the human's stop request while a command runs.
+///
+/// Touching `<session>/stop` asks the host to end the command that is running now: that is
+/// a person's brake, not a model affordance, so it arrives as a normal exit code the model
+/// can read rather than as a cancelled run.
+fn watch_for_stop(pgid: i32, stop_file: PathBuf) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopped.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if stop_file.exists() {
+                let _ = fs::remove_file(&stop_file);
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                signal_group(pgid, libc::SIGTERM);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                signal_group(pgid, libc::SIGKILL);
+                return;
+            }
+        }
+    });
+    stopped
 }
 
 /// Send a signal to the command's whole process group.
@@ -536,7 +621,8 @@ async fn run_shell(
         .arg(shell)
         .current_dir(workdir)
         .env("ORBIT_TRANSCRIPT", transcript)
-        .env("ORBIT_SESSION_DIR", session_dir)
+        .env("ORBIT_SESSION_DIR", session_dir.clone())
+        .env("ORBIT_INBOX", format!("{session_dir}/inbox.jsonl"))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -548,6 +634,10 @@ async fn run_shell(
     let pgid = child.id().map(|id| id as i32);
     // Hold the registration until this function returns, so an interrupt can find it.
     let _registered = pgid.map(|pgid| inflight.add(pgid));
+    let stopped = match pgid {
+        Some(pgid) => Some(watch_for_stop(pgid, session_stop(session))),
+        None => None,
+    };
 
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -576,6 +666,13 @@ async fn run_shell(
     let (out_bytes, err_bytes) = tokio::join!(drain(out_task), drain(err_task));
     let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
     text.push_str(&String::from_utf8_lossy(&err_bytes));
+    let human_stopped = stopped
+        .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(false);
+    if human_stopped {
+        text.push_str("\n[stopped by the human]");
+        return Ok((130, text));
+    }
     match status {
         Some(status) => Ok((status.code().unwrap_or(124) as u32, text)),
         None if killed => Ok((124, format!("[killed after {timeout_s}s timeout]"))),
@@ -619,10 +716,52 @@ impl bindings::freeorbit::agent::meter::Host for HostState {
 
 // The async interfaces still have a marker `Host` trait that the projection (`HasSelf`)
 // must satisfy; the real work is in `HostWithStore` below.
+impl bindings::freeorbit::agent::control::Host for HostState {}
 impl bindings::freeorbit::agent::executor::Host for HostState {}
 impl bindings::freeorbit::agent::llm::Host for HostState {}
 
 // ---- asynchronous imports ------------------------------------------------------------
+
+impl bindings::freeorbit::agent::control::HostWithStore<HostState> for HasSelf<HostState> {
+    /// Park this coroutine until the human writes a line, or the deadline expires.
+    ///
+    /// The wait is the host's: it sleeps in the async runtime, so a session sitting on this
+    /// call costs no thread and no guest time. `none` is a normal answer, not an error.
+    fn recv(
+        accessor: &Accessor<HostState, Self>,
+        timeout_s: u32,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        let (inbox, mut offset) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            (state.inbox.clone(), state.inbox_offset)
+        });
+        async move {
+            if std::env::var_os("ORBIT_DEBUG_INBOX").is_some() {
+                eprintln!("orbitd: control.recv start timeout={timeout_s}s");
+            }
+            let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
+            loop {
+                let lines = drain_inbox(&inbox, &mut offset);
+                if std::env::var_os("ORBIT_DEBUG_INBOX").is_some() && !lines.is_empty() {
+                    eprintln!("orbitd: control.recv got {} line(s)", lines.len());
+                }
+                if let Some(line) = lines.into_iter().next() {
+                    accessor.with(|mut access| {
+                        access.data_mut().inbox_offset = offset;
+                    });
+                    return Some(line);
+                }
+                if Instant::now() >= deadline {
+                    accessor.with(|mut access| {
+                        access.data_mut().inbox_offset = offset;
+                    });
+                    return None;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
 
 impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<HostState> {
     fn execute(
@@ -1285,6 +1424,8 @@ fn state_for(
     task: String,
     carried: crate::sessions::Meta,
 ) -> HostState {
+    let inbox = session_inbox(&session);
+    let stop_file = session_stop(&session);
     HostState {
         session,
         session_id,
@@ -1326,6 +1467,9 @@ fn state_for(
         jobs: HashMap::new(),
         next_job: 1,
         running_jobs: 0,
+        inbox,
+        inbox_offset: 0,
+        stop_file,
         inflight: Inflight::default(),
         driver_parts: None,
         driver: None,
