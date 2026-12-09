@@ -140,6 +140,10 @@ interface meter {
         cost-micros: u64,
         /// Wall time since the session started, so the model can see what it has spent.
         elapsed-ms: u64,
+        /// Prompt tokens of the most recent call: the actual size of the model's context.
+        /// `input-tokens` is cumulative (for cost); this one is what the window is measured
+        /// against, and reporting the sum as "context" would inflate it every turn.
+        last-input-tokens: u64,
     }
 
     current: func() -> usage;

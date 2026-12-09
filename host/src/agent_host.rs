@@ -39,6 +39,9 @@ pub struct HostState {
     mock_usage: Option<(u64, u64, u64)>,
     settings: Settings,
     usage: Usage,
+    /// Prompt tokens of the most recent call. `usage.input_tokens` is cumulative for cost;
+    /// this is what the context window is measured against.
+    last_input_tokens: u64,
     /// Background jobs owned by this session. Process-local by design: a resumed session
     /// starts with an empty table, and an old id is an error, not a lie.
     jobs: HashMap<u32, Job>,
@@ -609,6 +612,7 @@ impl bindings::freeorbit::agent::meter::Host for HostState {
     fn current(&mut self) -> Usage {
         let mut usage = self.usage.clone();
         usage.elapsed_ms = self.started.elapsed().as_millis() as u64;
+        usage.last_input_tokens = self.last_input_tokens;
         usage
     }
 }
@@ -783,7 +787,12 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                     let state = access.data_mut();
                     state.turns += 1;
                     match mock_usage {
-                        Some((i, o, c)) => charge(&mut state.usage, i, o, c),
+                        Some((i, o, c)) => {
+                            // The scripted usage is what this call "reported", so the context
+                            // reading follows the same path a real provider would.
+                            state.last_input_tokens = i;
+                            charge(&mut state.usage, i, o, c)
+                        }
                         // No scripted usage: estimate, so a ceiling still means something.
                         None => charge(
                             &mut state.usage,
@@ -819,6 +828,9 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 let state = access.data_mut();
                 state.turns += 1;
                 let usage = &completion.usage;
+                if usage.input > 0 {
+                    state.last_input_tokens = usage.input;
+                }
                 if usage.input == 0 && usage.output == 0 {
                     // Nothing reported: estimate so the ceiling stays meaningful.
                     charge(
@@ -1308,7 +1320,9 @@ fn state_for(
             cached_tokens: 0,
             cost_micros: 0,
             elapsed_ms: 0,
+            last_input_tokens: 0,
         },
+        last_input_tokens: 0,
         jobs: HashMap::new(),
         next_job: 1,
         running_jobs: 0,
