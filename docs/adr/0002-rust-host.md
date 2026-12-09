@@ -353,3 +353,31 @@ idempotent, since a session ending cancels every child, finished ones included.
 Caps are explicit and configurable: 4 concurrent sub-agents, depth 2 (`ORBIT_MAX_SUBAGENTS`,
 `ORBIT_MAX_SUBAGENT_DEPTH`), so a spawn cannot fork-bomb the machine. Not yet shared: the
 budget — each child bills its own counters against the same ceiling.
+
+## Revision (v0.13): the human channel, and what the async ABI is finally used for
+
+Until now a session could only be started, never spoken to. The async ABI was justified by
+sub-agents, which do not exist yet; the human channel is the first shipped use of it.
+
+Two surfaces with one writer each, because the transcript already has an owner:
+
+- the guest writes `transcript.json` (it reads it at the top of a turn and writes it back
+  after the reply), so anything written there by someone else between those two points is
+  lost — measured, the window is the whole model call;
+- a person writes `inbox.jsonl`, append-only, and `control.recv(timeout-s)` is the guest's
+  only way to read it.
+
+`recv` is an async import that a background coroutine parks on for the life of the run, so
+waiting for a human costs no thread and no guest time — the thing the async ABI is for. A
+spike settled the two questions that decided the design, before any of it was built:
+
+1. a background coroutine's host call does run while the main coroutine is inside its own
+   (background `execute` returned at +0.73 s while the main one ran to +2.23 s);
+2. a coroutine still parked when the main task returns does not hang `run_concurrent`
+   (0.21 s, exit 0) and its command is killed by `kill_on_drop`, leaving no process behind.
+
+Stopping a command is deliberately *not* a WIT call. The human touches `<session>/stop`; the
+host kills that command's process group and returns exit 130 as an ordinary tool result, so
+the run continues and the model can read what happened. A brake for a person is not a
+capability for the model — the same line the paper draws when it refuses to give the model an
+interactive terminal.
