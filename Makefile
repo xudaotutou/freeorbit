@@ -12,7 +12,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check-imports clean image host host-musl host-run host-test host-agent
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent
 
 all: kernel
 
@@ -36,6 +36,14 @@ bindings:
 	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
 		--ignore-module-file --project-name freeorbit/kernel --gen-dir gen-agent
 	@sh scripts/gen-abi-shim.sh
+
+# The fast local loop: build both components and run every offline check. No container,
+# no musl build, no Rust unless the host exists — seconds, not minutes.
+check: kernel
+	@sh tests/run_tests.sh
+	@if [ -x host/target/release/orbitd ]; then sh tests/host_tests.sh; \
+	 else echo "(skipping host checks: no host build; run make host)"; fi
+	@sh scripts/check_imports.sh
 
 test: kernel
 	@sh tests/run_tests.sh

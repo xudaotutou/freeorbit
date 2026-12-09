@@ -98,10 +98,11 @@ Requirements: [MoonBit](https://www.moonbitlang.com/), `wasmtime` 48+, `wasm-too
 `wit-bindgen`, `jq`, `bash`.
 
 ```bash
-make kernel          # compile + embed + component-new -> dist/orbit-kernel.component.wasm
+make check           # the fast loop: build both components + every offline check (~seconds)
+make kernel          # compile + embed + component-new -> dist/orbit-*.component.wasm
 make bindings        # regenerate kernel/gen + kernel/world after editing the WIT
-make test            # 34 offline checks: component ABI, validation, loops, budget, resume, fleet
-make check-imports   # assert the component imports nothing non-WASI
+make test            # 39 checks: component ABI, validation, loops, budget, resume, fleet, ship
+make check-imports   # assert the components import nothing non-WASI
 make host            # build orbitd for local work (glibc, fast iteration)
 make host-musl       # build the static musl binary that ships (needs musl-gcc)
 make host-run        # load the pure kernel in-process and call it
@@ -156,6 +157,25 @@ podman run --rm -it --userns=keep-id -v "$PWD:/work:z" \
 The image is Alpine + musl `wasmtime` + a **statically linked** `orbitd` + both components;
 it runs as UID 1000 and needs no daemon inside. `orbitd` has no libc, OpenSSL or `curl`
 dependency: the model call is made by `ureq`/rustls inside the host.
+
+## Development loop
+
+Keep the loop local and cheap; CI is a gate, not a build farm.
+
+```bash
+make check        # both components + 39 shell checks + 16 host checks + import audit
+```
+
+| what | when | cost |
+|---|---|---|
+| `make check` locally | every change | seconds |
+| CI `test` + `host` | every push / PR | ~1–2 min with cache |
+| CI `image` | `workflow_dispatch` or a `v*` tag only | minutes (musl build + container) |
+| `make image` locally | when the container itself changed | minutes |
+
+The image job is deliberately manual: it compiles the musl toolchain target and builds a
+container, which is not worth paying for on every push while the features are still moving.
+Run it with `gh workflow run ci.yml --ref main` (or push a tag) when packaging matters.
 
 ## How a step flows
 
