@@ -180,7 +180,7 @@ the fiber/stream code roughly double the host.
 A separate deployment detail surfaced while checking: upstream's **musl** `wasmtime` CLI is
 *dynamically* linked against musl + `libgcc_s`, not static like our host. An image that runs
 it therefore needs `libgcc`; Alpine already supplies it, which the image smoke test proves
-(inside the container, `orbit version` prints `freeorbit-kernel 0.2.0`, i.e. wasmtime really
+(inside the container, `orbit version` prints `freeorbit-kernel 0.6.0`, i.e. wasmtime really
 executed). The Containerfile still asks for `libgcc` explicitly rather than depending on a
 transitive dependency that could change.
 
