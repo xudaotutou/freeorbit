@@ -13,7 +13,8 @@ RUN curl -sSfL \
         "wasmtime-v${WASMTIME_VERSION}-${TARGET}/wasmtime"
 
 FROM alpine:3.20
-RUN apk add --no-cache bash curl jq ca-certificates \
+# libgcc: upstream's musl wasmtime CLI is dynamically linked against musl + libgcc_s.
+RUN apk add --no-cache bash curl jq ca-certificates libgcc \
     && adduser -D -u 1000 orbit \
     && mkdir -p /work /opt/freeorbit && chown orbit /work
 

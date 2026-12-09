@@ -131,9 +131,36 @@ memory, meter and protocol modules are untouched because they are pure functions
 |---|---|---|
 | wasmtime feature | `component-model` | `component-model-async` — docs: support "very incomplete" |
 | host runtime | std threads, no runtime | tokio (`rt-multi-thread`, `process`) |
-| host binary | 11.2 MB static musl | 26 MB (glibc spike; musl not measured) |
+| host binary | 11.2 MB static musl | 25.7 MB static musl (measured) |
 | guest | no runtime | ships `async-core` (scheduler/task group) in the component |
 | new failure modes | — | pooled fiber limits, concurrent-state assertions, a `should_panic` re-entrancy edge in wasmtime's own tests |
+
+## musl check (done)
+
+The shipping image is static musl, so the spike was rebuilt for
+`x86_64-unknown-linux-musl` and both measurements repeated on the static binary:
+
+```
+$ ldd target/x86_64-unknown-linux-musl/release/muxhost
+        statically linked
+
+[  2027 ms] sequential: two 1s commands took 2.026125378s
+[  3039 ms] parallel:   the same two commands took 1.012142765s
+
+[     1 ms] two sessions dispatched (A: 2s, B: 0.1s)
+[   118 ms] session B done (exit 0)
+[  2021 ms] session A done (exit 0)
+[  2022 ms] both sessions done in one process
+```
+
+Same numbers as glibc, with no libc dependency. Size: **25.7 MB** static musl for the async
+spike host versus **11.2 MB** for today's synchronous `orbitd` — the async feature, tokio and
+the fiber/stream code roughly double the host.
+
+A separate deployment detail surfaced while checking: upstream's **musl** `wasmtime` CLI is
+*dynamically* linked against musl + `libgcc_s`, so an image that runs it needs `libgcc`
+present. Alpine provides it and the CI image smoke test passes, but the Containerfile now
+asks for it explicitly instead of relying on that.
 
 ## Decision
 
@@ -151,9 +178,8 @@ break.
 
 ## Verification still owed before relying on it
 
-1. **musl**: the shipping image is static musl; the async spike was glibc. Build the async
-   host with the musl target and run this document's two measurements there.
+1. ~~**musl**~~ — done above; both measurements reproduce on the static binary.
 2. **Fiber limits under load**: N sessions waiting on long commands consume stacks; find the
-   practical N for a cheap VPS.
+   practical N for a cheap VPS. Start from the async spike host and loop it to 50 sessions.
 3. **async-core maturity**: MoonBit's async runtime is new; fuzz the guest loop with
    cancellation and timeouts before trusting it with long commands.

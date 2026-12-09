@@ -133,6 +133,11 @@ speculation. The migration is additive — a WIT version with `async func` impor
 `orbitd --async` runtime — and the experiment above says it will work when a concrete
 feature needs it.
 
-Two things to re-check before relying on it: async-lift support in the **musl** build used
-by the shipping image, and behaviour under the pooled-stack limits (wasmtime's own tests
-include a `should_panic` case in debug builds for a re-entrancy edge).
+The **musl** check is done: the async host rebuilds for `x86_64-unknown-linux-musl`, links
+statically, and reproduces both measurements (numbers in
+[async-architecture.md](async-architecture.md)). One deployment detail: upstream's musl
+`wasmtime` CLI is *dynamically* linked against musl + `libgcc_s`, so an image that runs it
+needs `libgcc` installed (Alpine has it; the Containerfile now asks for it explicitly).
+
+Still to check: behaviour under the pooled-stack limits (wasmtime's own tests include a
+`should_panic` case in debug builds for a re-entrancy edge).
