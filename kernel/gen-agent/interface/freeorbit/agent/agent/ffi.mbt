@@ -149,14 +149,14 @@ extern "wasm" fn mbt_ffi_free(position : Int) =
 #|(func (param i32) local.get 0 call $moonbit.decref)
 
 ///|
-#owned(str)
-extern "wasm" fn mbt_ffi_str2ptr(str : String) -> Int =
-#|(func (param i32) (result i32) local.get 0)
-
-///|
 extern "wasm" fn mbt_ffi_ptr2str(ptr : Int, len : Int) -> String =
 #|(func (param i32) (param i32) (result i32)
 #| local.get 0
 #| local.get 1 call $moonbit.init_array16
 #| local.get 0)
+
+///|
+#owned(str)
+extern "wasm" fn mbt_ffi_str2ptr(str : String) -> Int =
+#|(func (param i32) (result i32) local.get 0)
 

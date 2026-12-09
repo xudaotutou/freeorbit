@@ -28,6 +28,7 @@ is the model's business, and the runtime gives it a primitive for that.
         └── orbit-agent.component.wasm (MoonBit, ~145 KB)   ← boundary 3: logic host
               one warm instance per session, the agent brain
               import  executor  (execute, execute-many: async)
+                      jobs      (spawn, poll, wait, cancel, all: async)
                       memory    (read, write: sync)
                       llm       (complete: async)
                       config    (settings: sync)
@@ -92,6 +93,7 @@ which is the measurement ADR 0001 rests on. It is not in the image.
 world orbit-agent {
     import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
                        // execute-many(list<command>) -> list<result<exec-result, string>>
+    import jobs;       // spawn/poll/wait/cancel/all over background commands
     import memory;     // read() -> string / write(transcript) -> result<_, string>
     import llm;        // complete(messages) -> result<string, string>
     import config;     // settings { max-turns, context-limit, max-cost-micros }
@@ -100,7 +102,7 @@ world orbit-agent {
 }
 ```
 
-Four of those signatures are deliberate choices, not conveniences:
+Five of those signatures are deliberate choices, not conveniences:
 
 - **`executor(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
   line, and *time* is the lever the model must hold: a fixed cutoff turns one long wait into
@@ -112,6 +114,11 @@ Four of those signatures are deliberate choices, not conveniences:
   which ones are independent. A reply may carry
   `{"action":"exec","commands":[...]}`; results come back in input order. Measured: two 1 s
   commands in one batch take ~1.15 s.
+- **`jobs` gives the model a handle, not a scheduler.** A command can be started in the
+  background; the model decides when to poll, wait or cancel. The host owns the process —
+  `cancel` and a job's own deadline kill its whole process group, and a session never ends
+  with a live job behind it. Output goes to `log/jobs/<id>.out`, not into the reply, so
+  polling does not grow the transcript: the model reads the log with an ordinary command.
 - **`memory.read` / `memory.write` — not `append` / `truncate`.** The model rewrites its own
   context as a whole. An append-only API with a truncate helper smuggles the harness's
   opinion about memory into the interface.
@@ -154,6 +161,9 @@ orbitd run "task"                      ← one process, one session, one Store
                  validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
               exec, one command  → executor.execute(shell, timeout_s)      (async)
               exec, a batch      → executor.execute-many(commands)          (async)
+              exec, background   → jobs.spawn(shell, timeout_s)             (async)
+                                     handle returned; output to log/jobs/<id>.out
+              job poll/wait/cancel/all → jobs.*                            (async)
                  host: bash -lc in its own process group; the deadline kills the group
                        (SIGTERM, 250 ms grace, SIGKILL), results in input order
               retry → the typed reason goes back as a `[harness]` message
@@ -180,7 +190,8 @@ wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
 | Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `orbitd` exists. |
 | Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
 | `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
-| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** `execute`, `execute-many`, `complete`, `run`, `prompt` and `version` are `async func`; the host serves them with concurrent host functions. Measured in [docs/async-wasi.md](docs/async-wasi.md) and [docs/async-architecture.md](docs/async-architecture.md); it sits behind wasmtime's non-default, explicitly incomplete `component-model-async` feature. |
+| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (the engine still has to enable it explicitly), and wasmtime's own docs still call its support *"very incomplete"* — both statements are true and the risk is carried deliberately. See [docs/async-wasi.md](docs/async-wasi.md). |
+| `stream` / `future` from MoonBit? | **The bindings exist** (wit-bindgen 0.64 generates `@async-core.Stream[T]` / `Future[T]`, measured), so the blocker is no longer the ABI surface but the runtime semantics streaming needs. Not used yet; see roadmap. |
 
 So `llm`, `executor` and the exports are **async**, and the rest (`memory`, `config`,
 `meter`) stay synchronous because they never wait. Measured: two sessions that each sleep
@@ -249,7 +260,7 @@ dependency: the model call is made by `ureq`/rustls inside the host. There is no
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 98 offline checks: 44 protocol+loop, 25 host, 20 cli, 9 http
+make check        # 117 offline checks: 53 protocol+loop, 35 host, 20 cli, 9 http
 ```
 
 | what | when | cost |
@@ -339,18 +350,22 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 98 checks, no key, no network, no container
+make check   # 117 checks, no key, no network, no container
 ```
 
-- **44 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
+- **53 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
   validation and clamping, batch validation (empty, oversized, missing shell, timeout
-  clamping), typed rejections, UTF-8 and quotes across the ABI, the full loop against a
-  scripted model, budget stops, session resume, `ship`/`adopt` between two nodes.
-- **25 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+  clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
+  rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
+  budget stops, session resume, `ship`/`adopt` between two nodes.
+- **35 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
-  of two 1 s commands finishes in ~1.15 s with both results in one turn, and a timed-out
-  command's whole process group is killed.
+  of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
+  command's whole process group is killed, and background jobs behave: handle returned
+  without blocking, poll/wait report the real state, the log carries output, `cancel` and the
+  per-job deadline kill the group, a session reclaims its jobs, an unknown id is an error,
+  and the concurrency cap holds.
 - **20 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
   `prompt`/`version` coming from the component.
@@ -380,6 +395,12 @@ local mock), and a real workload inside the container.
   session would want a log-structured format.
 - **No retry budget for the model call itself.** A transient 5xx ends the run; the session
   can be resumed, but the harness does not retry behind the model's back.
+- **Background jobs are process-local.** A job handle belongs to the process that spawned
+  it: after a restart or a `ship`/`adopt` the old id is a typed "unknown job", not a claim
+  that something is still running. Carry the work forward with `wait`/`cancel` before moving
+  a session.
+- **Job logs grow with the session.** They are files under `log/jobs/`, not bounded in
+  memory; the model decides how much to read. Only the last 16 job records are kept.
 - **The budget is per session.** Two processes have two ceilings; a shared fleet ceiling
   would need an external counter and was deliberately dropped with the shell runtime.
 
@@ -396,6 +417,9 @@ Done since the first release, and why it changed the shape of the project:
 - **process-group deadlines** — every command runs in its own process group and the deadline
   kills the group (SIGTERM, 250 ms grace, SIGKILL), so a timed-out `make -j` no longer keeps
   writing the workdir after the model was told it stopped.
+- **background jobs** — a command can be started in the background; the model gets a handle
+  and decides when to poll, wait or cancel, while the host owns the process and reclaims it
+  at session end.
 
 What is next, in order:
 
@@ -403,8 +427,10 @@ What is next, in order:
    default CI, as the end-to-end proof the mock cannot give.
 2. **Streaming observations** (Stage C in
    [docs/async-architecture.md](docs/async-architecture.md)): command output reaching the
-   guest while it runs, so a failing build is visible before it finishes. Last, because
-   wasmtime's stream support is the least complete part of the async ABI.
+   guest while it runs, so a failing build is visible before it finishes. The bindings
+   already exist (`@async-core.Stream[T]`, measured); what is missing is the runtime
+   semantics around cancelling an async subtask, so it stays last. Background jobs cover
+   most of the need by polling a log.
 3. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not

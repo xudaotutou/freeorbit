@@ -34,6 +34,20 @@ fn field_int(j : Json, k : String) -> Int? {
   }
 }
 
+fn field_bool(j : Json, k : String) -> Bool? {
+  match obj_field(j, k) {
+    Some(v) =>
+      if v is True {
+        Some(true)
+      } else if v is False {
+        Some(false)
+      } else {
+        None
+      }
+    None => None
+  }
+}
+
 fn parse_json(s : String) -> Json? {
   try {
     Some(@json.parse(s))
@@ -64,18 +78,26 @@ fn emit_done(summary : String) -> String {
 }
 
 /// One command out of a batch action, canonicalised.
-fn emit_command(shell : String, timeout_s : Int) -> Json {
+fn emit_command(shell : String, timeout_s : Int, background : Bool) -> Json {
   let c : Map[String, Json] = Map::Map([])
   c.set("shell", Json::string(shell))
   c.set("timeout_s", Json::number(timeout_s.to_double()))
+  if background {
+    c.set("background", Json::boolean(true))
+  }
   Json::object(c)
 }
 
 /// Batch form for `execute-many`: several commands in one turn, run concurrently.
-fn emit_exec_many(commands : Array[String], timeouts : Array[Int], keep : Int) -> String {
+fn emit_exec_many(
+  commands : Array[String],
+  timeouts : Array[Int],
+  backgrounds : Array[Bool],
+  keep : Int,
+) -> String {
   let arr : Array[Json] = []
   for i in 0..<commands.length() {
-    arr.push(emit_command(commands[i], timeouts[i]))
+    arr.push(emit_command(commands[i], timeouts[i], backgrounds[i]))
   }
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
@@ -89,12 +111,35 @@ fn emit_exec_many(commands : Array[String], timeouts : Array[Int], keep : Int) -
   emit(m)
 }
 
-fn emit_exec(shell : String, timeout_s : Int, keep : Int) -> String {
+fn emit_exec(shell : String, timeout_s : Int, background : Bool, keep : Int) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
   m.set("action", Json::string("exec"))
   m.set("shell", Json::string(shell))
   m.set("timeout_s", Json::number(timeout_s.to_double()))
+  if background {
+    m.set("background", Json::boolean(true))
+  }
+  if keep > 0 {
+    let mem : Map[String, Json] = Map::Map([])
+    mem.set("keep", Json::number(keep.to_double()))
+    m.set("memory", Json::object(mem))
+  }
+  emit(m)
+}
+
+/// Canonical form of a `job` action: one handle the host already owns.
+fn emit_job(op : String, id : Int?, timeout_s : Int?, keep : Int) -> String {
+  let m : Map[String, Json] = Map::Map([])
+  m.set("v", Json::number(1.0))
+  m.set("action", Json::string("job"))
+  m.set("op", Json::string(op))
+  if id is Some(i) {
+    m.set("id", Json::number(i.to_double()))
+  }
+  if timeout_s is Some(t) {
+    m.set("timeout_s", Json::number(t.to_double()))
+  }
   if keep > 0 {
     let mem : Map[String, Json] = Map::Map([])
     mem.set("keep", Json::number(keep.to_double()))
@@ -148,6 +193,7 @@ fn compile_batch(list : Array[Json], keep : Int) -> String {
   }
   let shells : Array[String] = []
   let timeouts : Array[Int] = []
+  let backgrounds : Array[Bool] = []
   for i in 0..<n {
     let c = list[i]
     let shell = match field_str(c, "shell") {
@@ -165,8 +211,9 @@ fn compile_batch(list : Array[Json], keep : Int) -> String {
     }
     shells.push(shell)
     timeouts.push(clamp_timeout(field_int(c, "timeout_s")))
+    backgrounds.push(field_bool(c, "background") == Some(true))
   }
-  emit_exec_many(shells, timeouts, keep)
+  emit_exec_many(shells, timeouts, backgrounds, keep)
 }
 
 /// Compile the model's envelope into the canonical action for this turn.
@@ -203,8 +250,37 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
     }
     return emit_done(summary)
   }
+  if action == "job" {
+    let op = match field_str(env, "op") {
+      Some(o) => o
+      None => return emit_error("missing-op", "a job reply needs an op field")
+    }
+    match op {
+      "all" => return emit_job("all", None, None, keep)
+      "poll" | "cancel" | "wait" => {
+        let id = match field_int(env, "id") {
+          Some(i) => i
+          None => return emit_error("missing-job-id", "a job reply needs an integer id")
+        }
+        if id < 0 {
+          return emit_error("bad-job-id", "the job id must not be negative")
+        }
+        let timeout = if op == "wait" {
+          Some(clamp_timeout(field_int(env, "timeout_s")))
+        } else {
+          None
+        }
+        return emit_job(op, Some(id), timeout, keep)
+      }
+      _ =>
+        return emit_error(
+          "bad-op",
+          "job op must be poll, wait, cancel or all, got: " + op,
+        )
+    }
+  }
   if action != "exec" {
-    return emit_error("unknown-action", "action must be exec or done, got: " + action)
+    return emit_error("unknown-action", "action must be exec, job or done, got: " + action)
   }
   // Batch form: several independent commands in one turn, run concurrently by the host.
   match obj_field(env, "commands") {
@@ -229,7 +305,12 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
   if shell.length() > MAX_SHELL {
     return emit_error("shell-too-long", "the shell command is longer than \{MAX_SHELL} characters")
   }
-  emit_exec(shell, clamp_timeout(field_int(env, "timeout_s")), keep)
+  emit_exec(
+    shell,
+    clamp_timeout(field_int(env, "timeout_s")),
+    field_bool(env, "background") == Some(true),
+    keep,
+  )
 }
 
 pub fn version_line() -> String {

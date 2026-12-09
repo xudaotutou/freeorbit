@@ -1,6 +1,7 @@
 import {
   "freeorbit/kernel/src" @protocol,
   "freeorbit/kernel/interface/freeorbit/agent/executor" @executor,
+  "freeorbit/kernel/interface/freeorbit/agent/jobs" @jobs,
   "freeorbit/kernel/interface/freeorbit/agent/memory" @memory,
   "freeorbit/kernel/interface/freeorbit/agent/llm" @llm,
   "freeorbit/kernel/interface/freeorbit/agent/config" @config,

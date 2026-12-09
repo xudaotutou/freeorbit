@@ -6,7 +6,9 @@
 //! `config` and `meter` stay synchronous — they are file/整 arithmetic and never wait.
 
 use std::fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -37,6 +39,98 @@ pub struct HostState {
     mock_usage: Option<(u64, u64, u64)>,
     settings: Settings,
     usage: Usage,
+    /// Background jobs owned by this session. Process-local by design: a resumed session
+    /// starts with an empty table, and an old id is an error, not a lie.
+    jobs: HashMap<u32, Job>,
+    next_job: u32,
+    running_jobs: usize,
+}
+
+/// One background command. The host owns the process; the model owns what to do with it.
+struct Job {
+    pgid: i32,
+    child: tokio::process::Child,
+    log_rel: String,
+    state: bindings::freeorbit::agent::jobs::JobState,
+    /// Set when a cancel (or the per-job deadline) asked for the group to die, so a reaped
+    /// process is reported as cancelled rather than exited. Shared with the deadline task.
+    killed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+const MAX_JOBS: usize = 8;
+const KEPT_JOBS: usize = 16;
+
+fn job_state_running() -> bindings::freeorbit::agent::jobs::JobState {
+    bindings::freeorbit::agent::jobs::JobState::Running
+}
+
+/// The generated enum does not derive PartialEq; comparing by match keeps it honest.
+fn is_running(state: &bindings::freeorbit::agent::jobs::JobState) -> bool {
+    matches!(state, bindings::freeorbit::agent::jobs::JobState::Running)
+}
+
+/// Bring one job's state up to date from the OS. Returns its state, or None if unknown.
+fn refresh_job(state: &mut HostState, id: u32) -> Option<bindings::freeorbit::agent::jobs::JobState> {
+    let (new_state, stopped) = match state.jobs.get_mut(&id) {
+        None => return None,
+        Some(job) => {
+            if !is_running(&job.state) {
+                (job.state.clone(), false)
+            } else {
+                match job.child.try_wait() {
+                    Ok(Some(status)) => {
+                        let code = status.code().unwrap_or(124) as u32;
+                        if job.killed.load(std::sync::atomic::Ordering::Relaxed) {
+                            (bindings::freeorbit::agent::jobs::JobState::Cancelled, true)
+                        } else {
+                            (bindings::freeorbit::agent::jobs::JobState::Exited(code), true)
+                        }
+                    }
+                    Ok(None) => (job_state_running(), false),
+                    Err(e) => (
+                        bindings::freeorbit::agent::jobs::JobState::Failed(format!("{e}")),
+                        true,
+                    ),
+                }
+            }
+        }
+    };
+    if stopped {
+        state.running_jobs = state.running_jobs.saturating_sub(1);
+        if let Some(job) = state.jobs.get_mut(&id) {
+            job.state = new_state.clone();
+        }
+        // Keep the table bounded: finished jobs beyond KEPT_JOBS are forgotten, their logs stay.
+        let mut finished: Vec<u32> = state
+            .jobs
+            .iter()
+            .filter(|(_, j)| !is_running(&j.state))
+            .map(|(id, _)| *id)
+            .collect();
+        if finished.len() > KEPT_JOBS {
+            finished.sort_unstable();
+            let drop_n = finished.len() - KEPT_JOBS;
+            for id in finished.into_iter().take(drop_n) {
+                state.jobs.remove(&id);
+            }
+        }
+    } else if let Some(job) = state.jobs.get_mut(&id) {
+        job.state = new_state.clone();
+    }
+    Some(new_state)
+}
+
+/// Kill every job that is still running: used when the session ends, on every path.
+fn stop_all_jobs(state: &mut HostState) {
+    for job in state.jobs.values_mut() {
+        if is_running(&job.state) {
+            signal_group(job.pgid, libc::SIGTERM);
+            signal_group(job.pgid, libc::SIGKILL);
+            job.killed.store(true, std::sync::atomic::Ordering::Relaxed);
+            job.state = bindings::freeorbit::agent::jobs::JobState::Cancelled;
+        }
+    }
+    state.running_jobs = 0;
 }
 
 fn messages_path(session: &Path) -> PathBuf {
@@ -385,6 +479,196 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
 
 // ---- run ------------------------------------------------------------------------------
 
+impl bindings::freeorbit::agent::jobs::Host for HostState {}
+
+impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<HostState> {
+    fn spawn(
+        accessor: &Accessor<HostState, Self>,
+        shell: String,
+        timeout_s: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::jobs::Job, String>,
+    > + Send {
+        let (workdir, session, id, running) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            let id = state.next_job;
+            (
+                state.workdir.clone(),
+                state.session.clone(),
+                id,
+                state.running_jobs,
+            )
+        });
+        async move {
+            if running >= MAX_JOBS {
+                return Err(format!(
+                    "too many background jobs (max {MAX_JOBS}); wait for or cancel one first"
+                ));
+            }
+            let dir = session.join("log/jobs");
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let log_abs = dir.join(format!("{id}.out"));
+            let log_rel = format!("log/jobs/{id}.out");
+            // One append-mode file for both streams: interleaved like a terminal, and it
+            // keeps growing on disk instead of in the transcript.
+            let out = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_abs)
+                .map_err(|e| e.to_string())?;
+            let err = out.try_clone().map_err(|e| e.to_string())?;
+
+            let mut command = Command::new("bash");
+            command
+                .arg("-lc")
+                .arg(&shell)
+                .current_dir(&workdir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::from(out))
+                .stderr(std::process::Stdio::from(err))
+                .kill_on_drop(true);
+            #[cfg(unix)]
+            command.process_group(0);
+            let mut child = command
+                .spawn()
+                .map_err(|e| format!("spawning the command: {e}"))?;
+            let pgid = child.id().map(|p| p as i32).unwrap_or(0);
+            let killed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            // The per-job deadline is the model's own choice of how long this deserves.
+            let deadline_killed = killed.clone();
+            let deadline = std::time::Duration::from_secs(timeout_s.max(1) as u64);
+            tokio::spawn(async move {
+                tokio::time::sleep(deadline).await;
+                deadline_killed.store(true, std::sync::atomic::Ordering::Relaxed);
+                signal_group(pgid, libc::SIGTERM);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                signal_group(pgid, libc::SIGKILL);
+            });
+
+            accessor.with(|mut access| {
+                let state = access.data_mut();
+                state.next_job = state.next_job.wrapping_add(1);
+                state.running_jobs += 1;
+                state.jobs.insert(
+                    id,
+                    Job {
+                        pgid,
+                        child,
+                        log_rel: log_rel.clone(),
+                        state: job_state_running(),
+                        killed,
+                    },
+                );
+            });
+            Ok(bindings::freeorbit::agent::jobs::Job {
+                id,
+                state: job_state_running(),
+                log: log_rel,
+            })
+        }
+    }
+
+    fn poll(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::jobs::JobState, String>,
+    > + Send {
+        let state = accessor.with(|mut access| refresh_job(access.data_mut(), id));
+        async move { state.ok_or_else(|| unknown_job(id)) }
+    }
+
+    fn wait(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+        timeout_s: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::jobs::JobState, String>,
+    > + Send {
+        async move {
+            let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
+            loop {
+                let state = accessor.with(|mut access| refresh_job(access.data_mut(), id));
+                let Some(state) = state else {
+                    return Err(unknown_job(id));
+                };
+                if !is_running(&state) || Instant::now() >= deadline {
+                    return Ok(state);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    fn cancel(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::jobs::JobState, String>,
+    > + Send {
+        let known = accessor.with(|mut access| {
+            let state = access.data_mut();
+            let pgid = state.jobs.get(&id).map(|job| job.pgid);
+            if let Some(job) = state.jobs.get_mut(&id) {
+                job.killed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            pgid
+        });
+        async move {
+            let Some(pgid) = known else {
+                return Err(unknown_job(id));
+            };
+            signal_group(pgid, libc::SIGTERM);
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            signal_group(pgid, libc::SIGKILL);
+            for _ in 0..100 {
+                match accessor.with(|mut access| refresh_job(access.data_mut(), id)) {
+                    Some(state) if !is_running(&state) => return Ok(state),
+                    Some(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                    None => return Err(unknown_job(id)),
+                }
+            }
+            Err(format!("job {id} did not stop within 2s"))
+        }
+    }
+
+    fn all(
+        accessor: &Accessor<HostState, Self>,
+    ) -> impl std::future::Future<
+        Output = Vec<bindings::freeorbit::agent::jobs::Job>,
+    > + Send {
+        let jobs = accessor.with(|mut access| {
+            let state = access.data_mut();
+            let mut ids: Vec<u32> = state.jobs.keys().copied().collect();
+            ids.sort_unstable();
+            let mut out = Vec::new();
+            for id in ids {
+                let Some(state_now) = refresh_job(state, id) else {
+                    continue;
+                };
+                let log = state
+                    .jobs
+                    .get(&id)
+                    .map(|job| job.log_rel.clone())
+                    .unwrap_or_default();
+                out.push(bindings::freeorbit::agent::jobs::Job {
+                    id,
+                    state: state_now,
+                    log,
+                });
+            }
+            out
+        });
+        async move { jobs }
+    }
+}
+
+fn unknown_job(id: u32) -> String {
+    format!("unknown job {id} (background jobs do not survive a process restart)")
+}
+
 fn mock_reply(line: &str) -> String {
     // A mock reply is the model's raw text: JSON escapes inside it stay JSON escapes.
     line.trim_end_matches('\\').to_string()
@@ -439,6 +723,9 @@ fn state_for(session: PathBuf, session_id: String, task: String) -> HostState {
             cached_tokens: 0,
             cost_micros: 0,
         },
+        jobs: HashMap::new(),
+        next_job: 1,
+        running_jobs: 0,
     }
 }
 
@@ -516,6 +803,8 @@ impl Runtime {
                     .await
             })
             .await??;
+        // A session never ends with a live background job behind it.
+        stop_all_jobs(store.data_mut());
         match result {
             Ok(summary) => {
                 persist_meta(store.data(), "done", Some(&summary));

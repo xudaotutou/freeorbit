@@ -48,6 +48,20 @@ fn string_field(j : Json, key : String) -> String? {
   }
 }
 
+fn bool_field(j : Json, key : String) -> Bool? {
+  match field(j, key) {
+    Some(v) =>
+      if v is True {
+        Some(true)
+      } else if v is False {
+        Some(false)
+      } else {
+        None
+      }
+    None => None
+  }
+}
+
 fn int_field(j : Json, key : String) -> Int? {
   match field(j, key) {
     Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
@@ -141,7 +155,55 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
       }
       return Ok(summary)
     }
-    if kind == "exec" {
+    if kind == "job" {
+      msgs.push(message("assistant", reply))
+      let op = match string_field(action, "op") {
+        Some(o) => o
+        None => ""
+      }
+      let note = if op == "all" {
+        let jobs = @jobs.all()
+        if jobs.length() == 0 {
+          "[harness] no jobs in this session"
+        } else {
+          let mut text = ""
+          for job in jobs {
+            text = text + "#" + job.id.to_string() + " " + job_state_text(job.state) + " log " + job.log + "\n"
+          }
+          text
+        }
+      } else {
+        let id = match int_field(action, "id") {
+          Some(i) => i
+          None => -1
+        }
+        if id < 0 {
+          "[harness] a job reply needs an integer id"
+        } else if op == "wait" {
+          let timeout_s = match int_field(action, "timeout_s") {
+            Some(t) => t
+            None => 120
+          }
+          match @jobs.wait(id.reinterpret_as_uint(), timeout_s.reinterpret_as_uint()) {
+            Ok(state) => "job " + id.to_string() + " " + job_state_text(state)
+            Err(e) => "[harness] " + e
+          }
+        } else if op == "poll" {
+          match @jobs.poll(id.reinterpret_as_uint()) {
+            Ok(state) => "job " + id.to_string() + " " + job_state_text(state)
+            Err(e) => "[harness] " + e
+          }
+        } else if op == "cancel" {
+          match @jobs.cancel(id.reinterpret_as_uint()) {
+            Ok(state) => "job " + id.to_string() + " " + job_state_text(state)
+            Err(e) => "[harness] " + e
+          }
+        } else {
+          "[harness] unknown job op"
+        }
+      }
+      msgs.push(message("user", note))
+    } else if kind == "exec" {
       msgs.push(message("assistant", reply))
       // Batch form: run them together and put every result in one turn.
       let batch = field(action, "commands")
@@ -149,6 +211,8 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
         match v {
           Array(list) => {
             let commands : Array[@executor.Command] = []
+            let backgrounds : Array[Bool] = []
+            let shells : Array[String] = []
             for item in list {
               let shell = match string_field(item, "shell") {
                 Some(x) => x
@@ -159,17 +223,42 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
                 None => 120
               }
               commands.push({ shell: shell, timeout_s: timeout_s.reinterpret_as_uint() })
+              shells.push(shell)
+              backgrounds.push(bool_field(item, "background") == Some(true))
             }
-            let results = @executor.execute_many(commands)
-            let mut note = ""
-            for i in 0..<results.length() {
-              let body = match results[i] {
-                Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
-                Err(e) => "[harness] this command could not run: " + e
+            let any_bg = backgrounds.contains(true)
+            let any_fg = backgrounds.contains(false)
+            if any_bg && any_fg {
+              msgs.push(
+                message(
+                  "user",
+                  "[harness] a batch is either all background or all foreground; send two replies instead",
+                ),
+              )
+            } else if any_bg {
+              // Every command becomes its own job; the turn ends with the handles.
+              let mut note = ""
+              for i in 0..<commands.length() {
+                let started = match @jobs.spawn(commands[i].shell, commands[i].timeout_s) {
+                  Ok(job) =>
+                    "[job " + job.id.to_string() + "] " + job_state_text(job.state) + "; log " + job.log
+                  Err(e) => "[harness] could not start the job: " + e
+                }
+                note = note + "$ " + shells[i] + " &\n" + started + "\n"
               }
-              note = note + "$ " + commands[i].shell + "\n" + body + "\n"
+              msgs.push(message("user", note))
+            } else {
+              let results = @executor.execute_many(commands)
+              let mut note = ""
+              for i in 0..<results.length() {
+                let body = match results[i] {
+                  Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
+                  Err(e) => "[harness] this command could not run: " + e
+                }
+                note = note + "$ " + commands[i].shell + "\n" + body + "\n"
+              }
+              msgs.push(message("user", note))
             }
-            msgs.push(message("user", note))
           }
           _ => msgs.push(message("user", "[harness] malformed batch; one command per turn"))
         }
@@ -182,10 +271,19 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           Some(t) => t
           None => 120
         }
-        let tool_note = match @executor.execute(shell, timeout_s.reinterpret_as_uint()) {
-          Ok(res) =>
-            res.output + "\n[exit " + res.exit_code.to_string() + "]"
-          Err(e) => "[harness] the command could not run: " + e
+        let background = bool_field(action, "background") == Some(true)
+        let tool_note = if background {
+          match @jobs.spawn(shell, timeout_s.reinterpret_as_uint()) {
+            Ok(job) =>
+              "[job " + job.id.to_string() + "] " + job_state_text(job.state) + "; log " + job.log
+            Err(e) => "[harness] could not start the job: " + e
+          }
+        } else {
+          match @executor.execute(shell, timeout_s.reinterpret_as_uint()) {
+            Ok(res) =>
+              res.output + "\n[exit " + res.exit_code.to_string() + "]"
+            Err(e) => "[harness] the command could not run: " + e
+          }
         }
         msgs.push(message("user", tool_note))
       }
@@ -206,6 +304,16 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
     }
   }
   Err("stopped after " + max_turns.to_string() + " turns without finishing")
+}
+
+/// One line a model can read: what happened to a job handle.
+fn job_state_text(state : @jobs.JobState) -> String {
+  match state {
+    Running => "running"
+    Exited(code) => "exited with code " + code.to_string()
+    Cancelled => "cancelled"
+    Failed(reason) => "failed: " + reason
+  }
 }
 
 /// The model-facing specification, so the host can print it without a second component.

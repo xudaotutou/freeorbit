@@ -98,6 +98,28 @@ out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a"},{"timeout_s":5}
 check "a command without a shell is rejected" "missing-shell" \
   "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
+# ---- background jobs and the job action ---------------------------------------------
+out=$(step 1 10 1000 '{"action":"exec","shell":"cargo build","background":true,"timeout_s":600}')
+check "a single exec can go to the background" "true" "$(printf '%s' "$out" | jq -r .background)"
+check "the background flag keeps the timeout" "600" "$(printf '%s' "$out" | jq -r .timeout_s)"
+
+out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a","background":true},{"shell":"b","background":true}]}')
+check "every command in a background batch carries the flag" "true,true" \
+  "$(printf '%s' "$out" | jq -r '[.commands[].background] | join(",")')"
+
+out=$(step 1 10 1000 '{"action":"job","op":"poll","id":3}')
+check "a job poll compiles" "3" "$(printf '%s' "$out" | jq -r .id)"
+check "a job poll names its op" "poll" "$(printf '%s' "$out" | jq -r .op)"
+out=$(step 1 10 1000 '{"action":"job","op":"wait","id":3,"timeout_s":999999}')
+check "a job wait clamps its timeout" "86400" "$(printf '%s' "$out" | jq -r .timeout_s)"
+out=$(step 1 10 1000 '{"action":"job","op":"all"}')
+check "a job listing needs no id" "null" "$(printf '%s' "$out" | jq -r '.id // null')"
+out=$(step 1 10 1000 '{"action":"job","op":"explode","id":1}')
+check "an unknown job op is rejected" "bad-op" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+out=$(step 1 10 1000 '{"action":"job","op":"poll"}')
+check "a job poll without an id is rejected" "missing-job-id" \
+  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+
 # ---- the typed boundary survives awkward bytes ---------------------------------------
 quote_reply=$(jq -nc --arg sh "echo \"it's fine\" > q.txt" '{action: "exec", shell: $sh, timeout_s: 5}')
 out=$(step 7 10 1000 "$quote_reply")

@@ -28,9 +28,9 @@ fi
 # ---- the shipped component: exactly the five capabilities, no WASI --------------------
 [ -f "$AGENT" ] || { echo "agent component not found: $AGENT" >&2; exit 1; }
 agent_imports=$(wasm-tools component wit "$AGENT" | sed -n 's/^  import \(.*\);$/\1/p')
-expected="freeorbit:agent/executor@0.1.0 freeorbit:agent/memory@0.1.0 freeorbit:agent/llm@0.1.0 freeorbit:agent/config@0.1.0 freeorbit:agent/meter@0.1.0"
+expected="freeorbit:agent/executor@0.1.0 freeorbit:agent/jobs@0.1.0 freeorbit:agent/memory@0.1.0 freeorbit:agent/llm@0.1.0 freeorbit:agent/config@0.1.0 freeorbit:agent/meter@0.1.0"
 if [ "$(printf '%s' "$agent_imports" | tr '\n' ' ' | sed 's/ *$//')" != "$expected" ]; then
-  echo "the agent component's imports drifted from the five capabilities:" >&2
+  echo "the agent component's imports drifted from its capabilities:" >&2
   printf '%s\n' "$agent_imports" >&2
   exit 1
 fi
@@ -39,4 +39,4 @@ if [ "$wasi" -ne 0 ]; then
   echo "the agent component imports WASI ($wasi interfaces); it must not" >&2
   exit 1
 fi
-printf 'agent imports exactly the five capabilities, no WASI\n'
+printf 'agent imports exactly its six capabilities, no WASI\n'

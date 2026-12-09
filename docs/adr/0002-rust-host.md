@@ -173,3 +173,27 @@ Consequences accepted:
 - the session lock is `flock`, released by the kernel if the process dies;
 - the image no longer needs `bash`, `curl` or `jq`;
 - the budget is per session, because a shared fleet ceiling has no owner without a fleet.
+
+## Revision (v0.6): background jobs
+
+Long commands had one shape: run and wait, where `timeout_s` was the only lever. Freehand's
+paper allows a long task to be waited on once or handed to the background, and the model
+should decide which. The host now offers that with an owned handle instead of shell
+backgrounding:
+
+    spawn(shell, timeout-s) -> job            # returns immediately
+    poll(id) / wait(id, timeout-s) / cancel(id) / all()
+
+Design notes that are decisions, not incidental:
+
+- **Output goes to `log/jobs/<id>.out`, and `poll` returns state only.** A ring buffer in
+  the reply would re-send the same tail into the transcript on every poll; a file costs no
+  memory in the host and the model already knows how to read a file.
+- **Jobs are process-local.** After a restart or a `ship`/`adopt`, an old id is a typed
+  "unknown job" rather than a claim that it is still running. A session never ends with a
+  live job behind it: the runtime kills every remaining group on success, failure and panic.
+- **The interface is all-async.** Mixing sync and async functions in one WIT interface is
+  untested territory for the generated host traits; keeping one shape per interface avoids
+  that entirely.
+- **Caps are explicit numbers**: 8 running jobs, 16 retained records. A refusal is a typed
+  error the model can read.

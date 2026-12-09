@@ -163,6 +163,115 @@ else
   bad "the deadline took ${kill_ms} ms for a 1s timeout"
 fi
 
+# ---- background jobs: the model gets a handle, the host owns the process -------------
+workjobs=$TMP/workjobs && mkdir -p "$workjobs"
+cat > "$TMP/mockjobs.txt" <<'MOCK'
+{"action":"exec","shell":"for i in 1 2 3; do echo part $i; sleep 0.3; done","background":true,"timeout_s":30}
+{"action":"job","op":"poll","id":1}
+{"action":"exec","shell":"sleep 1","timeout_s":5}
+{"action":"job","op":"poll","id":1}
+{"action":"job","op":"wait","id":1,"timeout_s":20}
+{"action":"done","summary":"jobs tested"}
+MOCK
+started=$(date +%s%N)
+(cd "$workjobs" && ORBIT_MOCK="$TMP/mockjobs.txt" ORBIT_HOME="$workjobs/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session jobs "use a job" > "$TMP/jobs.out" 2>&1)
+finished=$(date +%s%N)
+jobs_ms=$(( (finished - started) / 1000000 ))
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workjobs/.orbit/sessions/jobs/transcript.json")
+case $notes in
+  *'[job 1] running'*) ok "spawning a background command returns a handle" ;;
+  *) bad "no job handle in the transcript: $notes" ;;
+esac
+case $notes in
+  *'job 1 running'*) ok "poll reports a running job" ;;
+  *) bad "poll did not report the job running: $notes" ;;
+esac
+case $notes in
+  *'job 1 exited with code 0'*) ok "wait reports how the job ended" ;;
+  *) bad "wait did not report the exit: $notes" ;;
+esac
+check "the job's log carries its output" "part 3" \
+  "$(tail -n 1 "$workjobs/.orbit/sessions/jobs/log/jobs/1.out" 2>/dev/null)"
+check "the background command did not block the turn" "yes" \
+  "$([ "$jobs_ms" -lt 6000 ] && echo yes || echo no)"
+
+# cancel kills the whole process group, grandchildren included
+workcancel=$TMP/workcancel && mkdir -p "$workcancel"
+cat > "$TMP/mockcancel.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'sleep 300 & echo $! > gc.pid; wait'","background":true,"timeout_s":60}
+{"action":"exec","shell":"sleep 1","timeout_s":5}
+{"action":"job","op":"cancel","id":1}
+{"action":"done","summary":"cancel tested"}
+MOCK
+(cd "$workcancel" && ORBIT_MOCK="$TMP/mockcancel.txt" ORBIT_HOME="$workcancel/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cancel "cancel a job" > "$TMP/cancel.out" 2>&1)
+gc=$(cat "$workcancel/gc.pid" 2>/dev/null || echo "")
+if [ -z "$gc" ]; then
+  bad "the background command never recorded its grandchild"
+else
+  state=$(awk -F') ' '{print substr($2,1,1)}' "/proc/$gc/stat" 2>/dev/null || echo GONE)
+  case $state in
+    GONE|Z) ok "cancel killed the job's process group (grandchild $state)" ;;
+    *) bad "cancel left the grandchild running (state $state)"; kill -9 "$gc" 2>/dev/null || true ;;
+  esac
+fi
+
+# a job's own deadline kills it without anyone polling
+workdead=$TMP/workdead && mkdir -p "$workdead"
+cat > "$TMP/mockdead.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 300","background":true,"timeout_s":1}
+{"action":"exec","shell":"sleep 2","timeout_s":10}
+{"action":"job","op":"poll","id":1}
+{"action":"done","summary":"deadline tested"}
+MOCK
+(cd "$workdead" && ORBIT_MOCK="$TMP/mockdead.txt" ORBIT_HOME="$workdead/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session dead "job deadline" > "$TMP/dead.out" 2>&1)
+check "a job deadline cancels it on its own" "yes" \
+  "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+     "$workdead/.orbit/sessions/dead/transcript.json" | grep -q 'job 1 cancelled' && echo yes || echo no)"
+
+# a session never leaves a live job behind
+workleak=$TMP/workleak && mkdir -p "$workleak"
+cat > "$TMP/mockleak.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 300","background":true,"timeout_s":600}
+{"action":"done","summary":"left one running"}
+MOCK
+before=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
+(cd "$workleak" && ORBIT_MOCK="$TMP/mockleak.txt" ORBIT_HOME="$workleak/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session leak "leave a job" > "$TMP/leak.out" 2>&1)
+sleep 0.5
+after=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
+check "the session reclaimed its background jobs" "$before" "$after"
+
+# an unknown id is an error, not a lie
+workunknown=$TMP/workunknown && mkdir -p "$workunknown"
+cat > "$TMP/mockunknown.txt" <<'MOCK'
+{"action":"job","op":"poll","id":99}
+{"action":"done","summary":"unknown tested"}
+MOCK
+(cd "$workunknown" && ORBIT_MOCK="$TMP/mockunknown.txt" ORBIT_HOME="$workunknown/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session unknown "poll nothing" > /dev/null 2>&1)
+check "an unknown job id is a typed error" "yes" \
+  "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+     "$workunknown/.orbit/sessions/unknown/transcript.json" | grep -q 'unknown job 99' && echo yes || echo no)"
+
+# the concurrent-job cap holds
+workcap=$TMP/workcap && mkdir -p "$workcap"
+i=1
+: > "$TMP/mockcap.txt"
+while [ $i -le 10 ]; do
+  printf '{"action":"exec","shell":"sleep 60","background":true,"timeout_s":600}\n' >> "$TMP/mockcap.txt"
+  i=$((i + 1))
+done
+printf '{"action":"done","summary":"cap tested"}\n' >> "$TMP/mockcap.txt"
+(cd "$workcap" && ORBIT_MOCK="$TMP/mockcap.txt" ORBIT_HOME="$workcap/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cap "too many jobs" > /dev/null 2>&1)
+check "the ninth concurrent job is refused" "2" \
+  "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+     "$workcap/.orbit/sessions/cap/transcript.json" | grep -c 'too many background jobs')"
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$(ORBIT_KERNEL="$KERNEL" "$ORBITD" kernel version 2>&1)
 case $smoke in

@@ -22,6 +22,40 @@ interface executor {
     execute-many: async func(commands: list<command>) -> list<result<exec-result, string>>;
 }
 
+/// Background commands: the host owns the processes, the model owns the policy. Spawning
+/// returns a handle immediately, and the model decides when to poll, wait or cancel. Output
+/// goes to a log file rather than into the reply, so polling does not grow the transcript.
+///
+/// Every function is async: one async interface keeps a single lowering shape on both sides
+/// (the async trait), instead of mixing sync and async functions in one interface.
+interface jobs {
+    type job-id = u32;
+
+    variant job-state {
+        running,
+        exited(u32),
+        cancelled,
+        failed(string),
+    }
+
+    record job {
+        id: job-id,
+        state: job-state,
+        /// Path relative to the session directory, e.g. log/jobs/3.out.
+        log: string,
+    }
+
+    /// Start the command in the background and return its handle (including the log path,
+    /// so the guest never has to know the host's layout). `timeout-s` is the deadline after
+    /// which the host kills the whole process group on its own.
+    spawn: async func(shell: string, timeout-s: u32) -> result<job, string>;
+    poll: async func(id: job-id) -> result<job-state, string>;
+    /// Wait until the job ends or the caller's timeout expires; a timeout leaves it running.
+    wait: async func(id: job-id, timeout-s: u32) -> result<job-state, string>;
+    cancel: async func(id: job-id) -> result<job-state, string>;
+    all: async func() -> list<job>;
+}
+
 /// The agent's working memory, as the agent wants it. Read, then write back what to keep:
 /// no fixed-threshold compactor decides this for the model.
 interface memory {
@@ -76,6 +110,7 @@ interface agent {
 
 world orbit-agent {
     import executor;
+    import jobs;
     import memory;
     import llm;
     import config;
