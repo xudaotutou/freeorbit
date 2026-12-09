@@ -97,6 +97,36 @@ Two consequences worth being precise about:
 So today async is a substrate paid for ahead of use; the test above is what keeps it honest,
 and it is also the acceptance criterion for sub-agents.
 
+### Feasibility of sub-agents (spike, measured)
+
+A spike (`/root/dev/spike/nested`, not shipped) answered the one question that could have
+made sub-agents impossible: **can a host function of one store drive another instance of the
+same component?**
+
+It can, with one constraint and one happy surprise.
+
+**Constraint: `run_concurrent` refuses to recurse.** wasmtime guards it with a
+*thread-local* flag (`check_recursive_run` over `component_async_tls` in
+`runtime/component/concurrent.rs`), so calling it from inside a parent's event loop panics with
+`Recursive StoreContextMut::run_concurrent calls not supported` — regardless of it being a
+different store. The workaround is to drive the child from **another thread**.
+
+**Surprise: one thread is enough for all of them.** Because the guard is set and reset
+around each poll, a single-threaded executor can multiplex many children's
+`run_concurrent` futures. Measured: **4 nested agents on one driver thread in 3.2 ms**. So
+sub-agents keep the property that justified async in the first place — the count of parked
+agents does not become the count of threads.
+
+That fixes the shape of the feature:
+
+- a **driver** (one thread with a current-thread runtime) owns every running sub-agent store
+  and polls them together;
+- a parent's `subagent.spawn` host call registers a child with the driver and returns a
+  handle immediately — it never drives the child itself, which is what the panic forbids;
+- `subagent.wait` parks the parent's fiber; the driver is what makes progress;
+- results, budget and cancellation cross through the driver, which is also the natural place
+  to enforce "a cancelled parent kills its children".
+
 ## What it does not buy
 
 - **No faster turn.** The model call is the latency; async cannot overlap reasoning with
