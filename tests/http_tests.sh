@@ -98,7 +98,7 @@ work3=$TMP/work3 && mkdir -p "$work3"
 start_server "$port" "$TMP/replies3.jsonl"
 set +e
 (cd "$work3" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-  ORBIT_HOME="$work3/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  ORBIT_HOME="$work3/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_LLM_RETRIES=0 \
   "$ORBITD" run --session s "fail cleanly" > /dev/null 2> "$TMP/err3")
 rc=$?
 set -e

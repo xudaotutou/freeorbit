@@ -46,6 +46,7 @@ check: kernel
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh
 	@sh tests/http_tests.sh
+	@sh tests/llm_tests.sh
 	@sh scripts/check_imports.sh
 
 test: kernel
@@ -81,6 +82,7 @@ smoke-model: host
 host-test: kernel host
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh
+	@sh tests/llm_tests.sh
 	cd host && cargo test --release --test concurrency
 
 # Run one task with the embedded runtime. WORKDIR is where the agent's commands run.

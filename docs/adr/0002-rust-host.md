@@ -245,3 +245,26 @@ with `stopped-early`. Measured: a command that loops for 10 s stopped at 0.6 s.
 
 The streams route stays open (`@async-core.Stream[T]` is generated and wasmtime accepts a
 stream-returning import), but it is not required for this, and the roadmap now says so.
+
+## Revision (v0.9): the model layer became the hard part
+
+Once a run reached a real endpoint, the weakest code was the 100 lines that spoke HTTP to a
+model. Three problems, in the order they bit:
+
+- **No retries.** A single 429 ended the run. Free tiers rate-limit constantly, so this was
+  the difference between "works" and "does not".
+- **A rigid response parser.** `content` had to be a string, which rejects block arrays,
+  reasoning-only replies and `tool_calls`; `finish_reason` was ignored entirely, so a reply
+  cut off at the output limit came back as "not JSON" and the model had no idea why.
+- **Nothing used what the endpoint advertises.** The context window was a fixed 128k even
+  for a 32k model or a 524k one.
+
+The host now owns a small `llm` module: two request shapes (Chat Completions, Anthropic
+Messages), normalisation of text/finish/usage, classified errors with a stable code prefix,
+retry with backoff and `Retry-After`, and context/pricing read from `GET /models` rather
+than compiled into the binary. The WIT contract is unchanged — provider quirks stay on the
+host side of it.
+
+Deliberately not done: streaming responses (the protocol needs a complete JSON action),
+tool calling (the JSON protocol already works and changing it deserves its own evaluation),
+and a provider plugin trait (two shapes, not ten).

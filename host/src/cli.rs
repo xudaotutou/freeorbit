@@ -36,6 +36,7 @@ pub fn usage() -> &'static str {
   show <id>                                        a session's record and result
   ship <id> [file]                                 bundle a session for another node
   adopt <file>                                     unpack a session bundle here
+  models                                           what the endpoint offers (context, price)
   prompt                                           the model-facing prompt
   version                                          driver and component versions
   doctor                                           what this process can do
@@ -77,6 +78,7 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         "doctor" => doctor().await,
+        "models" => models(),
         "kernel" => crate::kernel_host::dispatch(&rest),
         "-h" | "--help" | "help" => {
             print!("{}", usage());
@@ -138,6 +140,38 @@ async fn run(args: &[String]) -> Result<()> {
     let id = session.unwrap_or_else(sessions::new_session_id);
     let summary = runtime()?.run(task, id.clone()).await?;
     println!("{summary}");
+    Ok(())
+}
+
+/// What this endpoint offers, and whether the configured model is among it.
+fn models() -> Result<()> {
+    let client = crate::llm::Client::from_env().map_err(|e| anyhow!("{e}"))?;
+    let listed = crate::llm::list_models(&client.base, &client.key, client.style)
+        .map_err(|e| anyhow!("listing models at {}: {e}", client.base))?;
+    println!(
+        "{}  ({} style, {} models)",
+        client.base,
+        client.style.as_str(),
+        listed.len()
+    );
+    for m in &listed {
+        let context = m
+            .context
+            .map(|c| format!("{c:>9}"))
+            .unwrap_or_else(|| "        ?".to_string());
+        let price = match (m.price_in, m.price_out) {
+            (Some(i), Some(o)) => format!("${i:.2}/${o:.2} per 1M"),
+            _ => "-".to_string(),
+        };
+        let marker = if m.id == client.model { "*" } else { " " };
+        println!("{marker} {context}  {:<52} {price}", m.id);
+    }
+    if !listed.iter().any(|m| m.id == client.model) {
+        println!(
+            "\nwarning: ORBIT_MODEL={} is not listed by this endpoint",
+            client.model
+        );
+    }
     Ok(())
 }
 
@@ -320,6 +354,17 @@ async fn doctor() -> Result<()> {
     println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
     let rt = runtime()?;
     println!("protocol:  {}", rt.version().await?);
+    if let Ok(client) = crate::llm::Client::from_env() {
+        println!(
+            "model:     {} via {} ({})",
+            client.model,
+            client.style.as_str(),
+            client.base
+        );
+        println!("context:   {} tokens", crate::llm::resolve_context_limit());
+    } else {
+        println!("model:     (no ORBIT_API_KEY; mock runs only)");
+    }
     let _ = std::io::stdout().flush();
     Ok(())
 }

@@ -64,6 +64,33 @@ ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
   orbitd run "inspect this repository"
 ```
 
+### The model layer
+
+One WIT call (`llm.complete(messages) -> string`) hides everything the providers do
+differently. The host has two request shapes — OpenAI Chat Completions and Anthropic
+Messages — chosen by `ORBIT_API_STYLE=auto|openai|anthropic` (auto: an `anthropic` in the
+base URL means Messages). Everything else is normalisation:
+
+| what the provider varies | what the host does |
+|---|---|
+| `content` is a string, a block array, or `null` with `reasoning_content` | extracts the text from any of them |
+| `finish_reason: length` / `stop_reason: max_tokens` | reports a **truncated** reply, and the guest tells the model to answer shorter instead of failing the run |
+| `tool_calls` / `tool_use` | reports **tool-call**, and the guest tells the model this runtime takes one JSON object |
+| `content_filter` / `refusal` | reports the refusal with the provider's reason |
+| usage named `prompt/completion` or `input/output`, cache fields, a gateway-reported `cost` | one usage record; a reported cost is trusted over the price table |
+| `system` inside `messages` vs. a top-level field | moved to the top level for Anthropic, where `max_tokens` is also required |
+| HTTP 429/5xx/connect errors | retried with exponential backoff, honouring `Retry-After` (`ORBIT_LLM_RETRIES`, default 3) |
+| HTTP 400 saying the context is too long | a typed `context-overflow`: the guest trims its memory and retries once |
+
+Errors reach the guest with a stable prefix — `rate-limit`, `auth`, `model-not-found`,
+`context-overflow`, `bad-request`, `upstream`, `network`, `protocol` — so it can react
+instead of guessing from a status code.
+
+The context window comes from the endpoint, not from a table compiled into the binary:
+`orbitd models` lists what the endpoint offers (id, context, price per 1M) and the budget
+uses the configured model's own `context_length`. A gateway that reports the cost of a call
+is believed over `ORBIT_PRICE_*`.
+
 ### One runtime, and why
 
 There used to be a second driver: a POSIX `sh` script that drove a pure kernel component
@@ -271,7 +298,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 142 offline checks: 57 protocol+loop, 54 host, 22 cli, 9 http
+make check        # 163 offline checks: 57 protocol+loop, 54 host, 22 cli, 9 http, 21 llm
 ```
 
 | what | when | cost |
@@ -323,6 +350,7 @@ orbitd sessions [--json]                                list sessions
 orbitd show <id>                                        a session's record and result
 orbitd ship <id> [file]                                 bundle a session for another node
 orbitd adopt <file>                                     unpack and verify a bundle
+orbitd models                                           what the endpoint offers (context, price)
 orbitd prompt                                           the model-facing prompt
 orbitd version                                          driver and component versions
 orbitd doctor                                           what this process can do
@@ -336,9 +364,11 @@ orbitd run "task A" & orbitd run "task B" & wait
 ```
 
 Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_WORKDIR`,
-`ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`,
-`ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`,
-`ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`, `ORBIT_API_TAGS`.
+`ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_API_STYLE`, `ORBIT_API_TAGS`,
+`ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
+`ORBIT_LLM_RETRIES`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
+`ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
+`ORBIT_KERNEL`.
 
 `ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without
@@ -372,7 +402,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 142 checks, no key, no network, no container
+make check   # 163 checks, no key, no network, no container
 ```
 
 - **57 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -398,6 +428,11 @@ make check   # 142 checks, no key, no network, no container
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
   `prompt`/`version` coming from the component, and `sessions --json` being parseable.
 - **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
+- **21 model-layer checks**: a 429 is retried and `Retry-After` honoured, a 400 is not
+  retried and is classified, a truncated reply becomes a correction instead of a dead run, a
+  context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
+  the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
+  endpoint's context windows.
 - Plus two Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), and a session has exactly one owner.
 

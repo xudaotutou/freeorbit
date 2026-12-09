@@ -4,9 +4,16 @@
 It serves scripted assistant replies from a JSON-lines file so the *real* transport path
 (ureq, HTTP, JSON decoding, usage accounting) is exercised without a model or a key.
 
+It also answers `GET /v1/models`, because the host asks for the model's context window before
+the first call; without it, the host would fall back to a fixed default.
+
 usage: mock_llm.py <port> <replies.jsonl> [usage_in,usage_out,usage_cached]
-Each reply line is the raw assistant content. A line may be prefixed with "@status=429 "
-to answer with that HTTP status instead, which is how the error path is tested.
+Each reply line is the raw assistant content. Prefixes:
+  @status=429 [retry-after=N]   answer with that status (and header), for retry tests
+  @finish=length                answer with finish_reason "length" (a truncated reply)
+  @anthropic                    answer in the Anthropic Messages shape instead of Chat
+                                Completions (the same flag applies per reply)
+The last request body is written to <replies>.last_request for assertions.
 """
 import json
 import sys
@@ -25,8 +32,22 @@ state = {"next": 0, "requests": 0}
 
 
 class Handler(BaseHTTPRequestHandler):
+    state = state
+
     def log_message(self, *args):  # keep the test output clean
         pass
+
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            self._send(200, {
+                "data": [{
+                    "id": "mock-model",
+                    "context_length": 100000,
+                    "pricing": {"prompt": "0", "completion": "0"},
+                }]
+            })
+        else:
+            self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
         length = int(self.headers.get("content-length") or 0)
@@ -42,6 +63,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(replies_path + ".requests", "a", encoding="utf-8") as log:
                 roles = ",".join(m.get("role", "?") for m in messages)
                 log.write(f"{len(messages)}\t{roles}\n")
+            with open(replies_path + ".last_request", "w", encoding="utf-8") as f:
+                json.dump(request, f)
         except Exception as exc:  # noqa: BLE001
             self._send(400, {"error": f"bad request body: {exc}"})
             return
@@ -53,15 +76,41 @@ class Handler(BaseHTTPRequestHandler):
         state["next"] += 1
 
         if reply.startswith("@status="):
-            status = int(reply.split("=", 1)[1].split(" ", 1)[0])
-            self._send(status, {"error": {"message": "scripted failure", "type": "test"}})
+            rest = reply.split("=", 1)[1]
+            status = int(rest.split(" ", 1)[0])
+            headers = {}
+            if "retry-after=" in rest:
+                headers["retry-after"] = rest.split("retry-after=", 1)[1].split()[0]
+            if "overflow" in rest:
+                body = {"error": {"message": "This model's maximum context length is 10 tokens"}}
+            else:
+                body = {"error": {"message": "scripted failure", "type": "test"}}
+            self._send(status, body, headers)
             return
 
+        finish = "length" if reply.startswith("@finish=length") else "stop"
+        if finish == "length":
+            reply = reply.split(" ", 1)[1] if " " in reply else reply
+        anthropic = self.path.rstrip("/").endswith("/messages")
+        if anthropic:
+            self._send(200, {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": reply}],
+                "stop_reason": "max_tokens" if finish == "length" else "end_turn",
+                "usage": {
+                    "input_tokens": usage[0],
+                    "output_tokens": usage[1],
+                    "cache_read_input_tokens": usage[2],
+                },
+            })
+            return
         self._send(200, {
             "id": "chatcmpl-test",
             "object": "chat.completion",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": reply},
-                         "finish_reason": "stop"}],
+                         "finish_reason": finish}],
             "usage": {
                 "prompt_tokens": usage[0],
                 "completion_tokens": usage[1],
@@ -70,17 +119,20 @@ class Handler(BaseHTTPRequestHandler):
             },
         })
 
-    def _send(self, status, payload):
+    def _send(self, status, payload, headers=None):
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, str(v))
         self.end_headers()
         self.wfile.write(data)
 
 
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", port), Handler)
-    # Serve exactly len(replies) requests plus a little slack, then exit on its own.
-    for _ in range(len(replies) + 1):
+    # Serve until killed: the test controls how many replies exist, and a startup probe or a
+    # /models lookup must not eat a reply.
+    while True:
         server.handle_request()

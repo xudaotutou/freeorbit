@@ -5,5 +5,6 @@
 pub mod agent_host;
 pub mod cli;
 pub mod kernel_host;
+pub mod llm;
 pub mod reaper;
 pub mod sessions;

@@ -113,12 +113,40 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
   msgs.push(message("user", task))
 
   let mut turn = 0
+  // A context overflow is fixable once: drop the oldest turns and try again. Any further
+  // overflow is a real failure, so the loop cannot spin.
+  let mut trimmed_once = false
   while turn < max_turns {
     turn = turn + 1
     let payload = messages_json(msgs)
     let reply = match @llm.complete(payload) {
       Ok(r) => r
-      Err(e) => return Err("the model call failed: " + e)
+      Err(e) =>
+        if e.has_prefix("truncated:") || e.has_prefix("tool-call:") {
+          // The model's answer was unusable, but that is information it can act on.
+          msgs.push(message("user", "[harness] " + e))
+          match persist(msgs) {
+            Ok(_) => ()
+            Err(err) => return Err("could not persist the transcript: " + err)
+          }
+          continue
+        } else if e.has_prefix("context-overflow:") && !trimmed_once {
+          trimmed_once = true
+          msgs = trim(msgs, 8)
+          msgs.push(
+            message(
+              "user",
+              "[harness] the context was too long for this model; the oldest messages were dropped. Continue from here.",
+            ),
+          )
+          match persist(msgs) {
+            Ok(_) => ()
+            Err(err) => return Err("could not persist the transcript: " + err)
+          }
+          continue
+        } else {
+          return Err("the model call failed: " + e)
+        }
     }
     // The meter is the host's accounting of what this run has really spent. The guest
     // reads it and decides; the host never tells it what to do about the number.

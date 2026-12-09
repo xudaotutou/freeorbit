@@ -177,6 +177,26 @@ fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
     }
 }
 
+/// Charge a usage report. A gateway that reports the cost directly is trusted over our
+/// own price table; otherwise tokens are priced from ORBIT_PRICE_*.
+fn charge_reported(usage: &mut Usage, reported: &crate::llm::Usage) {
+    usage.input_tokens = usage.input_tokens.saturating_add(reported.input);
+    usage.output_tokens = usage.output_tokens.saturating_add(reported.output);
+    usage.cached_tokens = usage.cached_tokens.saturating_add(reported.cached);
+    if let Some(micros) = reported.cost_micros {
+        usage.cost_micros = usage.cost_micros.saturating_add(micros);
+    } else {
+        let in_price = price("ORBIT_PRICE_IN", 0.15);
+        let out_price = price("ORBIT_PRICE_OUT", 0.60);
+        let cached_price = price("ORBIT_PRICE_CACHED", in_price);
+        let billable_in = reported.input.saturating_sub(reported.cached);
+        let micros = billable_in as f64 * in_price
+            + reported.cached as f64 * cached_price
+            + reported.output as f64 * out_price;
+        usage.cost_micros = usage.cost_micros.saturating_add(micros.round() as u64);
+    }
+}
+
 fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
     let price_in = price("ORBIT_PRICE_IN", 0.0);
     let price_out = price("ORBIT_PRICE_OUT", 0.0);
@@ -676,78 +696,58 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 });
                 return Ok(reply);
             }
-            let key = match std::env::var("ORBIT_API_KEY") {
-                Ok(k) if !k.is_empty() => k,
-                _ => return Err("ORBIT_API_KEY is not set".to_string()),
+            // The client owns provider shapes, retries and error classification; this
+            // call is blocking, so it runs off the async worker.
+            let client = match crate::llm::Client::from_env() {
+                Ok(client) => client,
+                Err(e) => return Err(format!("bad-request: {e}")),
             };
-            let base = std::env::var("ORBIT_API_BASE")
-                .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
-            let model = std::env::var("ORBIT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
-            // Some gateways (the Nous Portal among them) require attribution tags on the
-            // request body, e.g. tags=["user=someone"]. ORBIT_API_TAGS makes that possible
-            // without hard-coding any provider.
-            let parsed_messages: serde_json::Value = serde_json::from_str(&messages)
-                .map_err(|e| format!("the guest sent a transcript that is not JSON: {e}"))?;
-            let mut request = serde_json::json!({
-                "model": model,
-                "messages": parsed_messages,
-            });
-            if let Ok(tags) = std::env::var("ORBIT_API_TAGS") {
-                let list: Vec<&str> = tags.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
-                if !list.is_empty() {
-                    request["tags"] = serde_json::json!(list);
-                }
-            }
-            let body = request.to_string();
-            let text = match ureq::post(&format!("{base}/chat/completions"))
-                .set("Authorization", &format!("Bearer {key}"))
-                .set("content-type", "application/json")
-                .timeout(std::time::Duration::from_secs(300))
-                .send_string(&body)
+            let messages_for_client = messages.clone();
+            let completion = match tokio::task::spawn_blocking(move || {
+                client.complete(&messages_for_client)
+            })
+            .await
             {
-                Ok(r) => r.into_string().map_err(|e| e.to_string())?,
-                Err(ureq::Error::Status(code, r)) => {
-                    let detail = r.into_string().unwrap_or_default();
-                    return Err(format!(
-                        "HTTP {code}: {}",
-                        &detail.chars().take(500).collect::<String>()
-                    ));
-                }
-                Err(e) => return Err(e.to_string()),
+                Ok(result) => result,
+                Err(e) => return Err(format!("network: the request task failed: {e}")),
             };
-            let parsed: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|e| format!("the model response was not JSON: {e}"))?;
-            let content = parsed["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    format!(
-                        "the model response had no content: {}",
-                        &text.chars().take(300).collect::<String>()
-                    )
-                })?
-                .to_string();
-            let input = parsed["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
-            let output = parsed["usage"]["completion_tokens"].as_u64().unwrap_or(0);
-            let cached = parsed["usage"]["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(0);
+            let completion = match completion {
+                Ok(completion) => completion,
+                Err(err) => return Err(err.render()),
+            };
             accessor.with(|mut access| {
                 let state = access.data_mut();
                 state.turns += 1;
-                if parsed["usage"].is_object() {
-                    charge(&mut state.usage, input, output, cached);
+                let usage = &completion.usage;
+                if usage.input == 0 && usage.output == 0 {
+                    // Nothing reported: estimate so the ceiling stays meaningful.
+                    charge(
+                        &mut state.usage,
+                        messages.len() as u64 / 4,
+                        completion.text.len() as u64 / 4,
+                        0,
+                    );
                 } else {
-                    // A provider (or proxy) that omits usage must not make the ceiling
-                    // unenforceable: estimate at the conventional 4 bytes per token.
-                    let (in_est, out_est) = (messages.len() as u64 / 4, content.len() as u64 / 4);
-                    charge(&mut state.usage, in_est, out_est, 0);
+                    charge_reported(&mut state.usage, usage);
                 }
                 persist_meta(state, "running", None);
             });
-            Ok(content)
+            match completion.finish {
+                crate::llm::Finish::Finished => Ok(completion.text),
+                crate::llm::Finish::Truncated => Err(format!(
+                    "truncated: the reply hit the output limit after {} tokens; answer with a shorter reply",
+                    completion.usage.output
+                )),
+                crate::llm::Finish::Refused(reason) => Err(format!("refused: {reason}")),
+                crate::llm::Finish::ToolCall => Err(
+                    "tool-call: this runtime does not use tool calling; reply with exactly one JSON object"
+                        .to_string(),
+                ),
+            }
         }
     }
 }
+
 
 // ---- run ------------------------------------------------------------------------------
 
@@ -1044,10 +1044,8 @@ fn state_for(
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(40),
-            context_limit: std::env::var("ORBIT_CTX_LIMIT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(128_000),
+            // Prefer the model's own window, so a 32k model is not budgeted as 128k.
+            context_limit: crate::llm::resolve_context_limit() as u32,
             max_cost_micros: std::env::var("ORBIT_MAX_COST")
                 .ok()
                 .and_then(|v| v.parse::<f64>().ok())
