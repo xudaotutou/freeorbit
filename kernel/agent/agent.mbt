@@ -33,6 +33,24 @@ fn parse_messages(s : String) -> Array[Json] {
   }
 }
 
+/// Parse a transcript, distinguishing "nothing usable" (missing or malformed) from "an
+/// empty array", which is a deliberate clear and must be honoured.
+fn parse_messages_opt(s : String) -> Array[Json]? {
+  if s.length() == 0 {
+    return None
+  }
+  let parsed = try {
+    @json.parse(s)
+  } catch {
+    _ => return None
+  }
+  if parsed is Array(a) {
+    Some(a)
+  } else {
+    None
+  }
+}
+
 fn field(j : Json, key : String) -> Json? {
   if j is Object(obj) {
     obj.get(key)
@@ -100,6 +118,23 @@ fn persist(msgs : Array[Json]) -> Result[Unit, String] {
   @memory.write(messages_json(msgs))
 }
 
+/// Adopt what is on disk, if it is usable. A cleared transcript is honoured, but the
+/// runtime description goes back in: without it the model no longer knows how this
+/// harness works, which is a worse outcome than "clearing did not fully clear".
+fn adopt(current : Array[Json]) -> (Array[Json], Bool) {
+  match parse_messages_opt(@memory.read()) {
+    None => (current, false)
+    Some(a) =>
+      if a.length() == 0 {
+        let fresh : Array[Json] = []
+        fresh.push(message("system", @protocol.system_prompt()))
+        (fresh, true)
+      } else {
+        (a, false)
+      }
+  }
+}
+
 /// The whole agent: replay the transcript from memory, then loop until the task is done.
 pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit]) -> Result[String, String] {
   let cfg = @config.current()
@@ -125,9 +160,11 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
     turn = turn + 1
     // The transcript is the source of truth, not this variable: the model may have edited
     // the file with a shell command, and those edits must be what it sees next turn.
-    let on_disk = parse_messages(@memory.read())
-    if on_disk.length() > 0 {
-      msgs = on_disk
+    let (adopted, cleared) = adopt(msgs)
+    msgs = adopted
+    let mut cleared_note = ""
+    if cleared {
+      cleared_note = "[harness] your transcript was empty, so the runtime description was re-added at the top.\n"
     }
     let payload = messages_json(msgs)
     let reply = match @llm.complete(payload) {
@@ -167,8 +204,11 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
         "stopped: spend reached the budget (" + spent.cost_micros.to_string() + " micros)",
       )
     }
-    let ctx_tokens = if spent.input_tokens.to_int() > 0 {
-      spent.input_tokens.to_int()
+    // The window is measured against what we just sent, not against everything this
+    // session has ever sent: summing the calls would inflate the reading every turn and
+    // make the model prune a context that is still small.
+    let ctx_tokens = if spent.last_input_tokens.to_int() > 0 {
+      spent.last_input_tokens.to_int()
     } else {
       payload.length() / 4
     }
@@ -406,14 +446,15 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
       note = "[harness] the step was rejected — " + reason
     }
     // Pick up whatever the model changed while its command ran; the file wins.
-    let edited = parse_messages(@memory.read())
-    if edited.length() > 0 {
-      msgs = edited
+    let (edited, cleared_after) = adopt(msgs)
+    msgs = edited
+    if cleared_after {
+      cleared_note = "[harness] your transcript was empty, so the runtime description was re-added at the top.\n"
     }
     // One observation, carrying the status footer the prompt promises.
     let spent_now = @meter.current()
     let footer = status_line(turn, msgs, ctx_tokens, ctx_limit, spent_now)
-    msgs.push(message("user", note + "\n" + footer))
+    msgs.push(message("user", cleared_note + note + "\n" + footer))
     match persist(msgs) {
       Ok(_) => ()
       Err(e) => return Err("could not persist the transcript: " + e)
