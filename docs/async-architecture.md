@@ -75,12 +75,15 @@ wasmtime's own docs call stream support "very incomplete", so it stays last.
 
 ### 3. One host, many sessions (operations)
 
-Instead of N processes (`fleet` today), one `orbitd` holds N stores on one tokio runtime.
-Measured above: independent progress, one event loop, and a shared budget/meter becomes a
-plain `Arc<Mutex<Usage>>` instead of the shell runtime's file locks.
+The library can hold N stores on one tokio runtime (`Runtime::run` takes `&self`, and the
+concurrency test joins two sessions in ~1.7 s). Measured above: independent progress, one
+event loop, several threads regardless of N.
 
-It does **not** make anything faster: N processes already run in parallel. It makes the
-fleet cheaper to operate and the accounting exact.
+**The CLI deliberately does not expose it.** One process runs one session; several tasks are
+several processes. A built-in fan-out turned out to be a scheduler wearing a command name —
+it cannot restart one session independently, give each its own log, or let the operator pick
+the concurrency. The capability stays in the library for anyone embedding the host, and for
+the regression test that keeps sessions from queueing.
 
 ## What it does not buy
 
@@ -183,22 +186,28 @@ transitive dependency that could change.
 
 ## Decision
 
-**Do not migrate yet.** The synchronous design is the right default while one process serves
-one session and the guest has nothing to do while waiting: it is smaller, needs no runtime,
-and relies only on GA features.
+**Migrated.** The synchronous design was the right default while one process served one
+session and the guest had nothing to do while waiting; that stopped being true when the guest
+needed to fan work out and the host needed to keep several sessions alive without a thread
+each. Stages A and B are in the tree (`execute`, `execute-many`, `complete`, `run`, `prompt`
+and `version` are `async func`; the host serves them with `component-model-async` and tokio).
+Stage C (streams) remains a proposal, because wasmtime's stream support is the least complete
+part of the ABI and it changes what the model can observe.
 
-Take Stage A when the fleet becomes the bottleneck — many sessions per host, exact shared
-budget — and Stages B/C after that, because they change what the model can do and deserve
-their own evals (does parallel tool use actually improve task success, or just look busy?).
+The cost accepted is explicit: a non-default wasmtime feature its own docs call "very
+incomplete", a tokio dependency, ~0.8 MB on the static binary and ~50 KB on the component.
 
-The migration is additive: a new WIT version and a second `orbitd` runtime, with the
-synchronous runtime kept as the reference. Nothing in the current component contract has to
-break.
+What did **not** survive: the parallel shell runtime. There is one runtime, so there is one
+set of semantics for budget, resume and errors.
 
 ## Verification still owed before relying on it
 
 1. ~~**musl**~~ — done above; both measurements reproduce on the static binary.
 2. **Fiber limits under load**: N sessions waiting on long commands consume stacks; find the
-   practical N for a cheap VPS. Start from the async spike host and loop it to 50 sessions.
+   practical N for a cheap VPS. A spike measured 400 sessions each parked 3 s on a host call:
+   wall time stayed at 3 s, RSS grew ~11 MB (~28 KB/session), and the process used 9 threads
+   regardless of N — encouraging, but that was a standalone binary, not this host, and it is
+   not a test in the suite yet. The open question is the configured pool (`total_stacks`,
+   `total_memories`), which fails at instantiation rather than degrading when exhausted.
 3. **async-core maturity**: MoonBit's async runtime is new; fuzz the guest loop with
    cancellation and timeouts before trusting it with long commands.

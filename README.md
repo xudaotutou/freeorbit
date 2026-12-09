@@ -383,13 +383,31 @@ process group (roadmap item 1).
 
 ## Roadmap
 
+Done since the first release, and why it changed the shape of the project:
+
+- **async imports** — `execute`, `execute-many`, `complete`, `run`, `prompt`, `version` are
+  `async func`, served by one tokio runtime (2.02 s → 1.01 s for two 1 s commands).
+- **`execute-many`** — the model can batch independent commands in one reply; the results
+  come back in input order inside one turn.
+- **one runtime** — the POSIX shell driver was removed; `orbitd` is the only runtime, one
+  session per process, with `sessions/show/ship/adopt/kernel/doctor` moved into it.
+
+What is next, in order:
+
 1. **Process-group deadlines**: run each command in its own session (`setsid`) and kill the
-   whole group on timeout, so a command that spawns children cannot leave them behind.
+   whole group on timeout, so a command that spawns children cannot leave them behind. This
+   is the one known defect that is reproducible today (a `setsid` child survives the
+   deadline; the group kill fixes the ordinary case, not that escape).
 2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
 3. **Streaming observations** (Stage C in
    [docs/async-architecture.md](docs/async-architecture.md)): command output reaching the
    guest while it runs, so a failing build is visible before it finishes. Last, because
    wasmtime's stream support is the least complete part of the async ABI.
-4. **Fleet by container, not by flag**: a compose file / systemd unit per host, so "several
-   sessions" is ordinary container orchestration rather than a runtime feature.
+4. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
+   "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
+   for the case where independent processes must respect one ceiling. The runtime does not
+   grow a scheduler back for it.
+5. **Verify the image on a tag**: the image job is manual/`v*`-only by design; the first tag
+   after the single-runtime change should exercise the Alpine image end to end (it now runs
+   a real session offline inside the container instead of just printing a version).
