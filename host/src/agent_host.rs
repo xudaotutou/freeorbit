@@ -44,6 +44,11 @@ pub struct HostState {
     jobs: HashMap<u32, Job>,
     next_job: u32,
     running_jobs: usize,
+    /// Groups with a command in flight, so an interrupt can stop them too.
+    inflight: Inflight,
+    /// Totals from previous runs of the same session: a resume adds to them rather than
+    /// resetting the session's record, and the start time never moves.
+    carried: crate::sessions::Meta,
 }
 
 /// One background command. The host owns the process; the model owns what to do with it.
@@ -148,16 +153,23 @@ fn price(name: &str, default: f64) -> f64 {
 
 /// Write the session's meta.json from the state, so `orbitd sessions` sees real progress.
 fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
+    let carried = &state.carried;
+    let terminal = status != "running";
     let meta = crate::sessions::Meta {
         session: state.session_id.clone(),
         task: state.task.clone(),
-        turns: state.turns,
-        in_tokens: state.usage.input_tokens,
-        out_tokens: state.usage.output_tokens,
-        cost_usd: state.usage.cost_micros as f64 / 1_000_000.0,
+        turns: carried.turns + state.turns,
+        in_tokens: carried.in_tokens + state.usage.input_tokens,
+        out_tokens: carried.out_tokens + state.usage.output_tokens,
+        cost_usd: carried.cost_usd + state.usage.cost_micros as f64 / 1_000_000.0,
         status: status.to_string(),
         summary: summary.map(|s| s.to_string()),
-        started: crate::sessions::now_iso(),
+        started: carried.started.clone(),
+        finished: if terminal {
+            Some(crate::sessions::now_iso())
+        } else {
+            None
+        },
     };
     if let Err(e) = meta.write(&state.session) {
         eprintln!("orbitd: could not write meta.json: {e}");
@@ -175,6 +187,53 @@ fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
     usage.output_tokens = usage.output_tokens.saturating_add(output);
     usage.cached_tokens = usage.cached_tokens.saturating_add(cached);
     usage.cost_micros = usage.cost_micros.saturating_add(micros.round() as u64);
+}
+
+/// Process groups that currently have a host-side command in flight.
+///
+/// Jobs have a table of their own, but a *foreground* command's group would otherwise be
+/// invisible: dropping the future kills only the child we spawned, so a `make` tree would
+/// survive a Ctrl-C. Registering the group makes "stop everything" mean everything.
+#[derive(Clone, Default)]
+struct Inflight {
+    groups: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+}
+
+struct InflightGuard {
+    groups: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    pgid: i32,
+}
+
+impl Inflight {
+    fn add(&self, pgid: i32) -> InflightGuard {
+        if let Ok(mut groups) = self.groups.lock() {
+            groups.push(pgid);
+        }
+        InflightGuard {
+            groups: self.groups.clone(),
+            pgid,
+        }
+    }
+
+    fn kill_all(&self) {
+        let groups = self
+            .groups
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        for pgid in groups {
+            signal_group(pgid, libc::SIGTERM);
+            signal_group(pgid, libc::SIGKILL);
+        }
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut groups) = self.groups.lock() {
+            groups.retain(|pgid| *pgid != self.pgid);
+        }
+    }
 }
 
 /// Send a signal to the command's whole process group.
@@ -213,7 +272,12 @@ async fn read_pipe(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
 /// tree, and killing only the shell would leave the tree running after the model was told
 /// the command was stopped. SIGTERM gets a short grace period so a command can clean up,
 /// then SIGKILL finishes the job.
-async fn run_shell(workdir: &Path, shell: &str, timeout_s: u32) -> Result<(u32, String)> {
+async fn run_shell(
+    workdir: &Path,
+    shell: &str,
+    timeout_s: u32,
+    inflight: &Inflight,
+) -> Result<(u32, String)> {
     let mut command = Command::new("bash");
     command
         .arg("-lc")
@@ -228,6 +292,8 @@ async fn run_shell(workdir: &Path, shell: &str, timeout_s: u32) -> Result<(u32, 
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
+    // Hold the registration until this function returns, so an interrupt can find it.
+    let _registered = pgid.map(|pgid| inflight.add(pgid));
 
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -305,14 +371,18 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         shell: String,
         timeout_s: u32,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
-        let (workdir, session) = accessor.with(|mut access| {
+        let (workdir, session, inflight) = accessor.with(|mut access| {
             let state = access.data_mut();
-            (state.workdir.clone(), state.session.clone())
+            (
+                state.workdir.clone(),
+                state.session.clone(),
+                state.inflight.clone(),
+            )
         });
         async move {
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
-            let (code, output) = run_shell(&workdir, &shell, timeout_s)
+            let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight)
                 .await
                 .map_err(|e| e.to_string())?;
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
@@ -328,17 +398,22 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         accessor: &Accessor<HostState, Self>,
         commands: Vec<bindings::freeorbit::agent::executor::Command>,
     ) -> impl std::future::Future<Output = Vec<Result<ExecResult, String>>> + Send {
-        let (workdir, session) = accessor.with(|mut access| {
+        let (workdir, session, inflight) = accessor.with(|mut access| {
             let state = access.data_mut();
-            (state.workdir.clone(), state.session.clone())
+            (
+                state.workdir.clone(),
+                state.session.clone(),
+                state.inflight.clone(),
+            )
         });
         async move {
             let n = commands.len();
             let mut set = tokio::task::JoinSet::new();
             for (i, command) in commands.into_iter().enumerate() {
                 let workdir = workdir.clone();
+                let inflight = inflight.clone();
                 set.spawn(async move {
-                    let result = run_shell(&workdir, &command.shell, command.timeout_s)
+                    let result = run_shell(&workdir, &command.shell, command.timeout_s, &inflight)
                         .await
                         .map(|(code, output)| ExecResult { exit_code: code, output })
                         .map_err(|e| e.to_string());
@@ -665,6 +740,26 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
     }
 }
 
+/// Resolves on SIGINT or SIGTERM, so a run can record that it was interrupted.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => (),
+                _ = term.recv() => (),
+            }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 fn unknown_job(id: u32) -> String {
     format!("unknown job {id} (background jobs do not survive a process restart)")
 }
@@ -685,7 +780,12 @@ fn load_mock() -> Option<Vec<String>> {
     )
 }
 
-fn state_for(session: PathBuf, session_id: String, task: String) -> HostState {
+fn state_for(
+    session: PathBuf,
+    session_id: String,
+    task: String,
+    carried: crate::sessions::Meta,
+) -> HostState {
     HostState {
         session,
         session_id,
@@ -726,6 +826,8 @@ fn state_for(session: PathBuf, session_id: String, task: String) -> HostState {
         jobs: HashMap::new(),
         next_job: 1,
         running_jobs: 0,
+        inflight: Inflight::default(),
+        carried,
     }
 }
 
@@ -757,7 +859,12 @@ impl Runtime {
     pub async fn prompt(&self) -> Result<String> {
         let mut store = Store::new(
             &self.engine,
-            state_for(PathBuf::new(), "prompt".into(), "prompt".into()),
+            state_for(
+                PathBuf::new(),
+                "prompt".into(),
+                "prompt".into(),
+                crate::sessions::Meta::new("prompt", "prompt"),
+            ),
         );
         let instance =
             bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
@@ -773,7 +880,12 @@ impl Runtime {
     pub async fn version(&self) -> Result<String> {
         let mut store = Store::new(
             &self.engine,
-            state_for(PathBuf::new(), "version".into(), "version".into()),
+            state_for(
+                PathBuf::new(),
+                "version".into(),
+                "version".into(),
+                crate::sessions::Meta::new("version", "version"),
+            ),
         );
         let instance =
             bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
@@ -791,20 +903,37 @@ impl Runtime {
         fs::create_dir_all(&dir)?;
         let _lock = crate::sessions::SessionLock::acquire(&session_id)?;
 
-        let mut store = Store::new(&self.engine, state_for(dir.clone(), session_id.clone(), task.clone()));
+        // A resumed session keeps its start time and adds to its own counters.
+        let mut carried = crate::sessions::Meta::load(&session_id)
+            .unwrap_or_else(|| crate::sessions::Meta::new(&session_id, &task));
+        carried.task = task.clone();
+        carried.finished = None;
+        let mut store = Store::new(
+            &self.engine,
+            state_for(dir.clone(), session_id.clone(), task.clone(), carried),
+        );
         persist_meta(store.data(), "running", None);
         let instance =
             bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
-        let result = store
-            .run_concurrent(async |accessor| {
-                instance
-                    .freeorbit_agent_agent()
-                    .call_run(accessor, task.clone())
-                    .await
-            })
-            .await??;
-        // A session never ends with a live background job behind it.
+        let work = store.run_concurrent(async |accessor| {
+            instance
+                .freeorbit_agent_agent()
+                .call_run(accessor, task.clone())
+                .await
+        });
+        let result = tokio::select! {
+            result = work => result??,
+            _ = shutdown_signal() => {
+                // A Ctrl-C must not leave the record saying "running", nor anything alive.
+                stop_all_jobs(store.data_mut());
+                store.data().inflight.kill_all();
+                persist_meta(store.data(), "interrupted", None);
+                return Err(anyhow!("interrupted by a signal"));
+            }
+        };
+        // A session never ends with a live command or job behind it.
         stop_all_jobs(store.data_mut());
+        store.data().inflight.kill_all();
         match result {
             Ok(summary) => {
                 persist_meta(store.data(), "done", Some(&summary));

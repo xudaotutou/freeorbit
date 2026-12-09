@@ -272,6 +272,63 @@ check "the ninth concurrent job is refused" "2" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
      "$workcap/.orbit/sessions/cap/transcript.json" | grep -c 'too many background jobs')"
 
+# ---- a resumed session keeps its record: start time, total turns, total spend --------
+workresume=$TMP/workresume && mkdir -p "$workresume"
+cat > "$TMP/mockresume.txt" <<'MOCK'
+{"action":"exec","shell":"printf one > a.txt","timeout_s":5}
+{"action":"exec","shell":"printf two > b.txt","timeout_s":5}
+{"action":"done","summary":"finished after resume"}
+MOCK
+(cd "$workresume" && ORBIT_MOCK="$TMP/mockresume.txt" ORBIT_MOCK_USAGE="1000,200,0" \
+  ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_HOME="$workresume/.orbit" ORBIT_MAX_TURNS=1 \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session resumed "start" >/dev/null 2>&1 || true)
+first_started=$(jq -r .started "$workresume/.orbit/sessions/resumed/meta.json")
+first_turns=$(jq -r .turns "$workresume/.orbit/sessions/resumed/meta.json")
+first_tokens=$(jq -r .in_tokens "$workresume/.orbit/sessions/resumed/meta.json")
+sleep 1
+(cd "$workresume" && ORBIT_MOCK="$TMP/mockresume.txt" ORBIT_MOCK_USAGE="1000,200,0" \
+  ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_HOME="$workresume/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session resumed "continue" >/dev/null 2>&1)
+second_started=$(jq -r .started "$workresume/.orbit/sessions/resumed/meta.json")
+second_turns=$(jq -r .turns "$workresume/.orbit/sessions/resumed/meta.json")
+second_tokens=$(jq -r .in_tokens "$workresume/.orbit/sessions/resumed/meta.json")
+check "a resumed session keeps its start time" "$first_started" "$second_started"
+check "a resumed session adds to its turn count" "4" "$second_turns"
+check "a resumed session adds to its token count" "4000" "$second_tokens"
+check "a finished session records when it finished" "yes" \
+  "$(jq -r 'if .finished then "yes" else "no" end' "$workresume/.orbit/sessions/resumed/meta.json")"
+
+# ---- an interrupt is recorded and stops what is running ----------------------------
+# A foreground command's group must be stopped too: dropping the future kills only the
+# child the host spawned, so a `make` tree would otherwise survive a Ctrl-C.
+workint=$TMP/workint && mkdir -p "$workint"
+cat > "$TMP/mockint.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'sleep 300 & echo $! > gc.pid; wait'","timeout_s":120}
+{"action":"done","summary":"never"}
+MOCK
+(cd "$workint" && ORBIT_MOCK="$TMP/mockint.txt" ORBIT_HOME="$workint/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session int "interrupt me" > /dev/null 2>&1) &
+interrupted=$!
+sleep 2
+kill -INT "$interrupted" 2>/dev/null || true
+set +e
+wait "$interrupted"
+int_rc=$?
+set -e
+check "an interrupt exits with the SIGINT code" "130" "$int_rc"
+check "an interrupt is recorded as interrupted" "interrupted" \
+  "$(jq -r .status "$workint/.orbit/sessions/int/meta.json")"
+gc=$(cat "$workint/gc.pid" 2>/dev/null || echo "")
+if [ -z "$gc" ]; then
+  bad "the interrupted command never recorded its grandchild"
+else
+  state=$(awk -F') ' '{print substr($2,1,1)}' "/proc/$gc/stat" 2>/dev/null || echo GONE)
+  case $state in
+    GONE|Z) ok "an interrupt stops the in-flight command's group (grandchild $state)" ;;
+    *) bad "an interrupt left the in-flight command's grandchild running (state $state)"; kill -9 "$gc" 2>/dev/null || true ;;
+  esac
+fi
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$(ORBIT_KERNEL="$KERNEL" "$ORBITD" kernel version 2>&1)
 case $smoke in

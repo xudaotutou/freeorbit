@@ -48,6 +48,11 @@ esac
 shown=$(cd "$node1" && ORBIT_HOME="$node1/.orbit" "$ORBITD" show demo)
 check "show prints the task" "write a file" "$(printf '%s' "$shown" | jq -r .task)"
 
+# ---- machine-readable session listing ----------------------------------------------
+json=$(cd "$node1" && ORBIT_HOME="$node1/.orbit" "$ORBITD" sessions --json)
+check "sessions --json is valid JSON" "demo" "$(printf '%s' "$json" | jq -r '.[0].session')"
+check "sessions --json carries the status" "done" "$(printf '%s' "$json" | jq -r '.[0].status')"
+
 # ---- a second task is refused, not silently run as a fleet ---------------------------
 set +e
 (cd "$node1" && ORBIT_HOME="$node1/.orbit" ORBIT_MOCK="$TMP/mock.txt" \

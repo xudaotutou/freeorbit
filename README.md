@@ -262,7 +262,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 117 offline checks: 53 protocol+loop, 35 host, 20 cli, 9 http
+make check        # 126 offline checks: 53 protocol+loop, 42 host, 22 cli, 9 http
 ```
 
 | what | when | cost |
@@ -289,10 +289,17 @@ orbitd run --session night-1 "continue"
 
 ```
 $ORBIT_HOME/sessions/<id>/transcript.json   the messages sent to the model
-$ORBIT_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary
-$ORBIT_HOME/sessions/<id>/log/              tool output, last command, result
+$ORBIT_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
+                                            started, finished
+$ORBIT_HOME/sessions/<id>/log/              tool output, last command, jobs/<id>.out
 $ORBIT_HOME/sessions/<id>/.lock             flock: one owner at a time
 ```
+
+A resumed session keeps its record: `started` never moves, and turns, tokens and cost
+accumulate across runs instead of being reset. A run stopped with Ctrl-C is recorded as
+`interrupted` (exit code 130) after the host kills whatever was running — the in-flight
+command's process group and every background job — so the record never says `running` for
+something that is gone.
 
 What travels is **session state**; the project tree is the volume you mount. A bundle
 carries a manifest with a sha256 per file, and `adopt` refuses a bundle that does not match
@@ -303,7 +310,7 @@ and that is stated plainly rather than implied.
 
 ```
 orbitd run [--session <id>] [--task-file <f>] <task>   run one session
-orbitd sessions                                         list sessions
+orbitd sessions [--json]                                list sessions
 orbitd show <id>                                        a session's record and result
 orbitd ship <id> [file]                                 bundle a session for another node
 orbitd adopt <file>                                     unpack and verify a bundle
@@ -352,7 +359,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 117 checks, no key, no network, no container
+make check   # 126 checks, no key, no network, no container
 ```
 
 - **53 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -360,17 +367,19 @@ make check   # 117 checks, no key, no network, no container
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **35 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **42 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
   command's whole process group is killed, and background jobs behave: handle returned
   without blocking, poll/wait report the real state, the log carries output, `cancel` and the
   per-job deadline kill the group, a session reclaims its jobs, an unknown id is an error,
-  and the concurrency cap holds.
-- **20 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+  and the concurrency cap holds. A resumed session keeps its start time and accumulates
+  its turns and spend, and an interrupt exits 130, records `interrupted`, and stops the
+  in-flight command's whole group.
+- **22 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
-  `prompt`/`version` coming from the component.
+  `prompt`/`version` coming from the component, and `sessions --json` being parseable.
 - **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
 - Plus two Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), and a session has exactly one owner.

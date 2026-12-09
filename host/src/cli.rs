@@ -32,7 +32,7 @@ pub fn usage() -> &'static str {
     "usage: orbitd <command> [args]
 
   run [--session <id>] [--task-file <f>] <task>   run one session (one task)
-  sessions                                         list sessions under $ORBIT_HOME
+  sessions [--json]                                list sessions under $ORBIT_HOME
   show <id>                                        a session's record and result
   ship <id> [file]                                 bundle a session for another node
   adopt <file>                                     unpack a session bundle here
@@ -62,7 +62,7 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
     let rest: Vec<String> = args.collect();
     match cmd.as_str() {
         "run" => run(&rest).await,
-        "sessions" => list_sessions(),
+        "sessions" => list_sessions(&rest),
         "show" => show(&rest),
         "ship" => ship(&rest),
         "adopt" => adopt(&rest),
@@ -141,8 +141,24 @@ async fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn list_sessions() -> Result<()> {
+fn list_sessions(args: &[String]) -> Result<()> {
     let sessions = sessions::list()?;
+    if args.iter().any(|a| a == "--json") {
+        let rows: Vec<serde_json::Value> = sessions
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "session": s.id,
+                    "status": s.status,
+                    "turns": s.turns,
+                    "cost_usd": s.cost_usd,
+                    "task": s.task,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
     if sessions.is_empty() {
         println!("no sessions under {}", sessions::sessions_root().display());
         return Ok(());

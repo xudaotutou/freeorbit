@@ -186,7 +186,8 @@ MOCK
   "$ORBIT" run --session resume-me "start" >/dev/null 2>&1 || true)
 (cd "$work4" && ORBIT_MOCK="$TMP/mock4.txt" ORBIT_HOME="$work4/.orbit" \
   "$ORBIT" run --session resume-me "continue" > "$TMP/stdout4" 2>/dev/null)
-check "a resumed session keeps its old turns" "3" "$(jq -r .turns "$work4/.orbit/sessions/resume-me/meta.json")"
+# Turns are cumulative across runs: 1 from the stopped run + 3 from the resume.
+check "a resumed session counts its turns cumulatively" "4" "$(jq -r .turns "$work4/.orbit/sessions/resume-me/meta.json")"
 check "a resumed session finishes the work" "resumed and finished" "$(cat "$TMP/stdout4")"
 check "the resumed session kept both files" "true" \
   "$([ -f "$work4/a.txt" ] && [ -f "$work4/b.txt" ] && echo true || echo false)"
@@ -233,7 +234,7 @@ check "ship bundles the session's transcript" "yes" \
 check "adopt lands the session on the other node" "job-7" "$(cat "$TMP/adopt.out" | sed 's/^adopted //')"
 (cd "$work" && ORBIT_MOCK="$TMP/moves2.txt" ORBIT_HOME="$nodeB/.orbit" \
   "$ORBIT" run --session job-7 "continue" > "$TMP/moves.out" 2>/dev/null)
-check "the moved session continues where it stopped" "3" "$(jq -r .turns "$nodeB/.orbit/sessions/job-7/meta.json")"
+check "the moved session continues where it stopped" "4" "$(jq -r .turns "$nodeB/.orbit/sessions/job-7/meta.json")"
 check "the moved session finishes its work" "finished on the second node" "$(cat "$TMP/moves.out")"
 check "the first node's turn is still in the moved transcript" "yes" \
   "$(jq -r '[.[] | select(.content | test("stage1"))] | length > 0 | if . then "yes" else "no" end' "$nodeB/.orbit/sessions/job-7/transcript.json")"

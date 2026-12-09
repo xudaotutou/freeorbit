@@ -12,7 +12,12 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("orbitd: {e}");
-            ExitCode::FAILURE
+            // 130 is the conventional "stopped by SIGINT" exit code.
+            if e.to_string().starts_with("interrupted") {
+                ExitCode::from(130)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

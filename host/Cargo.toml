@@ -20,7 +20,7 @@ tar = "0.4"
 flate2 = "1"
 libc = "0.2"
 ureq = { version = "2", features = ["json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "signal"] }
 # component-model-async is what makes `async func` imports servable and lets one host
 # drive several sessions without a process each.
 wasmtime = { version = "48", features = ["component-model-async"] }

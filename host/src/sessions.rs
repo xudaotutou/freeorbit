@@ -49,7 +49,10 @@ pub struct Meta {
     pub cost_usd: f64,
     pub status: String,
     pub summary: Option<String>,
+    /// When the session was first created; it never changes on resume.
     pub started: String,
+    /// When it last reached a terminal status.
+    pub finished: Option<String>,
 }
 
 impl Meta {
@@ -64,7 +67,30 @@ impl Meta {
             status: "running".to_string(),
             summary: None,
             started: now_iso(),
+            finished: None,
         }
+    }
+
+    /// Read the meta of an existing session, if there is one. A resumed session keeps its
+    /// start time and adds to its counters instead of overwriting them.
+    pub fn load(id: &str) -> Option<Self> {
+        let text = fs::read_to_string(session_dir(id).join("meta.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        Some(Self {
+            session: v["session"].as_str().unwrap_or(id).to_string(),
+            task: v["task"].as_str().unwrap_or("").to_string(),
+            turns: v["turns"].as_u64().unwrap_or(0),
+            in_tokens: v["in_tokens"].as_u64().unwrap_or(0),
+            out_tokens: v["out_tokens"].as_u64().unwrap_or(0),
+            cost_usd: v["cost_usd"].as_f64().unwrap_or(0.0),
+            status: v["status"].as_str().unwrap_or("unknown").to_string(),
+            summary: v["summary"].as_str().map(|s| s.to_string()),
+            started: v["started"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(now_iso),
+            finished: v["finished"].as_str().map(|s| s.to_string()),
+        })
     }
 
     pub fn write(&self, dir: &Path) -> Result<()> {
@@ -79,6 +105,7 @@ impl Meta {
             "status": self.status,
             "summary": self.summary,
             "started": self.started,
+            "finished": self.finished,
         });
         write_atomic(&dir.join("meta.json"), value.to_string().as_bytes())
     }
