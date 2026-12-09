@@ -209,7 +209,7 @@ make kernel          # compile + embed + component-new -> dist/ + tests/fixtures
 make host            # build orbitd for local work (glibc, fast iteration)
 make host-musl       # build the static musl binary that ships
 make bindings        # regenerate kernel/gen + kernel/gen-agent after editing the WIT
-make image           # Alpine image: musl wasmtime + static orbitd + the component
+make image           # Alpine image: static orbitd + the component (~24 MB)
 ```
 
 Run against a real model:
@@ -250,10 +250,12 @@ podman run --rm -it --userns=keep-id \
   freeorbit:dev run "inspect this repository"
 ```
 
-The image is Alpine + musl `wasmtime` + a **statically linked** `orbitd` + the component;
-it runs as UID 1000 and needs no daemon inside. `orbitd` has no libc, OpenSSL or `curl`
-dependency: the model call is made by `ureq`/rustls inside the host. There is no `bash`,
-`curl` or `jq` in the image — nothing needs them.
+The image is Alpine + a **statically linked** `orbitd` + the component: **23.6 MB**, and it
+runs as UID 1000 with no daemon inside. `orbitd` embeds wasmtime, so there is no `wasmtime`
+CLI in the image (it existed for the removed shell driver); `curl` and `jq` are gone too,
+because the host uses `ureq` and `serde_json`. `bash` stays — that is how model commands
+run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a scripted
+session and a background job all run offline inside the container.
 
 ## Development loop
 
@@ -339,7 +341,7 @@ host/src/sessions.rs              session layout, meta.json, the per-session flo
 host/tests/concurrency.rs         regression: sessions overlap, one owner per session
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + the local mock OpenAI endpoint
-container/Containerfile           Alpine + musl wasmtime + static orbitd + the component
+container/Containerfile           Alpine + static orbitd + the component (no wasmtime CLI)
 docs/adr/                         the measurements and the decisions behind them
 docs/async-wasi.md                async WIT: what works, measured
 docs/async-architecture.md        what async changes, with measurements and stages
@@ -374,7 +376,8 @@ make check   # 117 checks, no key, no network, no container
   process overlap (1.68 s for two 1.5 s sessions), and a session has exactly one owner.
 
 **Not verified yet**: a real model endpoint (every check scripts its replies or uses the
-local mock), and a real workload inside the container.
+local mock). The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
+`version`, `doctor`, a scripted session and a background job, all offline.
 
 ## Honest limitations
 
@@ -435,6 +438,6 @@ What is next, in order:
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not
    grow a scheduler back for it.
-4. **Verify the image on a tag**: the image job is manual/`v*`-only by design; the first tag
-   after the single-runtime change should exercise the Alpine image end to end (it now runs
-   a real session offline inside the container instead of just printing a version).
+4. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
+   verified by hand (podman 5.8.2 on AlmaLinux 9: version, doctor, a scripted session, a
+   background job, 23.6 MB); a tag should exercise the same path in CI so it cannot rot.

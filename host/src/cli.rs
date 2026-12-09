@@ -73,7 +73,7 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
         "version" => {
             println!("orbitd {}", env!("CARGO_PKG_VERSION"));
             let rt = runtime()?;
-            println!("{}", rt.version().await?);
+            println!("protocol {}", rt.version().await?);
             Ok(())
         }
         "doctor" => doctor().await,
@@ -302,7 +302,7 @@ async fn doctor() -> Result<()> {
     println!("sessions:  {}", sessions::sessions_root().display());
     println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
     let rt = runtime()?;
-    println!("component: {}", rt.version().await?);
+    println!("protocol:  {}", rt.version().await?);
     let _ = std::io::stdout().flush();
     Ok(())
 }
