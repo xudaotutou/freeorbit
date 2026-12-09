@@ -361,6 +361,45 @@ The image job is deliberately off the per-push path: it compiles the musl target
 a container, which is not worth paying for on every push while features are moving. Push a
 tag (or run the workflow manually) when packaging matters.
 
+## Watching and steering a run
+
+`orbitd run` writes to stderr while it works, and every session keeps its state on disk. The
+terminal UI reads that same session directory and adds the one thing a reader cannot do:
+talk back.
+
+```bash
+make tui                                # build it once
+orbitd-tui                              # reads $ORBIT_HOME, or ./.orbit
+orbitd-tui --home /mnt/volume/.orbit    # a volume mounted from a container
+```
+
+```
+┌ sessions ────────────────┬ rebuild ──────────────────────────────────────┐
+│ ▶ probe     running  3   │ 3 turns · $0.0003 · tidy the build            │
+│   bench     done     7   │ model  {"action":"exec","shell":"cargo build"}│
+│   fix-ci    failed   2   │ tool   finished in 4.2s, exit 0               │
+│                          │ human  use make -j4                           │
+├──────────────────────────┴───────────────────────────────────────────────┤
+│ say something: use make -j4_                                             │
+└──────────────────────────────────────────────────────────────────────────┘
+↑↓ select · Enter send · Esc stop command · Tab scroll · q quit
+```
+
+Two write surfaces, one owner each — this is the point, not a detail:
+
+| who | file | why |
+|---|---|---|
+| the model | `transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
+| a person | `inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
+| a person | `stop` | touch it to end the command that is running now: the host kills its process group and returns exit 130 as a normal tool result, so the run continues |
+
+**Enter** appends to the inbox when the session is live, and starts `orbitd run --session`
+when it is idle. **Esc** touches `stop`. The UI never writes a transcript, never starts a
+session twice, and opens no port — it can run on your laptop against a mounted volume.
+
+The TUI is a separate crate: `ratatui` is not a dependency of `orbitd`, the binary is not in
+the image, and `cargo build --bin orbitd` never compiles it.
+
 ## Sessions and moving them between nodes
 
 A session is a plain directory, so a run can be moved and continued elsewhere:
@@ -402,6 +441,7 @@ orbitd show <id>                                        a session's record and r
 orbitd ship <id> [file]                                 bundle a session for another node
 orbitd adopt <file>                                     unpack and verify a bundle
 orbitd models                                           what the endpoint offers (context, price)
+orbitd-tui [--home <path>]                              watch sessions and talk to them
 orbitd prompt                                           the model-facing prompt
 orbitd version                                          driver and component versions
 orbitd doctor                                           what this process can do
@@ -442,6 +482,7 @@ host/src/sessions.rs              session layout, meta.json, the per-session flo
 host/tests/concurrency.rs         regression: sessions overlap, one owner per session
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + the local mock OpenAI endpoint
+tui/                              ratatui terminal UI (separate crate, not in the image)
 container/Containerfile           Alpine + static orbitd + the component (no wasmtime CLI)
 docs/adr/                         the measurements and the decisions behind them
 docs/async-wasi.md                async WIT: what works, measured
@@ -482,6 +523,9 @@ make check   # 178 checks, no key, no network, no container
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
   `prompt`/`version` coming from the component, and `sessions --json` being parseable.
 - **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
+- **6 TUI checks** (`make tui-test`, separate because they pull ratatui): the session list,
+  the transcript pane, the input line, and that sending to a live session writes the inbox
+  while sending to an idle one starts a run instead of touching the transcript.
 - **21 model-layer checks**: a 429 is retried and `Retry-After` honoured, a 400 is not
   retried and is classified, a truncated reply becomes a correction instead of a dead run, a
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at

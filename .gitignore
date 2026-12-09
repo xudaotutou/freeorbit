@@ -5,3 +5,4 @@ dist/
 host/target/
 kernel/.mooncakes/
 kernel/_build/
+tui/target/

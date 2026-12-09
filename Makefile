@@ -13,7 +13,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model tui tui-test
 
 all: kernel
 
@@ -74,6 +74,15 @@ host-run: host
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
+# The terminal UI: a separate crate, so ratatui never enters the runtime's dependency graph
+# and the image stays without a TUI.
+tui:
+	cd tui && cargo build --release
+	@printf 'built tui/target/release/orbitd-tui\n'
+
+tui-test:
+	cd tui && cargo test --release
+
 # Real-model smoke test: skipped unless ORBIT_API_KEY (and ORBIT_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.
 smoke-model: host
