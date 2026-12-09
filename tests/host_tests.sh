@@ -6,7 +6,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
 AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
-KERNEL=${ORBIT_KERNEL:-$ROOT/dist/orbit-kernel.component.wasm}
+KERNEL=${ORBIT_KERNEL:-$ROOT/tests/fixtures/orbit-kernel.component.wasm}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fails=0
