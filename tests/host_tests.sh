@@ -132,6 +132,37 @@ else
   bad "the batch did not run concurrently: ${batch_ms} ms for two 1s commands"
 fi
 
+# ---- a timed-out command takes its process tree with it -----------------------------
+# The deadline kills the command's whole process group, not just the shell it spawned:
+# otherwise the model is told "stopped" while `make` keeps writing the workdir.
+workkill=$TMP/workkill && mkdir -p "$workkill"
+cat > "$TMP/mockkill.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'sleep 300 & echo $! > gc.pid; wait'","timeout_s":1}
+{"action":"done","summary":"deadline tested"}
+MOCK
+started=$(date +%s%N)
+(cd "$workkill" && ORBIT_MOCK="$TMP/mockkill.txt" ORBIT_HOME="$workkill/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session kill "plant a child" \
+  > "$TMP/kill.out" 2>&1)
+finished=$(date +%s%N)
+kill_ms=$(( (finished - started) / 1000000 ))
+check "the run continued past the timed-out command" "deadline tested" "$(cat "$TMP/kill.out")"
+gc=$(cat "$workkill/gc.pid" 2>/dev/null || echo "")
+if [ -z "$gc" ]; then
+  bad "the command never recorded its grandchild"
+else
+  state=$(awk -F') ' '{print substr($2,1,1)}' "/proc/$gc/stat" 2>/dev/null || echo GONE)
+  case $state in
+    GONE|Z) ok "the whole process group was killed (grandchild $state)" ;;
+    *) bad "the grandchild survived the deadline (state $state)"; kill -9 "$gc" 2>/dev/null || true ;;
+  esac
+fi
+if [ "$kill_ms" -lt 6000 ]; then
+  ok "the deadline returned promptly (${kill_ms} ms for a 1s timeout)"
+else
+  bad "the deadline took ${kill_ms} ms for a 1s timeout"
+fi
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$(ORBIT_KERNEL="$KERNEL" "$ORBITD" kernel version 2>&1)
 case $smoke in

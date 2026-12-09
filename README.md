@@ -154,7 +154,8 @@ orbitd run "task"                      ← one process, one session, one Store
                  validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
               exec, one command  → executor.execute(shell, timeout_s)      (async)
               exec, a batch      → executor.execute-many(commands)          (async)
-                 host: bash -lc, per-command deadline, results in input order
+                 host: bash -lc in its own process group; the deadline kills the group
+                       (SIGTERM, 250 ms grace, SIGKILL), results in input order
               retry → the typed reason goes back as a `[harness]` message
               trim memory from the meter, by the guest's own policy
               memory.write(transcript)   host: atomic rename
@@ -248,7 +249,7 @@ dependency: the model call is made by `ureq`/rustls inside the host. There is no
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 95 offline checks: 44 protocol+loop, 22 host, 20 cli, 9 http
+make check        # 98 offline checks: 44 protocol+loop, 25 host, 20 cli, 9 http
 ```
 
 | what | when | cost |
@@ -338,17 +339,18 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 95 checks, no key, no network, no container
+make check   # 98 checks, no key, no network, no container
 ```
 
 - **44 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
   validation and clamping, batch validation (empty, oversized, missing shell, timeout
   clamping), typed rejections, UTF-8 and quotes across the ABI, the full loop against a
   scripted model, budget stops, session resume, `ship`/`adopt` between two nodes.
-- **22 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **25 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
-  continues, the meter charges reported usage, a turn-budget stop is a typed failure, and a
-  batch of two 1 s commands finishes in ~1.15 s with both results in one turn.
+  continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
+  of two 1 s commands finishes in ~1.15 s with both results in one turn, and a timed-out
+  command's whole process group is killed.
 - **20 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
   `prompt`/`version` coming from the component.
@@ -357,9 +359,7 @@ make check   # 95 checks, no key, no network, no container
   process overlap (1.68 s for two 1.5 s sessions), and a session has exactly one owner.
 
 **Not verified yet**: a real model endpoint (every check scripts its replies or uses the
-local mock), a real workload inside the container, and process-tree cleanup when a command
-outlives its deadline — the deadline kills the child it spawned, not the child's whole
-process group (roadmap item 1).
+local mock), and a real workload inside the container.
 
 ## Honest limitations
 
@@ -369,9 +369,11 @@ process group (roadmap item 1).
 - **One process, one session.** Several tasks are several processes. That is a deliberate
   refusal to build a scheduler, not a missing feature; it also means each session gets its
   own budget, log and restart story.
-- **`setsid` escapes the deadline.** A command that puts itself in a new session is not
-  killed by the process-group kill; only a per-command cgroup or PID namespace would catch
-  it, and both cost more than they are worth here. Documented rather than hidden.
+- **A command can escape its process group.** The deadline kills the whole group (SIGTERM,
+  250 ms grace, SIGKILL), so `make -j`, `cargo build` and friends go with it. A command that
+  calls `setsid` itself moves into a new group and survives; only a per-command cgroup or PID
+  namespace would catch that, and rootless cgroup delegation costs more than it is worth
+  here. Documented rather than hidden.
 - **`orbitd` is ~12 MB of Rust** (static musl), and the component is ~145 KB because it
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
@@ -391,23 +393,22 @@ Done since the first release, and why it changed the shape of the project:
   come back in input order inside one turn.
 - **one runtime** — the POSIX shell driver was removed; `orbitd` is the only runtime, one
   session per process, with `sessions/show/ship/adopt/kernel/doctor` moved into it.
+- **process-group deadlines** — every command runs in its own process group and the deadline
+  kills the group (SIGTERM, 250 ms grace, SIGKILL), so a timed-out `make -j` no longer keeps
+  writing the workdir after the model was told it stopped.
 
 What is next, in order:
 
-1. **Process-group deadlines**: run each command in its own session (`setsid`) and kill the
-   whole group on timeout, so a command that spawns children cannot leave them behind. This
-   is the one known defect that is reproducible today (a `setsid` child survives the
-   deadline; the group kill fixes the ordinary case, not that escape).
-2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
+1. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
-3. **Streaming observations** (Stage C in
+2. **Streaming observations** (Stage C in
    [docs/async-architecture.md](docs/async-architecture.md)): command output reaching the
    guest while it runs, so a failing build is visible before it finishes. Last, because
    wasmtime's stream support is the least complete part of the async ABI.
-4. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
+3. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not
    grow a scheduler back for it.
-5. **Verify the image on a tag**: the image job is manual/`v*`-only by design; the first tag
+4. **Verify the image on a tag**: the image job is manual/`v*`-only by design; the first tag
    after the single-runtime change should exercise the Alpine image end to end (it now runs
    a real session offline inside the container instead of just printing a version).

@@ -83,36 +83,89 @@ fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
     usage.cost_micros = usage.cost_micros.saturating_add(micros.round() as u64);
 }
 
-/// `bash -lc` with a deadline. The whole process group is killed on timeout, so a command
-/// that spawns children does not leave them behind.
+/// Send a signal to the command's whole process group.
+///
+/// A negative pid addresses the group; the command was spawned with `process_group(0)`, so
+/// its group id is its own pid. `ESRCH` simply means nothing is left to signal.
+#[cfg(unix)]
+fn signal_group(pgid: i32, signal: i32) {
+    unsafe {
+        libc::kill(-pgid, signal);
+    }
+}
+
+/// Read a pipe to the end, but never block forever: a process that escaped the group can
+/// hold the write end open after the deadline, and the timeout message must still return.
+async fn drain(mut task: tokio::task::JoinHandle<Vec<u8>>) -> Vec<u8> {
+    tokio::select! {
+        result = &mut task => result.unwrap_or_default(),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+            task.abort();
+            Vec::new()
+        }
+    }
+}
+
+async fn read_pipe(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf).await;
+    buf
+}
+
+/// `bash -lc` in its own process group, with a deadline.
+///
+/// The deadline kills the *group*, not just the child: a command like `make -j` spawns a
+/// tree, and killing only the shell would leave the tree running after the model was told
+/// the command was stopped. SIGTERM gets a short grace period so a command can clean up,
+/// then SIGKILL finishes the job.
 async fn run_shell(workdir: &Path, shell: &str, timeout_s: u32) -> Result<(u32, String)> {
-    let mut child = Command::new("bash")
+    let mut command = Command::new("bash");
+    command
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
+    let pgid = child.id().map(|id| id as i32);
 
-    let waited = tokio::time::timeout(Duration::from_secs(timeout_s.max(1) as u64), child.wait_with_output());
-    match waited.await {
-        Ok(Ok(out)) => {
-            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&out.stderr));
-            Ok((out.status.code().unwrap_or(124) as u32, text))
-        }
-        Ok(Err(e)) => Err(anyhow!("the command failed to run: {e}")),
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let out_task = tokio::spawn(read_pipe(stdout));
+    let err_task = tokio::spawn(read_pipe(stderr));
+
+    let deadline = Duration::from_secs(timeout_s.max(1) as u64);
+    let mut killed = false;
+    let status = match tokio::time::timeout(deadline, child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(e)) => return Err(anyhow!("the command failed to run: {e}")),
         Err(_) => {
-            // `kill_on_drop` reaps the child when the future is dropped; the deadline is the
-            // guest's decision and this is where it is enforced.
-            Ok((124, format!("[killed after {timeout_s}s timeout]")))
+            if let Some(pgid) = pgid {
+                signal_group(pgid, libc::SIGTERM);
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                signal_group(pgid, libc::SIGKILL);
+            }
+            // Reap the child ourselves so it cannot become a zombie we own.
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+            killed = true;
+            None
         }
+    };
+
+    let mut text = String::from_utf8_lossy(&drain(out_task).await).into_owned();
+    text.push_str(&String::from_utf8_lossy(&drain(err_task).await));
+    match status {
+        Some(status) => Ok((status.code().unwrap_or(124) as u32, text)),
+        None if killed => Ok((124, format!("[killed after {timeout_s}s timeout]"))),
+        None => Ok((124, text)),
     }
 }
-
-// ---- synchronous imports -------------------------------------------------------------
 
 impl bindings::freeorbit::agent::memory::Host for HostState {
     fn read(&mut self) -> String {
