@@ -152,11 +152,21 @@ Five of those signatures are deliberate choices, not conveniences:
   `cancel` and a job's own deadline kill its whole process group, and a session never ends
   with a live job behind it. Output goes to `log/jobs/<id>.out`, not into the reply, so
   polling does not grow the transcript: the model reads the log with an ordinary command.
-- **`memory.read` / `memory.write` — not `append` / `truncate`.** The model rewrites its own
-  context as a whole. An append-only API with a truncate helper smuggles the harness's
-  opinion about memory into the interface.
-- **`meter` reports numbers, never advice.** The host says "you have spent 540 micros",
-  never "you should compact now".
+- **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves
+  as one value, so nothing in the interface suggests when or what to forget. And the model
+  reaches the same file directly: every command runs with `ORBIT_TRANSCRIPT` pointing at it,
+  and the transcript is re-read from disk at the top of every turn, so an edit made with
+  `jq`/`sed` is what the model sees next — the harness never overwrites it.
+- **`meter` reports numbers, never advice — and the model can read them.** Every observation
+  ends with one line: turn, message count, context size against the model's own limit,
+  cumulative tokens, cumulative cost, elapsed time. The host never says "you should compact
+  now"; it says what was spent.
+
+There is **no threshold compaction**. An earlier version trimmed to the last 12/24 messages
+at 75%/90% of the window; that is exactly the preset Freehand's ablation measured as +19%
+cost at unchanged accuracy, and it took the decision away from the model. It is gone: the
+only automatic trim left is the one-shot fallback when the provider itself answers
+"context too long".
 
 ### Where the types are, and where a string is
 
@@ -202,7 +212,9 @@ orbitd run "task"                      ← one process, one session, one Store
                  host: bash -lc in its own process group; the deadline kills the group
                        (SIGTERM, 250 ms grace, SIGKILL), results in input order
               retry → the typed reason goes back as a `[harness]` message
-              trim memory from the meter, by the guest's own policy
+              re-read the transcript from disk   ← the model's own edits win
+              append the observation + one status line, e.g.
+                [turn 4 | 9 msgs | ctx 18.4k/524.2k | 22.1k in / 640 out | $0.0031 | 4m12s]
               memory.write(transcript)   host: atomic rename
            }
 ```
@@ -298,7 +310,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 163 offline checks: 57 protocol+loop, 54 host, 22 cli, 9 http, 21 llm
+make check        # 170 offline checks: 57 protocol+loop, 61 host, 22 cli, 9 http, 21 llm
 ```
 
 | what | when | cost |
@@ -325,6 +337,8 @@ orbitd run --session night-1 "continue"
 
 ```
 $ORBIT_HOME/sessions/<id>/transcript.json   the messages sent to the model
+                                            (exposed to commands as $ORBIT_TRANSCRIPT;
+                                             the model may rewrite it — edits stick)
 $ORBIT_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
                                             started, finished
 $ORBIT_HOME/sessions/<id>/log/              tool output, last command, jobs/<id>.out
@@ -402,7 +416,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 163 checks, no key, no network, no container
+make check   # 170 checks, no key, no network, no container
 ```
 
 - **57 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -410,7 +424,7 @@ make check   # 163 checks, no key, no network, no container
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **54 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **61 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
@@ -420,8 +434,9 @@ make check   # 163 checks, no key, no network, no container
   and the concurrency cap holds. A resumed session keeps its start time and accumulates
   its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
   in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
-  sweep without touching a running job, and the escapee is reclaimed right after its
-  deadline rather than at session end. A command with `stop_on` stops on the pattern
+  sweep without touching a running job, the escapee is reclaimed right after its deadline
+  rather than at session end, every observation carries the status footer, and the model's
+  own edit to its transcript survives the session. A command with `stop_on` stops on the pattern
   (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
   never appears.
 - **22 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,

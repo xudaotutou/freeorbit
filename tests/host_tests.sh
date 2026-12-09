@@ -132,6 +132,70 @@ else
   bad "the batch did not run concurrently: ${batch_ms} ms for two 1s commands"
 fi
 
+# ---- the status footer the prompt promises is really there --------------------------
+# Freehand gives the model a meter; a meter it cannot read is not a meter. Every observation
+# must carry turn, message count, context, tokens, cost and elapsed time.
+workfoot=$TMP/workfoot && mkdir -p "$workfoot"
+cat > "$TMP/mockfoot.txt" <<'MOCK'
+{"action":"exec","shell":"echo one","timeout_s":5}
+{"action":"exec","shell":"echo two","timeout_s":5}
+{"action":"done","summary":"footer tested"}
+MOCK
+(cd "$workfoot" && ORBIT_MOCK="$TMP/mockfoot.txt" ORBIT_HOME="$workfoot/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session foot "read your meter" > /dev/null 2>&1)
+foot=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workfoot/.orbit/sessions/foot/transcript.json")
+case $foot in
+  *'[turn 1 |'*) ok "the first observation carries a status footer" ;;
+  *) bad "no status footer on the first observation: $foot" ;;
+esac
+case $foot in
+  *'msgs | ctx '*' | $'*' in / '*' out | $'*) ok "the footer reports context, tokens and cost" ;;
+  *) bad "the footer is missing fields: $foot" ;;
+esac
+case $foot in
+  *'[turn 2 |'*) ok "the footer advances with the turn" ;;
+  *) bad "the footer did not advance: $foot" ;;
+esac
+case $foot in
+  *'| 0s]'*|*'| 1s]'*|*'[0-9]s]'*) ok "the footer reports elapsed time" ;;
+  *) bad "the footer has no elapsed time" ;;
+esac
+
+# ---- the model manages its own memory by editing the transcript ---------------------
+# No threshold compaction: the model deletes what it wants gone, and the edit survives.
+workself=$TMP/workself && mkdir -p "$workself"
+cat > "$TMP/mockself.txt" <<'MOCK'
+{"action":"exec","shell":"echo step-one-marker","timeout_s":5}
+{"action":"exec","shell":"jq 'del(.[2:4])' $ORBIT_TRANSCRIPT > t.json && mv t.json $ORBIT_TRANSCRIPT && echo pruned","timeout_s":10}
+{"action":"exec","shell":"echo after-prune","timeout_s":5}
+{"action":"done","summary":"self-managed"}
+MOCK
+(cd "$workself" && ORBIT_MOCK="$TMP/mockself.txt" ORBIT_HOME="$workself/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session self "manage your memory" > /dev/null 2>&1)
+check "the transcript path is given to commands" "yes" \
+  "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+     "$workself/.orbit/sessions/self/transcript.json" | grep -q 'pruned' && echo yes || echo no)"
+if grep -q 'step-one-marker' "$workself/.orbit/sessions/self/transcript.json" 2>/dev/null; then
+  bad "the model's deletion of its own history was overwritten"
+else
+  ok "the model's edit to the transcript survived the session"
+fi
+
+# a full context is not pruned behind the model's back
+worknothresh=$TMP/worknothresh && mkdir -p "$worknothresh"
+cat > "$TMP/mocknothresh.txt" <<'MOCK'
+{"action":"exec","shell":"seq 1 200 | sed 's/^/line /'","timeout_s":5}
+{"action":"exec","shell":"seq 1 200 | sed 's/^/line /'","timeout_s":5}
+{"action":"done","summary":"no threshold pruning"}
+MOCK
+(cd "$worknothresh" && ORBIT_MOCK="$TMP/mocknothresh.txt" ORBIT_HOME="$worknothresh/.orbit" \
+  ORBIT_CTX_LIMIT=400 ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session big "fill the context" \
+  > /dev/null 2>&1)
+# system + task + two (assistant, observation) pairs: nothing was dropped behind its back.
+check "a full context keeps every message the model left there" "6" \
+  "$(jq 'length' "$worknothresh/.orbit/sessions/big/transcript.json")"
+
 # ---- a timed-out command takes its process tree with it -----------------------------
 # The deadline kills the command's whole process group, not just the shell it spawned:
 # otherwise the model is told "stopped" while `make` keeps writing the workdir.

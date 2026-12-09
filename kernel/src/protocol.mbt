@@ -94,7 +94,6 @@ fn emit_exec_many(
   commands : Array[String],
   timeouts : Array[Int],
   backgrounds : Array[Bool],
-  keep : Int,
 ) -> String {
   let arr : Array[Json] = []
   for i in 0..<commands.length() {
@@ -104,11 +103,6 @@ fn emit_exec_many(
   m.set("v", Json::number(1.0))
   m.set("action", Json::string("exec"))
   m.set("commands", Json::array(arr))
-  if keep > 0 {
-    let mem : Map[String, Json] = Map::Map([])
-    mem.set("keep", Json::number(keep.to_double()))
-    m.set("memory", Json::object(mem))
-  }
   emit(m)
 }
 
@@ -117,7 +111,6 @@ fn emit_exec(
   timeout_s : Int,
   background : Bool,
   stop_on : String?,
-  keep : Int,
 ) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
@@ -130,16 +123,11 @@ fn emit_exec(
   if stop_on is Some(pattern) {
     m.set("stop_on", Json::string(pattern))
   }
-  if keep > 0 {
-    let mem : Map[String, Json] = Map::Map([])
-    mem.set("keep", Json::number(keep.to_double()))
-    m.set("memory", Json::object(mem))
-  }
   emit(m)
 }
 
 /// Canonical form of a `job` action: one handle the host already owns.
-fn emit_job(op : String, id : Int?, timeout_s : Int?, keep : Int) -> String {
+fn emit_job(op : String, id : Int?, timeout_s : Int?) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
   m.set("action", Json::string("job"))
@@ -150,29 +138,7 @@ fn emit_job(op : String, id : Int?, timeout_s : Int?, keep : Int) -> String {
   if timeout_s is Some(t) {
     m.set("timeout_s", Json::number(t.to_double()))
   }
-  if keep > 0 {
-    let mem : Map[String, Json] = Map::Map([])
-    mem.set("keep", Json::number(keep.to_double()))
-    m.set("memory", Json::object(mem))
-  }
   emit(m)
-}
-
-/// How many messages to keep, given how full the context is. A pure function of the
-/// meter: the kernel advises, the driver applies, and no fixed threshold decided in
-/// advance for the model.
-fn memory_keep(ctx_tokens : Int, ctx_limit : Int) -> Int {
-  if ctx_limit <= 0 || ctx_tokens <= 0 {
-    return 0
-  }
-  let pct = ctx_tokens * 100 / ctx_limit
-  if pct >= 90 {
-    12
-  } else if pct >= 75 {
-    24
-  } else {
-    0
-  }
 }
 
 fn clamp_timeout(raw : Int?) -> Int {
@@ -190,7 +156,7 @@ fn clamp_timeout(raw : Int?) -> Int {
 }
 
 /// Validate a batch and canonicalise it, or reject the whole turn with a typed reason.
-fn compile_batch(list : Array[Json], keep : Int) -> String {
+fn compile_batch(list : Array[Json]) -> String {
   let n = list.length()
   if n == 0 {
     return emit_error("empty-batch", "commands was empty; use action done or one shell")
@@ -223,7 +189,7 @@ fn compile_batch(list : Array[Json], keep : Int) -> String {
     timeouts.push(clamp_timeout(field_int(c, "timeout_s")))
     backgrounds.push(field_bool(c, "background") == Some(true))
   }
-  emit_exec_many(shells, timeouts, backgrounds, keep)
+  emit_exec_many(shells, timeouts, backgrounds)
 }
 
 /// Compile the model's envelope into the canonical action for this turn.
@@ -246,7 +212,6 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
     Some(a) => a
     None => return emit_error("missing-action", "the reply had no action field")
   }
-  let keep = memory_keep(ctx_tokens, ctx_limit)
   if action == "done" {
     let summary = match field_str(env, "summary") {
       Some(s) => s
@@ -266,7 +231,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       None => return emit_error("missing-op", "a job reply needs an op field")
     }
     match op {
-      "all" => return emit_job("all", None, None, keep)
+      "all" => return emit_job("all", None, None)
       "poll" | "cancel" | "wait" => {
         let id = match field_int(env, "id") {
           Some(i) => i
@@ -280,7 +245,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
         } else {
           None
         }
-        return emit_job(op, Some(id), timeout, keep)
+        return emit_job(op, Some(id), timeout)
       }
       _ =>
         return emit_error(
@@ -296,7 +261,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
   match obj_field(env, "commands") {
     Some(v) =>
       return match v {
-        Array(list) => compile_batch(list, keep)
+        Array(list) => compile_batch(list)
         _ =>
           emit_error(
             "bad-commands",
@@ -334,7 +299,6 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
     clamp_timeout(field_int(env, "timeout_s")),
     field_bool(env, "background") == Some(true),
     stop_on,
-    keep,
   )
 }
 

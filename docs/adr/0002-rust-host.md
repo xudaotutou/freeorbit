@@ -268,3 +268,40 @@ host side of it.
 Deliberately not done: streaming responses (the protocol needs a complete JSON action),
 tool calling (the JSON protocol already works and changing it deserves its own evaluation),
 and a provider plugin trait (two shapes, not ten).
+
+## Revision (v0.10): an audit against Freehand's paper, and what it found
+
+Auditing this runtime against the Freehand paper (rather than against my own summary of it)
+found that A1 and A2 were faithfully reproduced and **A3 was not**. Three findings, worst
+first:
+
+1. **The prompt promised a status line that did not exist.** It told the model "each turn
+   you receive one status line with the turn number, the current context size and its limit"
+   — and the transcript showed the model receiving only its task and tool output. A harness
+   that lies to its model is worse than one that tells it less.
+2. **Memory was pruned by threshold, by the harness.** `memory_keep` trimmed to the last
+   12/24 messages at 75%/90% of the window. That is precisely the preset Freehand's ablation
+   measured as +19% cost at unchanged accuracy. It also meant `keep` was harness output, not
+   model input.
+3. **The model could not manage its own memory at all.** Its shell edits to
+   `transcript.json` were overwritten by the guest's in-memory copy on the next write.
+
+Fixed in one pass:
+
+- `meter.usage` gains `elapsed-ms`; every observation now ends with
+  `[turn N | M msgs | ctx X/Y | A in / B out | $C | Ts]`, built from real provider usage and
+  the model's own context window. The prompt describes that line accurately.
+- `memory_keep` and the `keep` field are deleted. The only automatic trim left is the
+  one-shot fallback when the provider answers "context too long".
+- The transcript is the source of truth: the assistant reply is persisted before the command
+  runs, the file is re-read after it, and the observation is appended to whatever the model
+  left there. Commands inherit `ORBIT_TRANSCRIPT` / `ORBIT_SESSION_DIR`, and the prompt says
+  so.
+
+Verified end to end: a run where the model deletes two messages with `jq` shows the shorter
+context on its next turn and the deletion still present at session end.
+
+Still divergent, deliberately: Freehand ends a run on a prose reply (no tool call), we require
+an explicit `done` action; and our transcript cannot carry image blocks, so the
+"insert a screenshot into your own context" trick is unavailable until the message schema
+allows non-string content.

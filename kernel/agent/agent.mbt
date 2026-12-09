@@ -112,12 +112,23 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
   }
   msgs.push(message("user", task))
 
+  match persist(msgs) {
+    Ok(_) => ()
+    Err(e) => return Err("could not persist the transcript: " + e)
+  }
+
   let mut turn = 0
   // A context overflow is fixable once: drop the oldest turns and try again. Any further
   // overflow is a real failure, so the loop cannot spin.
   let mut trimmed_once = false
   while turn < max_turns {
     turn = turn + 1
+    // The transcript is the source of truth, not this variable: the model may have edited
+    // the file with a shell command, and those edits must be what it sees next turn.
+    let on_disk = parse_messages(@memory.read())
+    if on_disk.length() > 0 {
+      msgs = on_disk
+    }
     let payload = messages_json(msgs)
     let reply = match @llm.complete(payload) {
       Ok(r) => r
@@ -183,13 +194,17 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
       }
       return Ok(summary)
     }
+    // Everything the harness has to say about this turn is collected first, then appended
+    // after the transcript has been re-read: the model may have edited the file with a
+    // shell command, and its edit must not be overwritten by our in-memory copy.
+    let mut note = ""
     if kind == "job" {
       msgs.push(message("assistant", reply))
       let op = match string_field(action, "op") {
         Some(o) => o
         None => ""
       }
-      let note = if op == "all" {
+      note = if op == "all" {
         let jobs = @jobs.all()
         if jobs.length() == 0 {
           "[harness] no jobs in this session"
@@ -230,9 +245,12 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           "[harness] unknown job op"
         }
       }
-      msgs.push(message("user", note))
     } else if kind == "exec" {
       msgs.push(message("assistant", reply))
+      match persist(msgs) {
+        Ok(_) => ()
+        Err(e) => return Err("could not persist the transcript: " + e)
+      }
       // Batch form: run them together and put every result in one turn.
       let batch = field(action, "commands")
       if batch is Some(v) {
@@ -257,15 +275,9 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
             let any_bg = backgrounds.contains(true)
             let any_fg = backgrounds.contains(false)
             if any_bg && any_fg {
-              msgs.push(
-                message(
-                  "user",
-                  "[harness] a batch is either all background or all foreground; send two replies instead",
-                ),
-              )
+              note = "[harness] a batch is either all background or all foreground; send two replies instead"
             } else if any_bg {
               // Every command becomes its own job; the turn ends with the handles.
-              let mut note = ""
               for i in 0..<commands.length() {
                 let started = match @jobs.spawn(commands[i].shell, commands[i].timeout_s) {
                   Ok(job) =>
@@ -274,10 +286,8 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
                 }
                 note = note + "$ " + shells[i] + " &\n" + started + "\n"
               }
-              msgs.push(message("user", note))
             } else {
               let results = @executor.execute_many(commands)
-              let mut note = ""
               for i in 0..<results.length() {
                 let body = match results[i] {
                   Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
@@ -285,10 +295,9 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
                 }
                 note = note + "$ " + commands[i].shell + "\n" + body + "\n"
               }
-              msgs.push(message("user", note))
             }
           }
-          _ => msgs.push(message("user", "[harness] malformed batch; one command per turn"))
+          _ => note = "[harness] malformed batch; one command per turn"
         }
       } else {
         let shell = match string_field(action, "shell") {
@@ -304,7 +313,7 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           Some(pattern) => pattern
           None => ""
         }
-        let tool_note = if background {
+        note = if background {
           match @jobs.spawn(shell, timeout_s.reinterpret_as_uint()) {
             Ok(job) =>
               "[job " + job.id.to_string() + "] " + job_state_text(job.state) + "; log " + job.log
@@ -327,25 +336,80 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
             Err(e) => "[harness] the command could not run: " + e
           }
         }
-        msgs.push(message("user", tool_note))
       }
     } else {
       let reason = match string_field(action, "reason") {
         Some(r) => r
         None => "rejected"
       }
-      msgs.push(message("user", "[harness] the step was rejected — " + reason))
+      note = "[harness] the step was rejected — " + reason
     }
-    let keep = keep_field(action)
-    if keep > 0 {
-      msgs = trim(msgs, keep)
+    // Pick up whatever the model changed while its command ran; the file wins.
+    let edited = parse_messages(@memory.read())
+    if edited.length() > 0 {
+      msgs = edited
     }
+    // One observation, carrying the status footer the prompt promises.
+    let spent_now = @meter.current()
+    let footer = status_line(turn, msgs, ctx_tokens, ctx_limit, spent_now)
+    msgs.push(message("user", note + "\n" + footer))
     match persist(msgs) {
       Ok(_) => ()
       Err(e) => return Err("could not persist the transcript: " + e)
     }
   }
   Err("stopped after " + max_turns.to_string() + " turns without finishing")
+}
+
+/// Format a token count the way a human skims it: 18.4k, 1.2M.
+fn human_tokens(n : Int) -> String {
+  if n >= 1000000 {
+    (n / 1000000).to_string() + "." + ((n / 100000) % 10).to_string() + "M"
+  } else if n >= 1000 {
+    (n / 1000).to_string() + "." + ((n / 100) % 10).to_string() + "k"
+  } else {
+    n.to_string()
+  }
+}
+
+/// Wall time as m/s or h/m, so the model can tell "this took a while" at a glance.
+fn human_duration(ms : Int64) -> String {
+  let secs = (ms / 1000L).to_int()
+  if secs >= 3600 {
+    (secs / 3600).to_string() + "h" + ((secs % 3600) / 60).to_string() + "m"
+  } else if secs >= 60 {
+    (secs / 60).to_string() + "m" + (secs % 60).to_string() + "s"
+  } else {
+    secs.to_string() + "s"
+  }
+}
+
+/// The one-line status footer: what the model has spent and where it stands.
+///
+/// Freehand's A3 gives the model a meter instead of rules; a meter the model cannot read is
+/// not a meter. This line is appended to every observation.
+fn status_line(
+  turn : Int,
+  msgs : Array[Json],
+  ctx_tokens : Int,
+  ctx_limit : Int,
+  usage : @meter.Usage,
+) -> String {
+  let in_tokens = usage.input_tokens.to_int()
+  let out_tokens = usage.output_tokens.to_int()
+  let cost = usage.cost_micros.to_int64().to_double() / 1000000.0
+  let cost_text = if cost >= 0.01 {
+    cost.to_string()
+  } else {
+    "\{cost}"
+  }
+  let mut line = "[turn " + turn.to_string()
+  line = line + " | " + msgs.length().to_string() + " msgs"
+  line = line + " | ctx " + human_tokens(ctx_tokens) + "/" + human_tokens(ctx_limit)
+  line = line + " | " + human_tokens(in_tokens) + " in / " + human_tokens(out_tokens) + " out"
+  line = line + " | $" + cost_text
+  line = line + " | " + human_duration(usage.elapsed_ms.to_int64()) + "]"
+  line
 }
 
 /// One line a model can read: what happened to a job handle.

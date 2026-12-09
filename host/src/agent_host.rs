@@ -46,6 +46,8 @@ pub struct HostState {
     running_jobs: usize,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
+    /// When this process started the session, for the elapsed-time footer.
+    started: Instant,
     /// Totals from previous runs of the same session: a resume adds to them rather than
     /// resetting the session's record, and the start time never moves.
     carried: crate::sessions::Meta,
@@ -303,12 +305,16 @@ async fn run_shell_watch(
     timeout_s: u32,
     stop_on: &str,
     inflight: &Inflight,
+    session: &Path,
 ) -> Result<(u32, String, bool)> {
+    let (transcript, session_dir) = session_env(session);
     let mut command = Command::new("bash");
     command
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
+        .env("ORBIT_TRANSCRIPT", transcript)
+        .env("ORBIT_SESSION_DIR", session_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -427,17 +433,29 @@ async fn read_pipe(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
 /// tree, and killing only the shell would leave the tree running after the model was told
 /// the command was stopped. SIGTERM gets a short grace period so a command can clean up,
 /// then SIGKILL finishes the job.
+/// Environment every command inherits: where its transcript is, so the model can edit it.
+fn session_env(session: &Path) -> (String, String) {
+    (
+        messages_path(session).to_string_lossy().to_string(),
+        session.to_string_lossy().to_string(),
+    )
+}
+
 async fn run_shell(
     workdir: &Path,
     shell: &str,
     timeout_s: u32,
     inflight: &Inflight,
+    session: &Path,
 ) -> Result<(u32, String)> {
+    let (transcript, session_dir) = session_env(session);
     let mut command = Command::new("bash");
     command
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
+        .env("ORBIT_TRANSCRIPT", transcript)
+        .env("ORBIT_SESSION_DIR", session_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -511,7 +529,9 @@ impl bindings::freeorbit::agent::config::Host for HostState {
 
 impl bindings::freeorbit::agent::meter::Host for HostState {
     fn current(&mut self) -> Usage {
-        self.usage.clone()
+        let mut usage = self.usage.clone();
+        usage.elapsed_ms = self.started.elapsed().as_millis() as u64;
+        usage
     }
 }
 
@@ -539,7 +559,7 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         async move {
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
-            let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight)
+            let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight, &session)
                 .await
                 .map_err(|e| e.to_string())?;
             // A command can leave a `setsid` escapee behind; it has no owner, so take it.
@@ -574,7 +594,7 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         });
         async move {
             let (code, output, stopped_early) =
-                run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight)
+                run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight, &session)
                     .await
                     .map_err(|e| e.to_string())?;
             let log_dir = session.join("log");
@@ -608,12 +628,14 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         });
         async move {
             let n = commands.len();
+            let session_for_log = session.clone();
             let mut set = tokio::task::JoinSet::new();
             for (i, command) in commands.into_iter().enumerate() {
                 let workdir = workdir.clone();
                 let inflight = inflight.clone();
+                let session = session.clone();
                 set.spawn(async move {
-                    let result = run_shell(&workdir, &command.shell, command.timeout_s, &inflight)
+                    let result = run_shell(&workdir, &command.shell, command.timeout_s, &inflight, &session)
                         .await
                         .map(|(code, output)| ExecResult {
                             exit_code: code,
@@ -639,7 +661,7 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
                     }
                 }
             }
-            let log_dir = session.join("log");
+            let log_dir = session_for_log.join("log");
             let _ = fs::create_dir_all(&log_dir);
             let known = accessor.with(|mut access| known_pids(access.data_mut()));
             sweep_with(known).await;
@@ -790,11 +812,14 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
                 .map_err(|e| e.to_string())?;
             let err = out.try_clone().map_err(|e| e.to_string())?;
 
+            let (transcript, session_dir) = session_env(&session);
             let mut command = Command::new("bash");
             command
                 .arg("-lc")
                 .arg(&shell)
                 .current_dir(&workdir)
+                .env("ORBIT_TRANSCRIPT", transcript)
+                .env("ORBIT_SESSION_DIR", session_dir)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::from(out))
                 .stderr(std::process::Stdio::from(err))
@@ -1057,11 +1082,13 @@ fn state_for(
             output_tokens: 0,
             cached_tokens: 0,
             cost_micros: 0,
+            elapsed_ms: 0,
         },
         jobs: HashMap::new(),
         next_job: 1,
         running_jobs: 0,
         inflight: Inflight::default(),
+        started: Instant::now(),
         carried,
     }
 }

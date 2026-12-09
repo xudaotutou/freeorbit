@@ -59,8 +59,10 @@ check "exec compiles" "exec" "$(printf '%s' "$out" | jq -r .action)"
 check "exec keeps timeout" "30" "$(printf '%s' "$out" | jq -r .timeout_s)"
 check "no memory hint on a small context" "null" "$(printf '%s' "$out" | jq -r '.memory // null')"
 
+# There is deliberately no threshold compaction: a full context produces no "keep" hint,
+# because what to remember is the model's decision, made by editing the transcript.
 out=$(step 9 950 1000 '{"action":"exec","shell":"echo hi"}')
-check "memory pressure adds a keep hint" "12" "$(printf '%s' "$out" | jq -r .memory.keep)"
+check "a full context does not trigger harness pruning" "null" "$(printf '%s' "$out" | jq -r '.memory // null')"
 check "missing timeout defaults" "120" "$(printf '%s' "$out" | jq -r .timeout_s)"
 
 out=$(step 1 1 10 '{"action":"exec","shell":"x","timeout_s":999999}')

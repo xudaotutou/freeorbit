@@ -19,6 +19,11 @@ pub fn system_prompt() -> String {
   s = s + "{\"action\":\"job\",\"op\":\"poll\",\"id\":<n>} | {\"action\":\"job\",\"op\":\"wait\",\"id\":<n>,\"timeout_s\":<1-86400>} | {\"action\":\"job\",\"op\":\"cancel\",\"id\":<n>} | {\"action\":\"job\",\"op\":\"all\"}\n\n"
   s = s + "When the task is finished:\n"
   s = s + "{\"action\":\"done\",\"summary\":\"<what was produced and where>\"}\n\n"
-  s = s + "The command runs as bash -lc in the task working directory and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it. Each turn you receive one status line with the turn number, the current context size and its limit; keep your own memory inside that budget. Work until the task is done, then reply with done and a short summary."
+  s = s + "The command runs as bash -lc in the task working directory and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it.\n\n"
+  s = s + "Every observation ends with one status line, for example:\n"
+  s = s + "[turn 4 | 9 msgs | ctx 18.4k/128.0k | 22.1k in / 640 out | $0.0031 | 4m12s]\n"
+  s = s + "That is the turn number, how many messages your context holds, the size of your last request against the model's limit, cumulative tokens, cumulative cost, and elapsed time. It is information, not instruction: what you do about it is yours to decide.\n\n"
+  s = s + "Your conversation lives in a JSON file you can read and rewrite with the same shell: $ORBIT_TRANSCRIPT (its directory is $ORBIT_SESSION_DIR). It is an array of {\"role\",\"content\"} messages in the provider's own format. Edit it whenever you think your context should be smaller or differently organised: delete stale output, condense a finished subtask, keep a checkpoint. Edits take effect on your next turn; nothing overwrites them.\n\n"
+  s = s + "Work until the task is done, then reply with done and a short summary."
   s
 }

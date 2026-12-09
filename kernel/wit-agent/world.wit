@@ -98,6 +98,8 @@ interface meter {
         output-tokens: u64,
         cached-tokens: u64,
         cost-micros: u64,
+        /// Wall time since the session started, so the model can see what it has spent.
+        elapsed-ms: u64,
     }
 
     current: func() -> usage;
