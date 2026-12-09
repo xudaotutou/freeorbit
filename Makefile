@@ -51,6 +51,7 @@ host: kernel
 # The static Linux build that ships: no libc, no OpenSSL, no curl in the image.
 MUSL_TARGET = x86_64-unknown-linux-musl
 host-musl: kernel
+	rustup target add $(MUSL_TARGET) >/dev/null
 	cd host && CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
 		cargo build --release --target $(MUSL_TARGET)
 	@printf 'built host/target/$(MUSL_TARGET)/release/orbitd (%s bytes, static)\n' \
