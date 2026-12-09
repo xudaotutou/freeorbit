@@ -40,7 +40,12 @@ PY
   echo "the mock endpoint did not start" >&2; exit 1
 }
 
-stop_server() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; SERVER_PID=""; }
+# The mock may already have exited on its own (it stops after its scripted replies), and
+# `kill` on a dead pid returns non-zero — under `set -e` that would abort the suite.
+stop_server() {
+  if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+  SERVER_PID=""
+}
 
 # ---- a full turn over real HTTP -----------------------------------------------------
 port=18471
