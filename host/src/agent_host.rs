@@ -27,6 +27,9 @@ use bindings::freeorbit::agent::meter::Usage;
 
 pub struct HostState {
     session: PathBuf,
+    session_id: String,
+    task: String,
+    turns: u64,
     workdir: PathBuf,
     mock: Option<Vec<String>>,
     mock_turn: usize,
@@ -47,6 +50,24 @@ fn price(name: &str, default: f64) -> f64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+/// Write the session's meta.json from the state, so `orbitd sessions` sees real progress.
+fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
+    let meta = crate::sessions::Meta {
+        session: state.session_id.clone(),
+        task: state.task.clone(),
+        turns: state.turns,
+        in_tokens: state.usage.input_tokens,
+        out_tokens: state.usage.output_tokens,
+        cost_usd: state.usage.cost_micros as f64 / 1_000_000.0,
+        status: status.to_string(),
+        summary: summary.map(|s| s.to_string()),
+        started: crate::sessions::now_iso(),
+    };
+    if let Err(e) = meta.write(&state.session) {
+        eprintln!("orbitd: could not write meta.json: {e}");
+    }
 }
 
 fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
@@ -228,14 +249,24 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 ));
             }
             if let Some(line) = mock_line {
+                let reply = mock_reply(&line);
                 accessor.with(|mut access| {
                     let state = access.data_mut();
                     state.mock_turn += 1;
-                    if let Some((i, o, c)) = mock_usage {
-                        charge(&mut state.usage, i, o, c);
+                    state.turns += 1;
+                    match mock_usage {
+                        Some((i, o, c)) => charge(&mut state.usage, i, o, c),
+                        // No scripted usage: estimate, so a ceiling still means something.
+                        None => charge(
+                            &mut state.usage,
+                            messages.len() as u64 / 4,
+                            reply.len() as u64 / 4,
+                            0,
+                        ),
                     }
+                    persist_meta(state, "running", None);
                 });
-                return Ok(mock_reply(&line));
+                return Ok(reply);
             }
             let key = match std::env::var("ORBIT_API_KEY") {
                 Ok(k) if !k.is_empty() => k,
@@ -267,23 +298,34 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
             };
             let parsed: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| format!("the model response was not JSON: {e}"))?;
+            let content = parsed["choices"][0]["message"]["content"]
+                .as_str()
+                .ok_or_else(|| {
+                    format!(
+                        "the model response had no content: {}",
+                        &text.chars().take(300).collect::<String>()
+                    )
+                })?
+                .to_string();
             let input = parsed["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
             let output = parsed["usage"]["completion_tokens"].as_u64().unwrap_or(0);
             let cached = parsed["usage"]["prompt_tokens_details"]["cached_tokens"]
                 .as_u64()
                 .unwrap_or(0);
-            if parsed["usage"].is_object() {
-                accessor.with(|mut access| {
-                    charge(&mut access.data_mut().usage, input, output, cached);
-                });
-            }
-            match parsed["choices"][0]["message"]["content"].as_str() {
-                Some(content) => Ok(content.to_string()),
-                None => Err(format!(
-                    "the model response had no content: {}",
-                    &text.chars().take(300).collect::<String>()
-                )),
-            }
+            accessor.with(|mut access| {
+                let state = access.data_mut();
+                state.turns += 1;
+                if parsed["usage"].is_object() {
+                    charge(&mut state.usage, input, output, cached);
+                } else {
+                    // A provider (or proxy) that omits usage must not make the ceiling
+                    // unenforceable: estimate at the conventional 4 bytes per token.
+                    let (in_est, out_est) = (messages.len() as u64 / 4, content.len() as u64 / 4);
+                    charge(&mut state.usage, in_est, out_est, 0);
+                }
+                persist_meta(state, "running", None);
+            });
+            Ok(content)
         }
     }
 }
@@ -306,9 +348,12 @@ fn load_mock() -> Option<Vec<String>> {
     )
 }
 
-fn state_for(session: PathBuf) -> HostState {
+fn state_for(session: PathBuf, session_id: String, task: String) -> HostState {
     HostState {
         session,
+        session_id,
+        task,
+        turns: 0,
         workdir: PathBuf::from(std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string())),
         mock: load_mock(),
         mock_turn: 0,
@@ -350,67 +395,83 @@ fn engine() -> Result<Engine> {
     Engine::new(&config).map_err(|e| anyhow!("{e}"))
 }
 
-/// One agent session. Async-lifted, so several of these can be driven by one host.
-async fn run_one(
-    engine: &Engine,
-    component: &Component,
-    linker: &Linker<HostState>,
-    task: String,
-    session: PathBuf,
-) -> Result<String> {
-    fs::create_dir_all(&session)?;
-    let mut store = Store::new(engine, state_for(session));
-    let instance = bindings::OrbitAgent::instantiate_async(&mut store, component, linker).await?;
-    let result = store
-        .run_concurrent(async |accessor| {
-            instance
-                .freeorbit_agent_agent()
-                .call_run(accessor, task.clone())
-                .await
-        })
-        .await??;
-    match result {
-        Ok(summary) => Ok(summary),
-        Err(reason) => Err(anyhow!("the agent failed: {reason}")),
-    }
+/// One compiled component + linker, reused by every session in this process.
+pub struct Runtime {
+    engine: Engine,
+    component: Component,
+    linker: Linker<HostState>,
 }
 
-pub async fn run_tasks(tasks: Vec<String>) -> Result<()> {
-    let kernel = std::env::var("ORBIT_AGENT_COMPONENT").unwrap_or_else(|_| {
-        format!("{}/../dist/orbit-agent.component.wasm", env!("CARGO_MANIFEST_DIR"))
-    });
-    let engine = engine()?;
-    let component = Component::from_file(&engine, &kernel)
-        .map_err(|e| anyhow!("loading the agent component at {kernel}: {e}"))?;
-    let mut linker: Linker<HostState> = Linker::new(&engine);
-    bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
-
-    let root = super::session_dir();
-    let parallel = tasks.len() > 1;
-    let mut set = tokio::task::JoinSet::new();
-    for (i, task) in tasks.into_iter().enumerate() {
-        let session = if parallel { root.join(format!("s{i}")) } else { root.clone() };
-        let engine = engine.clone();
-        let component = component.clone();
-        let linker = linker.clone();
-        set.spawn(async move { run_one(&engine, &component, &linker, task, session).await });
+impl Runtime {
+    pub fn new(component_path: &Path) -> Result<Self> {
+        let engine = engine()?;
+        let component = Component::from_file(&engine, component_path).map_err(|e| {
+            anyhow!("loading the agent component at {}: {e}", component_path.display())
+        })?;
+        let mut linker: Linker<HostState> = Linker::new(&engine);
+        bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
+        Ok(Self { engine, component, linker })
     }
-    let mut failures = 0;
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(Ok(summary)) => println!("{summary}"),
-            Ok(Err(e)) => {
-                failures += 1;
-                eprintln!("orbitd: {e}");
+
+    /// The model-facing prompt, from the component (no second artifact needed).
+    pub async fn prompt(&self) -> Result<String> {
+        let mut store = Store::new(
+            &self.engine,
+            state_for(PathBuf::new(), "prompt".into(), "prompt".into()),
+        );
+        let instance =
+            bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+        let out = store
+            .run_concurrent(async |accessor| {
+                instance.freeorbit_agent_agent().call_prompt(accessor).await
+            })
+            .await??;
+        Ok(out)
+    }
+
+    /// The component's own version line.
+    pub async fn version(&self) -> Result<String> {
+        let mut store = Store::new(
+            &self.engine,
+            state_for(PathBuf::new(), "version".into(), "version".into()),
+        );
+        let instance =
+            bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+        let out = store
+            .run_concurrent(async |accessor| {
+                instance.freeorbit_agent_agent().call_version(accessor).await
+            })
+            .await??;
+        Ok(out)
+    }
+
+    /// Run one session to completion. Each session gets its own Store and instance.
+    pub async fn run(&self, task: String, session_id: String) -> Result<String> {
+        let dir = crate::sessions::session_dir(&session_id);
+        fs::create_dir_all(&dir)?;
+        let _lock = crate::sessions::SessionLock::acquire(&session_id)?;
+
+        let mut store = Store::new(&self.engine, state_for(dir.clone(), session_id.clone(), task.clone()));
+        persist_meta(store.data(), "running", None);
+        let instance =
+            bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+        let result = store
+            .run_concurrent(async |accessor| {
+                instance
+                    .freeorbit_agent_agent()
+                    .call_run(accessor, task.clone())
+                    .await
+            })
+            .await??;
+        match result {
+            Ok(summary) => {
+                persist_meta(store.data(), "done", Some(&summary));
+                Ok(summary)
             }
-            Err(e) => {
-                failures += 1;
-                eprintln!("orbitd: session task panicked: {e}");
+            Err(reason) => {
+                persist_meta(store.data(), "failed", Some(&reason));
+                Err(anyhow!("the agent failed: {reason}"))
             }
         }
     }
-    if failures > 0 {
-        anyhow::bail!("{failures} session(s) failed");
-    }
-    Ok(())
 }

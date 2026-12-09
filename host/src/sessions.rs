@@ -1,0 +1,192 @@
+//! Session layout, metadata and the per-session lock.
+//!
+//! A session is a plain directory under `$ORBIT_HOME/sessions/<id>` — the same layout the
+//! shell driver used, so nothing on disk changed meaning when the CLI moved to Rust.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context, Result};
+
+pub const DEFAULT_HOME: &str = ".orbit";
+
+/// Root that holds every session (`$ORBIT_HOME`, default `./.orbit`).
+pub fn home() -> PathBuf {
+    std::env::var_os("ORBIT_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_HOME))
+}
+
+/// Directory that holds the sessions.
+pub fn sessions_root() -> PathBuf {
+    home().join("sessions")
+}
+
+/// The directory for one session id.
+pub fn session_dir(id: &str) -> PathBuf {
+    sessions_root().join(id)
+}
+
+/// A fresh session id: sortable by time, unique per process.
+pub fn new_session_id() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("s{now}-{}", std::process::id())
+}
+
+/// Metadata written next to the transcript; deliberately the same field names the shell
+/// driver used, so old sessions keep reading correctly.
+#[derive(Debug, Clone)]
+pub struct Meta {
+    pub session: String,
+    pub task: String,
+    pub turns: u64,
+    pub in_tokens: u64,
+    pub out_tokens: u64,
+    pub cost_usd: f64,
+    pub status: String,
+    pub summary: Option<String>,
+    pub started: String,
+}
+
+impl Meta {
+    pub fn new(id: &str, task: &str) -> Self {
+        Self {
+            session: id.to_string(),
+            task: task.to_string(),
+            turns: 0,
+            in_tokens: 0,
+            out_tokens: 0,
+            cost_usd: 0.0,
+            status: "running".to_string(),
+            summary: None,
+            started: now_iso(),
+        }
+    }
+
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        let value = serde_json::json!({
+            "session": self.session,
+            "task": self.task,
+            "turns": self.turns,
+            "in_tokens": self.in_tokens,
+            "out_tokens": self.out_tokens,
+            "cost_usd": self.cost_usd,
+            "status": self.status,
+            "summary": self.summary,
+            "started": self.started,
+        });
+        write_atomic(&dir.join("meta.json"), value.to_string().as_bytes())
+    }
+}
+
+/// Write through a temp file and rename, so a reader never sees a half file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all().ok();
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn now_iso() -> String {
+    // Seconds since the epoch is enough for an ordering stamp and needs no date crate.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("epoch:{secs}")
+}
+
+/// One session as `sessions` reports it.
+pub struct SessionInfo {
+    pub id: String,
+    pub status: String,
+    pub turns: u64,
+    pub cost_usd: f64,
+    pub task: String,
+}
+
+pub fn list() -> Result<Vec<SessionInfo>> {
+    let root = sessions_root();
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        let meta_path = entry.path().join("meta.json");
+        let Ok(text) = fs::read_to_string(&meta_path) else {
+            continue;
+        };
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        out.push(SessionInfo {
+            id,
+            status: v["status"].as_str().unwrap_or("unknown").to_string(),
+            turns: v["turns"].as_u64().unwrap_or(0),
+            cost_usd: v["cost_usd"].as_f64().unwrap_or(0.0),
+            task: v["task"].as_str().unwrap_or("").to_string(),
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+pub fn read_meta(id: &str) -> Result<serde_json::Value> {
+    let path = session_dir(id).join("meta.json");
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("no session {id} at {}", path.display()))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// An exclusive lock on a session, held for the life of the run.
+///
+/// Two processes opening the same session used to overwrite each other's transcript and
+/// fail with a confusing rename error; the lock turns that into a clear refusal.
+pub struct SessionLock {
+    _file: fs::File,
+    path: PathBuf,
+}
+
+impl SessionLock {
+    pub fn acquire(id: &str) -> Result<Self> {
+        let dir = session_dir(id);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(".lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)?;
+        let rc = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&file), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            return Err(anyhow!(
+                "session {id} is already open in another orbitd process ({})",
+                path.display()
+            ));
+        }
+        Ok(Self { _file: file, path })
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // Closing the file releases the lock; the file itself stays as a marker.
+        let _ = &self.path;
+    }
+}

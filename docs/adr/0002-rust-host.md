@@ -153,3 +153,23 @@ call "very incomplete", and the host now depends on tokio.
   answer the exec question anyway.
 - **Async host imports.** Would let a long command overlap with reasoning, but MoonBit
   cannot await them yet; adding them later is additive, behind a new WIT version.
+
+## Revision (v0.5): the shell driver was removed
+
+Two runtimes meant two semantics for budget, resume and errors, kept in step by hand, and
+the shell one used a `mkdir` lock that a crash could leave stale. Its `fleet --tasks
+--parallel` was also a scheduler in a command: the number of concurrent sessions belongs to
+the operator (more containers) or, inside one task, to the model.
+
+So the shell driver is gone, and the Rust host grew the commands it alone had:
+`sessions`, `show`, `ship`, `adopt`, `kernel`, `doctor`, `prompt`, `--session`. The kernel
+component became a **test fixture** — its logic was already inside the agent component, and
+it survives as the zero-import example ADR 0001 rests on.
+
+Consequences accepted:
+
+- one process runs one session; several tasks are several processes, which also means
+  separate budgets, logs and restarts;
+- the session lock is `flock`, released by the kernel if the process dies;
+- the image no longer needs `bash`, `curl` or `jq`;
+- the budget is per session, because a shared fleet ceiling has no owner without a fleet.

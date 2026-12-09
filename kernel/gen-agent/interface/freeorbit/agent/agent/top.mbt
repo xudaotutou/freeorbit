@@ -3,4 +3,10 @@
 /// The whole agent: loop until the task is done and return the summary.
 /// Async so a host can suspend this session and drive others meanwhile.
 declare pub async fn run(task : String, background_group : @async-core.TaskGroup[Unit]) -> Result[String, String]
+///|
+/// The model-facing specification, owned here so a host never needs a second
+/// component to print it.
+declare pub async fn prompt(background_group : @async-core.TaskGroup[Unit]) -> String
+///|
+declare pub async fn version(background_group : @async-core.TaskGroup[Unit]) -> String
 

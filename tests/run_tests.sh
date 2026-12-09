@@ -4,9 +4,9 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-KERNEL=${ORBIT_KERNEL:-$ROOT/dist/orbit-kernel.component.wasm}
-WASMTIME=${ORBIT_WASMTIME:-wasmtime}
-ORBIT=$ROOT/driver/orbit
+KERNEL=${ORBIT_KERNEL:-$ROOT/tests/fixtures/orbit-kernel.component.wasm}
+ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
+ORBIT=$ORBITD
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fails=0
@@ -15,7 +15,8 @@ ok()   { printf 'ok   %s\n' "$1"; }
 bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
-[ -f "$KERNEL" ] || { echo "kernel missing: $KERNEL (run make kernel)"; exit 1; }
+[ -f "$KERNEL" ] || { echo "kernel fixture missing: $KERNEL (run make kernel)"; exit 1; }
+[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)"; exit 1; }
 k() { "$ORBIT" kernel "$@"; }
 step() { k step "$1" "$2" "$3" "$4"; }
 
@@ -168,25 +169,26 @@ check "a resumed session finishes the work" "resumed and finished" "$(cat "$TMP/
 check "the resumed session kept both files" "true" \
   "$([ -f "$work4/a.txt" ] && [ -f "$work4/b.txt" ] && echo true || echo false)"
 
-# ---- fleet runs many sessions on one host under one budget --------------------------
-tasks=$TMP/tasks && mkdir -p "$tasks"
-i=1
-while [ $i -le 4 ]; do
-  printf 'task %s\n' "$i" > "$tasks/t$i.task"
-  i=$((i + 1))
-done
+# ---- several sessions are several processes (no fleet command) ----------------------
+# One process runs one session; a "fleet" is several of them, which is also how they get
+# separate budgets, separate logs and independent restarts.
 cat > "$TMP/mockfleet.txt" <<'MOCK'
 {"action":"exec","shell":"printf ok > done.txt","timeout_s":5}
-{"action":"done","summary":"fleet task finished"}
+{"action":"done","summary":"parallel task finished"}
 MOCK
 work5=$TMP/work5 && mkdir -p "$work5"
-(cd "$work5" && ORBIT_MOCK="$TMP/mockfleet.txt" ORBIT_HOME="$work5/.orbit" \
-  ORBIT_BUDGET_FILE="$work5/budget" \
-  "$ORBIT" fleet --tasks "$tasks" --parallel 2 > "$TMP/fleet.out" 2>/dev/null)
-check "fleet ran every task as its own session" "4" "$(ls "$work5/.orbit/sessions" | wc -l | tr -d ' ')"
-check "every fleet session finished" "4" \
+i=1
+pids=""
+while [ $i -le 4 ]; do
+  (cd "$work5" && ORBIT_MOCK="$TMP/mockfleet.txt" ORBIT_HOME="$work5/.orbit" \
+    "$ORBITD" run --session "par$i" "task $i" > /dev/null 2>&1) &
+  pids="$pids $!"
+  i=$((i + 1))
+done
+for pid in $pids; do wait "$pid" || true; done
+check "four processes made four sessions" "4" "$(ls "$work5/.orbit/sessions" | wc -l | tr -d ' ')"
+check "every parallel session finished" "4" \
   "$(jq -r .status "$work5"/.orbit/sessions/*/meta.json | grep -c done)"
-check "fleet reported a spend" "yes" "$(grep -q 'spend \$' "$TMP/fleet.out" && echo yes || echo no)"
 
 # ---- a session moves between nodes: ship, adopt, resume ------------------------------
 # Two "nodes" are two ORBIT_HOME roots with nothing shared but the bundle.
@@ -202,9 +204,10 @@ cat > "$TMP/moves2.txt" <<'MOCK'
 MOCK
 (cd "$work" && ORBIT_MOCK="$TMP/moves1.txt" ORBIT_HOME="$nodeA/.orbit" ORBIT_MAX_TURNS=1 \
   "$ORBIT" run --session job-7 "start" >/dev/null 2>&1 || true)
-(cd "$work" && ORBIT_HOME="$nodeA/.orbit" "$ORBIT" ship job-7 "$TMP/job-7.tar.gz" > "$TMP/ship.out")
-check "ship bundles only the session" "job-7/" "$(tar -tzf "$TMP/job-7.tar.gz" | head -1)"
-(cd "$work" && ORBIT_HOME="$nodeB/.orbit" "$ORBIT" adopt "$TMP/job-7.tar.gz" > "$TMP/adopt.out")
+(cd "$work" && ORBIT_HOME="$nodeA/.orbit" "$ORBIT" ship job-7 "$TMP/job-7.orbitpack" > "$TMP/ship.out")
+check "ship bundles the session's transcript" "yes" \
+  "$(tar -tzf "$TMP/job-7.orbitpack" | grep -q transcript.json && echo yes || echo no)"
+(cd "$work" && ORBIT_HOME="$nodeB/.orbit" "$ORBIT" adopt "$TMP/job-7.orbitpack" > "$TMP/adopt.out")
 check "adopt lands the session on the other node" "job-7" "$(cat "$TMP/adopt.out" | sed 's/^adopted //')"
 (cd "$work" && ORBIT_MOCK="$TMP/moves2.txt" ORBIT_HOME="$nodeB/.orbit" \
   "$ORBIT" run --session job-7 "continue" > "$TMP/moves.out" 2>/dev/null)

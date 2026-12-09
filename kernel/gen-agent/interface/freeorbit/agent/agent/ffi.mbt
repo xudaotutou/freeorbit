@@ -63,6 +63,88 @@ pub fn wasmExportAsyncRun(event_raw : Int, waitable : Int, code : Int) -> Int {
 }
 
 ///|
+#doc(hidden)
+pub fn wasmExportPrompt() -> Int {
+      @async-core.with_waitableset(async fn() {
+            @async-core.with_task_group(async fn(background_group) {
+
+                  let return_result: Ref[String?] = Ref(None)
+                  return_result.val = Some(prompt(background_group))
+                  prompt_task_return(return_result)
+
+            })
+      })
+}
+
+///|
+fn wasmExportAsyncPromptTaskReturn(p0: Int, p1: Int) = "[export]freeorbit:agent/agent@0.1.0" "[task-return]prompt"
+
+///|
+fn prompt_task_return(return_result: Ref[String?]) -> Unit {
+
+      match return_result.val {
+            Some(return_value) => {
+
+                  let ptr = mbt_ffi_str2ptr(return_value)
+
+                  wasmExportAsyncPromptTaskReturn(ptr, return_value.length())
+
+                  @async-core.task_returned()
+
+            }
+            None => ()
+      }
+
+}
+
+///|
+#doc(hidden)
+pub fn wasmExportAsyncPrompt(event_raw : Int, waitable : Int, code : Int) -> Int {
+      @async-core.cb(event_raw, waitable, code)
+}
+
+///|
+#doc(hidden)
+pub fn wasmExportVersion() -> Int {
+      @async-core.with_waitableset(async fn() {
+            @async-core.with_task_group(async fn(background_group) {
+
+                  let return_result: Ref[String?] = Ref(None)
+                  return_result.val = Some(version(background_group))
+                  version_task_return(return_result)
+
+            })
+      })
+}
+
+///|
+fn wasmExportAsyncVersionTaskReturn(p0: Int, p1: Int) = "[export]freeorbit:agent/agent@0.1.0" "[task-return]version"
+
+///|
+fn version_task_return(return_result: Ref[String?]) -> Unit {
+
+      match return_result.val {
+            Some(return_value) => {
+
+                  let ptr = mbt_ffi_str2ptr(return_value)
+
+                  wasmExportAsyncVersionTaskReturn(ptr, return_value.length())
+
+                  @async-core.task_returned()
+
+            }
+            None => ()
+      }
+
+}
+
+///|
+#doc(hidden)
+pub fn wasmExportAsyncVersion(event_raw : Int, waitable : Int, code : Int) -> Int {
+      @async-core.cb(event_raw, waitable, code)
+}
+
+///|
 extern "wasm" fn mbt_ffi_free(position : Int) =
 #|(func (param i32) local.get 0 call $moonbit.decref)
 

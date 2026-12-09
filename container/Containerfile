@@ -1,8 +1,11 @@
-# FreeOrbit container: both runtimes, no daemon, no libc coupling.
+# FreeOrbit container: one runtime, no daemon, no libc coupling.
 # Rootless Podman supplies the OS boundary around all of it.
 #
 #   orbitd   — static musl binary embedding wasmtime; the guest owns the loop
-#   orbit    — POSIX sh reference runtime; no Rust needed (pure kernel component)
+#   component — the MoonBit agent, with five typed imports and no WASI at all
+#
+# There is no second driver: one process runs one session, and several sessions are
+# several containers. The image therefore needs no curl or jq.
 FROM alpine:3.20 AS wasmtime-fetch
 ARG WASMTIME_VERSION=48.0.11
 ARG TARGET=x86_64-musl
@@ -14,7 +17,9 @@ RUN curl -sSfL \
 
 FROM alpine:3.20
 # libgcc: upstream's musl wasmtime CLI is dynamically linked against musl + libgcc_s.
-RUN apk add --no-cache bash curl jq ca-certificates libgcc \
+# bash is a runtime dependency: the host executes model commands with `bash -lc`.
+# curl and jq are not needed (the host has ureq and serde_json).
+RUN apk add --no-cache bash ca-certificates libgcc \
     && adduser -D -u 1000 orbit \
     && mkdir -p /work /opt/freeorbit && chown orbit /work
 
@@ -22,14 +27,11 @@ COPY --from=wasmtime-fetch /usr/local/bin/wasmtime /usr/local/bin/wasmtime
 # A static binary: no glibc, no OpenSSL, no curl dependency for the model call.
 COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
 COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
-COPY dist/orbit-kernel.component.wasm /opt/freeorbit/orbit-kernel.component.wasm
-COPY driver/orbit /usr/local/bin/orbit
-RUN chmod +x /usr/local/bin/orbit /usr/local/bin/orbitd
+RUN chmod +x /usr/local/bin/orbitd
 
 ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
-    ORBIT_KERNEL=/opt/freeorbit/orbit-kernel.component.wasm \
-    ORBIT_WASMTIME=/usr/local/bin/wasmtime \
-    ORBIT_SESSION=/work/.orbit/session
+    ORBIT_HOME=/work/.orbit \
+    ORBIT_WORKDIR=/work
 
 USER 1000
 WORKDIR /work

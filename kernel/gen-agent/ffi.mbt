@@ -40,10 +40,10 @@ extern "wasm" fn mbt_ffi_free(position : Int) =
 #|(func (param i32) local.get 0 call $moonbit.decref)
 
 ///|
-#export_name("[async-lift]freeorbit:agent/agent@0.1.0#run")
+#export_name("[async-lift]freeorbit:agent/agent@0.1.0#version")
 #doc(hidden)
-pub fn wasmExportRun(p0 : Int, p1 : Int) -> Int {
-      @agent.wasmExportRun(p0, p1)
+pub fn wasmExportVersion() -> Int {
+      @agent.wasmExportVersion()
 }
 
 ///|
@@ -51,5 +51,33 @@ pub fn wasmExportRun(p0 : Int, p1 : Int) -> Int {
 #doc(hidden)
 pub fn wasmExportAsyncRun(event_raw : Int, waitable : Int, code : Int) -> Int {
       @agent.wasmExportAsyncRun(event_raw, waitable, code)
+}
+
+///|
+#export_name("[callback][async-lift]freeorbit:agent/agent@0.1.0#version")
+#doc(hidden)
+pub fn wasmExportAsyncVersion(event_raw : Int, waitable : Int, code : Int) -> Int {
+      @agent.wasmExportAsyncVersion(event_raw, waitable, code)
+}
+
+///|
+#export_name("[async-lift]freeorbit:agent/agent@0.1.0#prompt")
+#doc(hidden)
+pub fn wasmExportPrompt() -> Int {
+      @agent.wasmExportPrompt()
+}
+
+///|
+#export_name("[callback][async-lift]freeorbit:agent/agent@0.1.0#prompt")
+#doc(hidden)
+pub fn wasmExportAsyncPrompt(event_raw : Int, waitable : Int, code : Int) -> Int {
+      @agent.wasmExportAsyncPrompt(event_raw, waitable, code)
+}
+
+///|
+#export_name("[async-lift]freeorbit:agent/agent@0.1.0#run")
+#doc(hidden)
+pub fn wasmExportRun(p0 : Int, p1 : Int) -> Int {
+      @agent.wasmExportRun(p0, p1)
 }
 

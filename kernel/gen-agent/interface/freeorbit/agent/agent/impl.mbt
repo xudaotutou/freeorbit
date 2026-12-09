@@ -8,3 +8,13 @@ pub async fn run(
 ) -> Result[String, String] {
   @agent.run(task, background_group)
 }
+
+///|
+pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @agent.system_prompt()
+}
+
+///|
+pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @agent.version_line()
+}

@@ -207,3 +207,13 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
   }
   Err("stopped after " + max_turns.to_string() + " turns without finishing")
 }
+
+/// The model-facing specification, so the host can print it without a second component.
+pub fn system_prompt() -> String {
+  @protocol.system_prompt()
+}
+
+///|
+pub fn version_line() -> String {
+  @protocol.version_line()
+}

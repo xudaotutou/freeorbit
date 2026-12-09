@@ -1,0 +1,2 @@
+{"action":"exec","shell":"printf 'inside the container\n' > image.txt","timeout_s":30}
+{"action":"done","summary":"wrote image.txt inside the container"}

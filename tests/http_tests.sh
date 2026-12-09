@@ -52,8 +52,8 @@ work=$TMP/work && mkdir -p "$work"
 start_server "$port" "$TMP/replies1.jsonl" "120,30,0"
 (cd "$work" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
   ORBIT_PRICE_IN=1.0 ORBIT_PRICE_OUT=2.0 \
-  ORBIT_SESSION="$work/.orbit/s" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run "work over http" > "$TMP/out1" 2> "$TMP/err1")
+  ORBIT_HOME="$work/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session s "work over http" > "$TMP/out1" 2> "$TMP/err1")
 stop_server
 check "the loop completes over real HTTP" "finished over real HTTP" "$(cat "$TMP/out1")"
 check "the command the model asked for ran" "over http" "$(cat "$work/net.txt")"
@@ -62,7 +62,7 @@ check "the guest made two model calls over HTTP" "2" "$(wc -l < "$TMP/replies1.j
 check "the second call carried the first turn's result" "yes" \
   "$([ "$(sed -n '2p' "$TMP/replies1.jsonl.requests" | cut -f1)" -gt "$(sed -n '1p' "$TMP/replies1.jsonl.requests" | cut -f1)" ] \
     && echo yes || echo no)"
-check "the transcript the guest persisted has the tool turn" "4" "$(jq 'length' "$work/.orbit/s/transcript.json")"
+check "the transcript the guest persisted has the tool turn" "4" "$(jq 'length' "$work/.orbit/sessions/s/transcript.json")"
 
 # ---- the spend is real: same run, a ceiling below the second turn's cost -------------
 port=18472
@@ -75,8 +75,8 @@ start_server "$port" "$TMP/replies2.jsonl" "1000,200,0"
 set +e
 (cd "$work2" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
   ORBIT_PRICE_IN=1.0 ORBIT_PRICE_OUT=1.0 ORBIT_MAX_COST=0.001 \
-  ORBIT_SESSION="$work2/.orbit/s" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run "spend it" > /dev/null 2> "$TMP/err2")
+  ORBIT_HOME="$work2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session s "spend it" > /dev/null 2> "$TMP/err2")
 rc=$?
 set -e
 stop_server
@@ -93,8 +93,8 @@ work3=$TMP/work3 && mkdir -p "$work3"
 start_server "$port" "$TMP/replies3.jsonl"
 set +e
 (cd "$work3" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-  ORBIT_SESSION="$work3/.orbit/s" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run "fail cleanly" > /dev/null 2> "$TMP/err3")
+  ORBIT_HOME="$work3/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session s "fail cleanly" > /dev/null 2> "$TMP/err3")
 rc=$?
 set -e
 stop_server

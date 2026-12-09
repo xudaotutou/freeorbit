@@ -1,0 +1,8 @@
+//! FreeOrbit host library.
+//!
+//! The binary is a thin CLI over this crate; tests drive the same functions the CLI does.
+
+pub mod agent_host;
+pub mod cli;
+pub mod kernel_host;
+pub mod sessions;

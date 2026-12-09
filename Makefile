@@ -3,8 +3,9 @@ WASMTOOLS ?= wasm-tools
 WITBINDGEN ?= wit-bindgen
 PODMAN ?= podman
 DIST := dist
+FIXTURES := tests/fixtures
 CORE := $(DIST)/orbit-kernel.core.wasm
-COMPONENT := $(DIST)/orbit-kernel.component.wasm
+COMPONENT := $(FIXTURES)/orbit-kernel.component.wasm
 GEN_WASM := kernel/_build/wasm/release/build/gen/gen.wasm
 WIT := kernel/wit
 AGENT_CORE := $(DIST)/orbit-agent.core.wasm
@@ -21,7 +22,7 @@ all: kernel
 # interface wasmtime can call without a custom host.
 kernel:
 	cd kernel && $(MOON) build --target wasm --release
-	@mkdir -p $(DIST)
+	@mkdir -p $(DIST) $(FIXTURES)
 	$(WASMTOOLS) component embed $(WIT) $(GEN_WASM) --encoding utf16 --output $(CORE)
 	$(WASMTOOLS) component new $(CORE) --output $(COMPONENT)
 	@printf 'built %s (%s bytes)\n' "$(COMPONENT)" "$$(wc -c < $(COMPONENT) | tr -d ' ')"
@@ -40,11 +41,11 @@ bindings:
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
 check: kernel
+	@if [ ! -x host/target/release/orbitd ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
 	@sh tests/run_tests.sh
-	@if [ -x host/target/release/orbitd ]; then sh tests/host_tests.sh; \
-	 else echo "(skipping host checks: no host build; run make host)"; fi
-	@if [ -x host/target/release/orbitd ]; then sh tests/http_tests.sh; \
-	 else echo "(skipping http checks: no host build; run make host)"; fi
+	@sh tests/host_tests.sh
+	@sh tests/cli_tests.sh
+	@sh tests/http_tests.sh
 	@sh scripts/check_imports.sh
 
 test: kernel
@@ -68,18 +69,20 @@ host-musl: kernel
 		"$$(wc -c < host/target/$(MUSL_TARGET)/release/orbitd | tr -d ' ')"
 
 host-run: host
-	cd host && ./target/release/orbitd smoke ../$(COMPONENT)
+	cd host && ORBIT_KERNEL=../$(COMPONENT) ./target/release/orbitd kernel version
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
 host-test: kernel host
 	@sh tests/host_tests.sh
+	@sh tests/cli_tests.sh
+	cd host && cargo test --release --test concurrency
 
 # Run one task with the embedded runtime. WORKDIR is where the agent's commands run.
 WORKDIR ?= $(CURDIR)
 host-agent: host
 	@ORBIT_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) ORBIT_WORKDIR=$(WORKDIR) \
-		host/target/release/orbitd run "$(TASK)"
+		host/target/release/orbitd run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
 image: kernel
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .

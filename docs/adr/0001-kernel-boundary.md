@@ -80,3 +80,12 @@ on `moon build --target wasm` alone. That was wrong: the missing step was the ex
 toolchain (`wit-bindgen moonbit`, then `wasm-tools component embed/new`). The user pointed
 at the official tutorial, we reproduced it end to end, and the kernel was rebuilt as a
 component in v0.3. Everything else in the first version's measurement table still holds.
+
+## Revision (v0.5): the kernel component is a fixture
+
+The claim this ADR rests on — MoonBit can emit a WebAssembly component with zero imports
+that stock `wasmtime` runs — is still measured, but it is no longer a shipped artifact. The
+kernel component is built into `tests/fixtures/` because the agent component now carries the
+same protocol (`kernel/src/protocol.mbt`) as one of its own exports, and one runtime replaced
+the two. The invariant check stayed: `scripts/check_imports.sh` asserts the fixture imports
+nothing and that the shipped component imports exactly its five capabilities.

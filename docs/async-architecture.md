@@ -93,8 +93,9 @@ fleet cheaper to operate and the accounting exact.
 ## Implemented (v0.4): Stage A
 
 Stage A is in the tree: `execute`, `complete` and `run` are `async func`, the host uses
-`component-model-async` + tokio, and `orbitd run "task A" "task B"` drives both sessions in
-one process. Measured on the shipping shape (static musl binary):
+`component-model-async` + tokio. The library API drives several sessions in one process
+(`orbitd::agent_host::Runtime::run` is `&self`, so callers can `join!` two of them — the
+concurrency test does), while the CLI stays one process per session on purpose. Measured on the shipping shape (static musl binary):
 
 ```
 two sessions, each waiting 1.5 s : 1656 ms together   (serial would be >3000 ms)

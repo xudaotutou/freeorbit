@@ -66,6 +66,12 @@ interface agent {
     /// The whole agent: loop until the task is done and return the summary.
     /// Async so a host can suspend this session and drive others meanwhile.
     run: async func(task: string) -> result<string, string>;
+
+    /// The model-facing specification, owned here so a host never needs a second
+    /// component to print it.
+    prompt: async func() -> string;
+
+    version: async func() -> string;
 }
 
 world orbit-agent {
