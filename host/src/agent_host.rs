@@ -154,6 +154,56 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
             Ok(ExecResult { exit_code: code, output })
         }
     }
+
+    /// Several commands at once: spawned together, results reassembled in input order.
+    fn execute_many(
+        accessor: &Accessor<HostState, Self>,
+        commands: Vec<bindings::freeorbit::agent::executor::Command>,
+    ) -> impl std::future::Future<Output = Vec<Result<ExecResult, String>>> + Send {
+        let (workdir, session) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            (state.workdir.clone(), state.session.clone())
+        });
+        async move {
+            let n = commands.len();
+            let mut set = tokio::task::JoinSet::new();
+            for (i, command) in commands.into_iter().enumerate() {
+                let workdir = workdir.clone();
+                set.spawn(async move {
+                    let result = run_shell(&workdir, &command.shell, command.timeout_s)
+                        .await
+                        .map(|(code, output)| ExecResult { exit_code: code, output })
+                        .map_err(|e| e.to_string());
+                    (i, command.shell, result)
+                });
+            }
+            let mut slots: Vec<Option<Result<ExecResult, String>>> = (0..n).map(|_| None).collect();
+            let mut log = String::new();
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((i, shell, result)) => {
+                        if let Ok(res) = &result {
+                            log.push_str(&format!("$ {shell}\n{}\n", res.output));
+                        }
+                        slots[i] = Some(result);
+                    }
+                    Err(e) => {
+                        log.push_str(&format!("[harness] a command task failed: {e}\n"));
+                    }
+                }
+            }
+            let log_dir = session.join("log");
+            let _ = fs::create_dir_all(&log_dir);
+            if let Ok(mut f) = fs::File::create(log_dir.join("last-batch.txt")) {
+                use std::io::Write;
+                let _ = f.write_all(log.as_bytes());
+            }
+            slots
+                .into_iter()
+                .map(|slot| slot.unwrap_or_else(|| Err("the command task failed".to_string())))
+                .collect()
+        }
+    }
 }
 
 impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostState> {

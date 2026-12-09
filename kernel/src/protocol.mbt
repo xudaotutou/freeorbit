@@ -6,6 +6,7 @@
 // back to the model, never something the driver has to guess about.
 
 const MAX_SHELL : Int = 8192
+const MAX_COMMANDS : Int = 8
 const MAX_SUMMARY : Int = 4096
 const TIMEOUT_DEFAULT : Int = 120
 const TIMEOUT_MIN : Int = 1
@@ -62,6 +63,32 @@ fn emit_done(summary : String) -> String {
   emit(m)
 }
 
+/// One command out of a batch action, canonicalised.
+fn emit_command(shell : String, timeout_s : Int) -> Json {
+  let c : Map[String, Json] = Map::Map([])
+  c.set("shell", Json::string(shell))
+  c.set("timeout_s", Json::number(timeout_s.to_double()))
+  Json::object(c)
+}
+
+/// Batch form for `execute-many`: several commands in one turn, run concurrently.
+fn emit_exec_many(commands : Array[String], timeouts : Array[Int], keep : Int) -> String {
+  let arr : Array[Json] = []
+  for i in 0..<commands.length() {
+    arr.push(emit_command(commands[i], timeouts[i]))
+  }
+  let m : Map[String, Json] = Map::Map([])
+  m.set("v", Json::number(1.0))
+  m.set("action", Json::string("exec"))
+  m.set("commands", Json::array(arr))
+  if keep > 0 {
+    let mem : Map[String, Json] = Map::Map([])
+    mem.set("keep", Json::number(keep.to_double()))
+    m.set("memory", Json::object(mem))
+  }
+  emit(m)
+}
+
 fn emit_exec(shell : String, timeout_s : Int, keep : Int) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
@@ -107,6 +134,41 @@ fn clamp_timeout(raw : Int?) -> Int {
   }
 }
 
+/// Validate a batch and canonicalise it, or reject the whole turn with a typed reason.
+fn compile_batch(list : Array[Json], keep : Int) -> String {
+  let n = list.length()
+  if n == 0 {
+    return emit_error("empty-batch", "commands was empty; use action done or one shell")
+  }
+  if n > MAX_COMMANDS {
+    return emit_error(
+      "too-many-commands",
+      "at most \{MAX_COMMANDS} commands per turn, got \{n}",
+    )
+  }
+  let shells : Array[String] = []
+  let timeouts : Array[Int] = []
+  for i in 0..<n {
+    let c = list[i]
+    let shell = match field_str(c, "shell") {
+      Some(s) => s
+      None => return emit_error("missing-shell", "command \{i} has no shell")
+    }
+    if shell.length() == 0 {
+      return emit_error("empty-shell", "command \{i} had an empty shell")
+    }
+    if shell.length() > MAX_SHELL {
+      return emit_error(
+        "shell-too-long",
+        "command \{i} is longer than \{MAX_SHELL} characters",
+      )
+    }
+    shells.push(shell)
+    timeouts.push(clamp_timeout(field_int(c, "timeout_s")))
+  }
+  emit_exec_many(shells, timeouts, keep)
+}
+
 /// Compile the model's envelope into the canonical action for this turn.
 pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> String {
   if turn <= 0 {
@@ -143,6 +205,19 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
   }
   if action != "exec" {
     return emit_error("unknown-action", "action must be exec or done, got: " + action)
+  }
+  // Batch form: several independent commands in one turn, run concurrently by the host.
+  match obj_field(env, "commands") {
+    Some(v) =>
+      return match v {
+        Array(list) => compile_batch(list, keep)
+        _ =>
+          emit_error(
+            "bad-commands",
+            "commands must be a list of {shell, timeout_s} objects",
+          )
+      }
+    None => ()
   }
   let shell = match field_str(env, "shell") {
     Some(s) => s

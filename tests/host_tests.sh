@@ -109,6 +109,28 @@ check "the guest stops when its spend reaches the budget" "1" "$rc"
 check "the stop names the spend" "yes" \
   "$(grep -q 'spend reached the budget (540 micros)' "$TMP/meter-broke.err" && echo yes || echo no)"
 
+# ---- a batch of commands runs concurrently and returns in input order ----------------
+workbatch=$TMP/workbatch && mkdir -p "$workbatch"
+cat > "$TMP/mockbatch.txt" <<'MOCK'
+{"action":"exec","commands":[{"shell":"sleep 1; echo ALPHA","timeout_s":10},{"shell":"sleep 1; echo BETA","timeout_s":10}]}
+{"action":"done","summary":"batch done"}
+MOCK
+started=$(date +%s%N)
+(cd "$workbatch" && ORBIT_MOCK="$TMP/mockbatch.txt" ORBIT_SESSION="$workbatch/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run "two commands at once" > "$TMP/batch.out" 2>&1)
+finished=$(date +%s%N)
+batch_ms=$(( (finished - started) / 1000000 ))
+check "the batch's summary is reported" "batch done" "$(cat "$TMP/batch.out")"
+# Count output lines only: the echoed command text contains the same words.
+batch_hits=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workbatch/.orbit/transcript.json" | grep -cE '^(ALPHA|BETA)$' | tr -d ' ')
+check "both batch results reached the transcript" "2" "$batch_hits"
+if [ "$batch_ms" -lt 1900 ]; then
+  ok "the two 1s batch commands ran together (${batch_ms} ms, serial would be >2000 ms)"
+else
+  bad "the batch did not run concurrently: ${batch_ms} ms for two 1s commands"
+fi
+
 # ---- one process, several sessions, no head-of-line blocking ------------------------
 # Each session runs a command that sleeps 1.5s. Driven concurrently the wall time is one
 # sleep; driven one-at-a-time it would be two.

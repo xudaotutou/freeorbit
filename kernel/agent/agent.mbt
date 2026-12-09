@@ -142,21 +142,53 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
       return Ok(summary)
     }
     if kind == "exec" {
-      let shell = match string_field(action, "shell") {
-        Some(s) => s
-        None => return Err("the kernel returned an exec action with no shell")
-      }
-      let timeout_s = match int_field(action, "timeout_s") {
-        Some(t) => t
-        None => 120
-      }
       msgs.push(message("assistant", reply))
-      let tool_note = match @executor.execute(shell, timeout_s.reinterpret_as_uint()) {
-        Ok(res) =>
-          res.output + "\n[exit " + res.exit_code.to_string() + "]"
-        Err(e) => "[harness] the command could not run: " + e
+      // Batch form: run them together and put every result in one turn.
+      let batch = field(action, "commands")
+      if batch is Some(v) {
+        match v {
+          Array(list) => {
+            let commands : Array[@executor.Command] = []
+            for item in list {
+              let shell = match string_field(item, "shell") {
+                Some(x) => x
+                None => ""
+              }
+              let timeout_s = match int_field(item, "timeout_s") {
+                Some(t) => t
+                None => 120
+              }
+              commands.push({ shell: shell, timeout_s: timeout_s.reinterpret_as_uint() })
+            }
+            let results = @executor.execute_many(commands)
+            let mut note = ""
+            for i in 0..<results.length() {
+              let body = match results[i] {
+                Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
+                Err(e) => "[harness] this command could not run: " + e
+              }
+              note = note + "$ " + commands[i].shell + "\n" + body + "\n"
+            }
+            msgs.push(message("user", note))
+          }
+          _ => msgs.push(message("user", "[harness] malformed batch; one command per turn"))
+        }
+      } else {
+        let shell = match string_field(action, "shell") {
+          Some(s) => s
+          None => return Err("the kernel returned an exec action with no shell")
+        }
+        let timeout_s = match int_field(action, "timeout_s") {
+          Some(t) => t
+          None => 120
+        }
+        let tool_note = match @executor.execute(shell, timeout_s.reinterpret_as_uint()) {
+          Ok(res) =>
+            res.output + "\n[exit " + res.exit_code.to_string() + "]"
+          Err(e) => "[harness] the command could not run: " + e
+        }
+        msgs.push(message("user", tool_note))
       }
-      msgs.push(message("user", tool_note))
     } else {
       let reason = match string_field(action, "reason") {
         Some(r) => r

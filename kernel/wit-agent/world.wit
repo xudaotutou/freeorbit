@@ -8,9 +8,18 @@ interface executor {
         output: string,
     }
 
+    record command {
+        shell: string,
+        timeout-s: u32,
+    }
+
     /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
     /// how long a command deserves instead of polling against a fixed cutoff.
     execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+
+    /// Run several commands at once and return their results in input order. This is what
+    /// the async import buys the model: build and test together, several searches at once.
+    execute-many: async func(commands: list<command>) -> list<result<exec-result, string>>;
 }
 
 /// The agent's working memory, as the agent wants it. Read, then write back what to keep:

@@ -78,6 +78,25 @@ check "missing shell is rejected" "missing-shell" "$(printf '%s' "$out" | jq -r 
 out=$(step 1 1 10 '{"action":"done","summary":"finished"}')
 check "done compiles" "done" "$(printf '%s' "$out" | jq -r .action)"
 
+# ---- the batch form: several commands in one turn -----------------------------------
+batch='{"action":"exec","commands":[{"shell":"echo a","timeout_s":5},{"shell":"echo b","timeout_s":500000}]}'
+out=$(step 1 10 1000 "$batch")
+check "a batch compiles" "2" "$(printf '%s' "$out" | jq -r '.commands | length')"
+check "batch keeps the first timeout" "5" "$(printf '%s' "$out" | jq -r '.commands[0].timeout_s')"
+check "batch clamps every timeout" "86400" "$(printf '%s' "$out" | jq -r '.commands[1].timeout_s')"
+
+out=$(step 1 10 1000 '{"action":"exec","commands":[]}')
+check "an empty batch is rejected" "empty-batch" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+
+many='{"action":"exec","commands":[{"shell":"a"},{"shell":"b"},{"shell":"c"},{"shell":"d"},{"shell":"e"},{"shell":"f"},{"shell":"g"},{"shell":"h"},{"shell":"i"}]}'
+out=$(step 1 10 1000 "$many")
+check "more than eight commands is rejected" "too-many-commands" \
+  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+
+out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a"},{"timeout_s":5}]}')
+check "a command without a shell is rejected" "missing-shell" \
+  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+
 # ---- the typed boundary survives awkward bytes ---------------------------------------
 quote_reply=$(jq -nc --arg sh "echo \"it's fine\" > q.txt" '{action: "exec", shell: $sh, timeout_s: 5}')
 out=$(step 7 10 1000 "$quote_reply")

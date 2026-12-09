@@ -102,7 +102,11 @@ host binary                      : 12.0 MB static musl (was 11.2 MB)
 agent component                  : 137 KB (was 96 KB, now ships MoonBit's async runtime)
 ```
 
-The remaining stages below are still proposals.
+Stage B (`execute-many`) is implemented too: a reply may carry
+`{"action":"exec","commands":[...]}`, the host spawns them with a tokio `JoinSet`, and the
+results come back in input order inside one turn. Measured through the real host: two 1 s
+commands finish in ~1.15 s together, versus ~2 s serial. Stage C (streams) is the remaining
+proposal.
 
 Stage A (as designed, now implemented) — async plumbing:
 
@@ -118,7 +122,7 @@ interface llm {
 }
 ```
 
-Stage B — fan-out made explicit, so the model can ask for it in one turn:
+Stage B — **implemented in v0.5**: the model asks for it in its reply.
 
 ```wit
 interface executor {

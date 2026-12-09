@@ -23,7 +23,7 @@ rootless Podman is the boundary that makes the whole thing safe to run.
         └── orbit-agent.component.wasm (MoonBit, 96 KB)     ← boundary 3: logic host
               one warm instance, the agent brain
               import  executor / memory / llm / config / meter
-                        (execute, complete and run are async funcs)
+                        (execute, execute-many, complete and run are async funcs)
               export  run(task) -> result<string, string>
               ↑ the whole agent loop lives in this layer, async, so the host can
                 suspend this session and drive others meanwhile
@@ -77,6 +77,7 @@ directories, so a run started under one can be picked up by the other.
 ```wit
 world orbit-agent {
     import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
+                       // execute-many(list<command>) -> list<result<exec-result, string>>
     import memory;     // read() -> string / write(transcript) -> result<_, string>
     import llm;        // complete(messages) -> result<string, string>
     import config;     // settings { max-turns, context-limit, max-cost-micros }
@@ -92,6 +93,9 @@ Three of those signatures are deliberate choices, not conveniences:
   hundreds of polls (Freehand measured 334 polling calls at 10× the cost of an agent that
   set its own timeout). Argument-list execution would look safer and would take that lever
   away.
+- **`execute-many` exists, and the model asks for it in its reply.** Independent commands
+  run concurrently because the model batches them, not because a harness heuristic guessed
+  which ones are independent. Measured: two 1 s commands in one batch take ~1.15 s.
 - **`memory.read` / `memory.write` — not `append` / `truncate`.** The model rewrites its own
   context as a whole. An append-only API with a truncate helper smuggles the harness's
   opinion about memory into the interface.
@@ -246,7 +250,7 @@ dependency: the model call is made by `ureq`/rustls inside the host.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # both components + 39 shell + 22 host + 9 http checks + import audit
+make check        # both components + 44 shell + 26 host + 9 http checks + import audit
 ```
 
 | what | when | cost |
@@ -329,12 +333,14 @@ docs/adr/                         the measurements and the decisions behind them
 make check   # 67 checks, no network, no model, no container
 ```
 
-- **39 shell-runtime checks**: component ABI and import audit, action validation and
-  clamping, typed rejections, budget stop, session resume, fleet parallelism, `ship`/`adopt`.
-- **22 embedded-runtime checks** (async host): the guest loop really runs commands, its
+- **44 shell-runtime checks**: component ABI and import audit, action validation and
+  clamping, batch validation (empty, oversized, missing shell, timeout clamping), typed
+  rejections, budget stop, session resume, fleet parallelism, `ship`/`adopt`.
+- **26 embedded-runtime checks** (async host): the guest loop really runs commands, its
   output reaches the transcript the guest keeps, a prose reply is rejected inside the loop and
   the loop continues, the meter charges reported usage, a turn-budget stop is a typed failure,
-  and two sessions in one process overlap (two 1.5 s sessions in ~1.7 s).
+  a batch of two 1 s commands finishes in ~1.15 s with both results in one turn, and two
+  sessions in one process overlap (two 1.5 s sessions in ~1.7 s).
 - **9 transport checks**: the host talks real HTTP to a local OpenAI-compatible endpoint —
   two calls, the second carrying the first turn's tool result, usage driving the budget stop,
   a 429 surfacing as a typed failure.
@@ -356,9 +362,9 @@ its deadline (`timeout(1)` kills the direct child only).
   under us, and a handful of edge cases are marked `should_panic` in wasmtime's own tests.
 - **One process per fleet, not per task by default.** `orbitd run` with one task keeps the
   single-session shape; pass several tasks (or launch several `orbitd`s) for a fleet.
-- **`orbitd` is ~12 MB of Rust** (static musl), and the agent component grew from 96 KB to
-  137 KB because it now ships MoonBit's async runtime. The host is the price of embedding
-  wasmtime; the async runtime is the price of concurrency.
+- **`orbitd` is ~12 MB of Rust** (static musl), and the agent component is ~145 KB because
+  it ships MoonBit's async runtime. The host is the price of embedding wasmtime; the async
+  runtime is the price of concurrency.
 - **Budget accounting** uses provider-reported usage for `orbitd` and `bytes/4` estimates in
   the shell runtime. Treat it as a guard rail, not billing.
 
@@ -368,11 +374,9 @@ its deadline (`timeout(1)` kills the direct child only).
    output to `log/current-command.log` while it runs, so long commands are observable.
 2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
-3. **Parallel tool calls** (Stage B in [docs/async-architecture.md](docs/async-architecture.md)):
-   `execute-many` so the model can fan out commands in one turn — the guest already has the
-   async runtime to await them together (measured 2.02 s → 1.01 s in the spike).
-4. **Streaming observations** (Stage C): command output reaching the guest while it runs,
-   so a failing build is visible before it finishes. Last, because wasmtime's stream support
-   is the least complete part of the async ABI.
-5. **Fleet placement**: N containers per host, per-session directories, one budget across
+3. **Streaming observations** (Stage C in
+   [docs/async-architecture.md](docs/async-architecture.md)): command output reaching the
+   guest while it runs, so a failing build is visible before it finishes. Last, because
+   wasmtime's stream support is the least complete part of the async ABI.
+4. **Fleet placement**: N containers per host, per-session directories, one budget across
    nodes, health and restart. Not started, and not implied by what exists.

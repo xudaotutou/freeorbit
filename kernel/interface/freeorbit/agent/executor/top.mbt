@@ -4,6 +4,10 @@ pub(all) struct ExecResult {
       exit_code : UInt; output : String
 }
 ///|
+pub(all) struct Command {
+      shell : String; timeout_s : UInt
+}
+///|
 /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
 /// how long a command deserves instead of polling against a fixed cutoff.
 pub async fn execute(shell : String, timeout_s : UInt) -> Result[ExecResult, String] {
@@ -64,6 +68,104 @@ pub async fn execute(shell : String, timeout_s : UInt) -> Result[ExecResult, Str
       }
 
       lifted
+
+}
+///|
+/// Run several commands at once and return their results in input order. This is what
+/// the async import buys the model: build and test together, several searches at once.
+pub async fn execute_many(commands : Array[Command]) -> Array[Result[ExecResult, String]] {
+
+      let address = mbt_ffi_malloc((commands).length() * 12);
+      for index = 0; index < (commands).length(); index = index + 1 {
+            let iter_elem : Command = (commands)[(index)]
+            let iter_base = address + (index * 12);
+
+            let ptr = mbt_ffi_str2ptr((iter_elem).shell)
+            mbt_ffi_store32((iter_base) + 4, (iter_elem).shell.length())
+            mbt_ffi_store32((iter_base) + 0, ptr)
+            mbt_ffi_store32((iter_base) + 8, ((iter_elem).timeout_s).reinterpret_as_int())
+
+      }
+
+      let lower_arg = address
+      let lower_arg0 = (commands).length()
+      let result_ptr = mbt_ffi_malloc(8 * 1)
+      defer mbt_ffi_free(result_ptr)
+
+      let subtask_code = wasmImportExecuteMany(lower_arg, lower_arg0, result_ptr)
+      @async-core.suspend_for_subtask(
+      subtask_code,
+
+      fn(before_started) {
+            if before_started {
+
+                  for index = 0; index < (lower_arg0); index = index + 1 {
+                        let iter_base = (lower_arg) + (index * 12)
+                        mbt_ffi_free(mbt_ffi_load32((iter_base) + 0))
+
+                  }
+                  mbt_ffi_free(lower_arg)
+
+            } else {
+
+                  for index = 0; index < (lower_arg0); index = index + 1 {
+                        let iter_base = (lower_arg) + (index * 12)
+                        mbt_ffi_free(mbt_ffi_load32((iter_base) + 0))
+
+                  }
+                  mbt_ffi_free(lower_arg)
+
+            }
+      }
+      ,
+      fn() {
+
+            for index = 0; index < (mbt_ffi_load32((result_ptr) + 4)); index = index + 1 {
+                  let iter_base = (mbt_ffi_load32((result_ptr) + 0)) + (index * 16)
+
+                  match (mbt_ffi_load8_u((iter_base) + 0)) {
+                        0 => {
+                              mbt_ffi_free(mbt_ffi_load32((iter_base) + 8))
+
+                        }
+                        1 => {
+                              mbt_ffi_free(mbt_ffi_load32((iter_base) + 4))
+
+                        }
+                        _ => panic()
+                  }
+
+            }
+            mbt_ffi_free(mbt_ffi_load32((result_ptr) + 0))
+
+      },
+      )
+
+      let array : Array[Result[ExecResult, String]] = [];
+      for index = 0; index < (mbt_ffi_load32((result_ptr) + 4)); index = index + 1 {
+            let iter_base = (mbt_ffi_load32((result_ptr) + 0)) + (index * 16)
+
+            let lifted = match (mbt_ffi_load8_u((iter_base) + 0)) {
+                  0 => {
+
+                        let result = mbt_ffi_ptr2str(mbt_ffi_load32((iter_base) + 8), mbt_ffi_load32((iter_base) + 12))
+
+                        Result::Ok(ExecResult::{exit_code : (mbt_ffi_load32((iter_base) + 4)).reinterpret_as_uint(), output : result})
+                  }
+                  1 => {
+
+                        let result0 = mbt_ffi_ptr2str(mbt_ffi_load32((iter_base) + 4), mbt_ffi_load32((iter_base) + 8))
+
+                        Result::Err(result0)
+                  }
+                  _ => panic()
+            }
+
+            array.push(lifted)
+      }
+      mbt_ffi_free(mbt_ffi_load32((result_ptr) + 0))
+
+      array
 
 }
 
