@@ -12,7 +12,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check-imports clean image host host-run host-test host-agent
+.PHONY: all kernel bindings test check-imports clean image host host-musl host-run host-test host-agent
 
 all: kernel
 
@@ -47,6 +47,14 @@ check-imports: kernel
 # typed interface, with no wasmtime CLI and no wave encoding in between.
 host: kernel
 	cd host && cargo build --release
+
+# The static Linux build that ships: no libc, no OpenSSL, no curl in the image.
+MUSL_TARGET = x86_64-unknown-linux-musl
+host-musl: kernel
+	cd host && CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
+		cargo build --release --target $(MUSL_TARGET)
+	@printf 'built host/target/$(MUSL_TARGET)/release/orbitd (%s bytes, static)\n' \
+		"$$(wc -c < host/target/$(MUSL_TARGET)/release/orbitd | tr -d ' ')"
 
 host-run: host
 	cd host && ./target/release/orbitd smoke ../$(COMPONENT)

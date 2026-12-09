@@ -108,23 +108,30 @@ impl bindings::freeorbit::agent::llm::Host for HostState {
         let base = std::env::var("ORBIT_API_BASE")
             .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
         let model = std::env::var("ORBIT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
+
+        // `messages` arrives as a JSON array from the guest; splice it in as-is.
         let body = format!(
             r#"{{"model":{},"messages":{}}}"#,
-            serde_quote(&model),
+            serde_json::to_string(&model).map_err(|e| e.to_string())?,
             messages
         );
-        // Transport is the host's job; the guest never sees a socket.
-        let out = Command::new("curl")
-            .args(["-sS", "--max-time", "300", "-X", "POST"])
-            .arg(format!("{base}/chat/completions"))
-            .args(["-H", &format!("Authorization: Bearer {key}")])
-            .args(["-H", "content-type: application/json"])
-            .args(["-d", &body])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        match extract_content(&text) {
-            Some(c) => Ok(c),
+        let response = ureq::post(&format!("{base}/chat/completions"))
+            .set("Authorization", &format!("Bearer {key}"))
+            .set("content-type", "application/json")
+            .timeout(std::time::Duration::from_secs(300))
+            .send_string(&body);
+        let text = match response {
+            Ok(r) => r.into_string().map_err(|e| e.to_string())?,
+            Err(ureq::Error::Status(code, r)) => {
+                let detail = r.into_string().unwrap_or_default();
+                return Err(format!("HTTP {code}: {}", &detail.chars().take(500).collect::<String>()));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("the model response was not JSON: {e}"))?;
+        match parsed["choices"][0]["message"]["content"].as_str() {
+            Some(content) => Ok(content.to_string()),
             None => Err(format!(
                 "the model response had no content: {}",
                 &text.chars().take(300).collect::<String>()
@@ -139,44 +146,7 @@ impl bindings::freeorbit::agent::config::Host for HostState {
     }
 }
 
-fn serde_quote(s: &str) -> String {
-    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
-}
 
-/// Pull `.choices[0].message.content` out of a chat-completions response without a JSON
-/// dependency: the field is the last `"content":"..."` in practice, and a miss is reported.
-fn extract_content(resp: &str) -> Option<String> {
-    let marker = "\"content\":";
-    let idx = resp.rfind(marker)? + marker.len();
-    let rest = resp[idx..].trim_start();
-    if !rest.starts_with('"') {
-        return None;
-    }
-    let mut out = String::new();
-    let mut chars = rest[1..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                        if let Some(ch) = char::from_u32(code) {
-                            out.push(ch);
-                        }
-                    }
-                }
-                other => out.push(other),
-            },
-            other => out.push(other),
-        }
-    }
-    None
-}
 
 fn load_mock() -> Option<Vec<String>> {
     let path = std::env::var_os("ORBIT_MOCK")?;
