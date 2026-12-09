@@ -171,11 +171,14 @@ wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
 | Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `orbitd` exists. |
 | Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
 | `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
-| `async func` from MoonBit? | Not yet: MoonBit's own `async` needs 105 `moonbitlang/async` host imports on wasm. |
+| `async func` from MoonBit? | **Yes, with a caveat.** `async func` in WIT generates async bindings for both the Rust and MoonBit backends, and a MoonBit guest awaiting an async import works on wasmtime 48 — measured end to end, see [docs/async-wasi.md](docs/async-wasi.md). It sits behind wasmtime's non-default, explicitly incomplete `component-model-async` feature. |
 
 So `llm` and `executor` are **synchronous** imports: the guest calls, the host blocks, the
-result comes back typed. Async would let a long command overlap with reasoning, and it is
-additive — a new WIT version — not a redesign.
+result comes back typed. That is a deliberate choice, not a limitation: async was measured to
+work (see [docs/async-wasi.md](docs/async-wasi.md)) but it buys nothing while one process
+serves one session and nothing is waiting on the host. It becomes worth it for a host serving
+many sessions, for streaming command output, or for concurrent tool use — an additive WIT
+version, not a redesign.
 
 ## Quick start
 
@@ -344,8 +347,9 @@ its deadline (`timeout(1)` kills the direct child only).
 - **The model's `bash -lc` line is a shell line by design.** Type safety protects the harness
   boundary; containment is the container's job — rootless Podman, a scoped key, no host mount.
   Never run FreeOrbit on a host you would not let the model damage.
-- **Imports are synchronous.** A long command blocks the guest during that call. Async is
-  blocked on MoonBit being able to consume component-model `async func`.
+- **Imports are synchronous.** A long command blocks the guest during that call. Async
+  works (measured), but it is behind an incomplete wasmtime feature and pays only when a
+  host serves many sessions or we need streaming — see [docs/async-wasi.md](docs/async-wasi.md).
 - **One agent per process.** `orbitd` serves one session; parallelism is N processes (the
   shell runtime's `fleet`). No in-process concurrency yet.
 - **`orbitd` is ~11 MB of Rust.** The component is 96 KB; the host is the price of
@@ -359,7 +363,9 @@ its deadline (`timeout(1)` kills the direct child only).
    output to `log/current-command.log` while it runs, so long commands are observable.
 2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
-3. **Async kernel** when MoonBit's component output supports `async func`: a long command no
-   longer blocks the step, and `wasi:http` becomes reachable for the model call.
+3. **Async imports** when a feature needs them (one host serving many sessions, streaming
+   command output, concurrent tool use): the path is measured and works — see
+   [docs/async-wasi.md](docs/async-wasi.md); it costs an incomplete wasmtime feature and a
+   tokio host.
 4. **Fleet placement**: N containers per host, per-session directories, one budget across
    nodes, health and restart. Not started, and not implied by what exists.

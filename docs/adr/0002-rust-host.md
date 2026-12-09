@@ -112,8 +112,11 @@ Bad, and accepted:
 Built as specified, with three details the plan left open:
 
 - **`wasi:http` stayed out.** `llm.complete` is a synchronous import whose host
-  implementation makes the HTTP call (via `curl` today, a client library later). Same
-  reason as above: the guest cannot await an async import yet.
+  implementation makes the HTTP call. It was kept sync because nothing waits on the host
+  while one process serves one session; async *does* work (measured in
+  [docs/async-wasi.md](../async-wasi.md): a MoonBit guest awaiting an async import, served by
+  `func_wrap_concurrent` on a tokio host) and is the path for many-session hosts and
+  streaming.
 - **`timeout(1)` executes the deadline**, the same primitive the shell driver uses, so the
   host needs no signal handling or libc for it. The guest still chooses the timeout value.
 - **Two components, not one.** `orbit-agent` (imports + `run`) is the embedded runtime;
