@@ -497,11 +497,22 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
             let base = std::env::var("ORBIT_API_BASE")
                 .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
             let model = std::env::var("ORBIT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
-            let body = format!(
-                r#"{{"model":{},"messages":{}}}"#,
-                serde_json::to_string(&model).map_err(|e| e.to_string())?,
-                messages
-            );
+            // Some gateways (the Nous Portal among them) require attribution tags on the
+            // request body, e.g. tags=["user=someone"]. ORBIT_API_TAGS makes that possible
+            // without hard-coding any provider.
+            let parsed_messages: serde_json::Value = serde_json::from_str(&messages)
+                .map_err(|e| format!("the guest sent a transcript that is not JSON: {e}"))?;
+            let mut request = serde_json::json!({
+                "model": model,
+                "messages": parsed_messages,
+            });
+            if let Ok(tags) = std::env::var("ORBIT_API_TAGS") {
+                let list: Vec<&str> = tags.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+                if !list.is_empty() {
+                    request["tags"] = serde_json::json!(list);
+                }
+            }
+            let body = request.to_string();
             let text = match ureq::post(&format!("{base}/chat/completions"))
                 .set("Authorization", &format!("Bearer {key}"))
                 .set("content-type", "application/json")

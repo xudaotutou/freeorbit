@@ -13,7 +13,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model
 
 all: kernel
 
@@ -73,6 +73,11 @@ host-run: host
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
+# Real-model smoke test: skipped unless ORBIT_API_KEY (and ORBIT_MODEL) are set, so the
+# offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.
+smoke-model: host
+	@sh tests/model_smoke.sh
+
 host-test: kernel host
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh

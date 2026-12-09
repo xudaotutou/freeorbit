@@ -205,6 +205,7 @@ Requirements: [MoonBit](https://www.moonbitlang.com/), `wasm-tools`, `wit-bindge
 
 ```bash
 make check           # the fast loop: build both components + every offline check (~seconds)
+make smoke-model     # one task against a real endpoint (skipped unless ORBIT_API_KEY is set)
 make kernel          # compile + embed + component-new -> dist/ + tests/fixtures/
 make host            # build orbitd for local work (glibc, fast iteration)
 make host-musl       # build the static musl binary that ships
@@ -329,7 +330,11 @@ orbitd run "task A" & orbitd run "task B" & wait
 Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_WORKDIR`,
 `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`,
 `ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`,
-`ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`.
+`ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`, `ORBIT_API_TAGS`.
+
+`ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
+gateways require it for attribution — the Nous Portal, for example, rejects requests without
+a `user=…` tag.
 
 ## Layout
 
@@ -384,8 +389,13 @@ make check   # 126 checks, no key, no network, no container
 - Plus two Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), and a session has exactly one owner.
 
-**Not verified yet**: a real model endpoint (every check scripts its replies or uses the
-local mock). The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
+The offline suite never calls a model. For that there is `make smoke-model`: one small
+self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
+It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local loop stay
+key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
+(2 turns, $0, `hello.txt` written, record done with a finish time).
+
+The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
 `version`, `doctor`, a scripted session and a background job, all offline.
 
 ## Honest limitations
@@ -429,24 +439,24 @@ Done since the first release, and why it changed the shape of the project:
 - **process-group deadlines** — every command runs in its own process group and the deadline
   kills the group (SIGTERM, 250 ms grace, SIGKILL), so a timed-out `make -j` no longer keeps
   writing the workdir after the model was told it stopped.
+- **a real-model smoke test** — `make smoke-model` runs one self-checking task against a
+  real endpoint (skipped without a key); verified on a free model at the Nous Portal.
 - **background jobs** — a command can be started in the background; the model gets a handle
   and decides when to poll, wait or cancel, while the host owns the process and reclaims it
   at session end.
 
 What is next, in order:
 
-1. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
-   default CI, as the end-to-end proof the mock cannot give.
-2. **Streaming observations** (Stage C in
+1. **Streaming observations** (Stage C in
    [docs/async-architecture.md](docs/async-architecture.md)): command output reaching the
    guest while it runs, so a failing build is visible before it finishes. The bindings
    already exist (`@async-core.Stream[T]`, measured); what is missing is the runtime
    semantics around cancelling an async subtask, so it stays last. Background jobs cover
    most of the need by polling a log.
-3. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
+2. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not
    grow a scheduler back for it.
-4. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
+3. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
    verified by hand (podman 5.8.2 on AlmaLinux 9: version, doctor, a scripted session, a
    background job, 23.6 MB); a tag should exercise the same path in CI so it cannot rot.
