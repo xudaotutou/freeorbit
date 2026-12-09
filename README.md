@@ -16,15 +16,19 @@ rootless Podman is the boundary that makes the whole thing safe to run.
   └── Podman rootless container (uid 1000, no daemon)      ← boundary 1: OS isolation
         │   namespaces / cgroups / filesystem / network
         │
-        ├── orbitd (Rust, static musl, ~11 MB)            ← boundary 2: system host
+        ├── orbitd (Rust, static musl, ~12 MB)            ← boundary 2: system host
         │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     only this layer holds: processes, disk, sockets, budget
+        │     drives N sessions on one tokio runtime
         │
-        └── orbit-agent.component.wasm (MoonBit, 96 KB)     ← boundary 3: logic host
-              one warm instance, the agent brain
-              import  executor / memory / llm / config / meter
-                        (execute, execute-many, complete and run are async funcs)
-              export  run(task) -> result<string, string>
+        └── orbit-agent.component.wasm (MoonBit, ~145 KB)   ← boundary 3: logic host
+              one warm instance per session, the agent brain
+              import  executor  (execute, execute-many: async)
+                      memory    (read, write: sync)
+                      llm       (complete: async)
+                      config    (settings: sync)
+                      meter     (usage: sync)
+              export  run(task) -> result<string, string>   (async)
               ↑ the whole agent loop lives in this layer, async, so the host can
                 suspend this session and drive others meanwhile
 ```
@@ -86,7 +90,7 @@ world orbit-agent {
 }
 ```
 
-Three of those signatures are deliberate choices, not conveniences:
+Four of those signatures are deliberate choices, not conveniences:
 
 - **`executor(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
   line, and *time* is the lever the model must hold: a fixed cutoff turns one long wait into
@@ -140,31 +144,34 @@ own commands safe. Containment is the container's job.
 ## How a step flows
 
 ```
-orbitd run "task"
-  ├─ one Store<HostState>, one instantiated component (warm, per session)
-  └─ calls the guest's run(task)   ← and then does nothing else
+orbitd run "task A" "task B"          ← several tasks = several sessions
+  ├─ one Store<HostState> + one component instance per session
+  ├─ binds the five imports and calls the guest's run(task)   ← then does nothing else
+  └─ both sessions run inside store.run_concurrent on one tokio runtime
         │
         ├─ memory.read() ──→ the guest's own transcript
         ├─ first run: system prompt (owned by the kernel) + the user's task
         └─ loop {
-              llm.complete(messages)
+              llm.complete(messages)                      (async: suspends this session)
                  host: ureq/rustls → API; decode content; charge reported usage
               meter.current()
                  over the ceiling? → Err, the run ends
               protocol.step(turn, ctx_tokens, ctx_limit, reply)
                  compile the reply into one canonical action:
-                   exec(shell, timeout_s) | done(summary) | retry(reason)
-                 validate: action whitelist, shell size, timeout clamped to 1..86400
-              exec  → executor.execute(shell, timeout_s)
-                        host: bash -lc, kill on deadline, return { exit-code, output }
+                   exec(shell, timeout_s) | exec(commands[]) | done | retry
+                 validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
+              exec, one command  → executor.execute(shell, timeout_s)      (async)
+              exec, a batch      → executor.execute-many(commands)          (async)
+                 host: bash -lc, per-command deadline, results in input order
               retry → the typed reason goes back as a `[harness]` message
               trim memory from the meter, by the guest's own policy
               memory.write(transcript)   host: atomic rename
            }
 ```
 
-The host has no `for turn in …` loop. It calls `run` once; the loop is
-`kernel/agent/agent.mbt`.
+The host has no `for turn in …` loop. It calls `run` once per session and multiplexes the
+sessions; the loop is `kernel/agent/agent.mbt`. While one session waits on a model call or a
+long command, the others keep running — that is what the async imports buy.
 
 ## What the toolchain actually allows
 
@@ -289,7 +296,7 @@ than implied.
 ## Commands
 
 ```
-orbitd run <task>                                     the agent runtime (embedded)
+orbitd run <task> [<task>...]                         agent runtime; each task is a session
 orbitd smoke                                          load the pure kernel in-process
 orbitd version
 
@@ -314,23 +321,25 @@ Environment: `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_KERNEL`,
 ```
 kernel/wit-agent/world.wit        the agent contract (imports + run)
 kernel/wit/world.wit              the pure kernel contract (step / prompt / version)
-kernel/agent/agent.mbt            the agent loop, in the guest
+kernel/agent/agent.mbt            the agent loop, in the guest (async)
 kernel/src/protocol.mbt           typed action compilation and validation
-kernel/src/prompt.mbt             everything the model sees, ~200 words
+kernel/src/prompt.mbt             everything the model sees, ~180 words
 kernel/gen-agent/, kernel/gen/    wit-bindgen output (committed; make bindings regenerates)
-host/src/agent_host.rs            the five imports: process, disk, HTTP, budget, meter
+host/src/agent_host.rs            the five imports: process, batch process, disk, HTTP, meter
 host/src/kernel_host.rs           embedding smoke test for the pure kernel
 driver/orbit                      the reference runtime (POSIX sh)
 container/Containerfile           alpine + musl wasmtime + static orbitd + components
 scripts/check_imports.sh          fails if a component imports anything non-WASI
-tests/                            67 offline checks + the local mock OpenAI endpoint
+tests/                            79 offline checks + the local mock OpenAI endpoint
 docs/adr/                         the measurements and the decisions behind them
+docs/async-wasi.md                async WIT: what works, measured
+docs/async-architecture.md        what async changes, with measurements and stages
 ```
 
 ## Verification
 
 ```bash
-make check   # 67 checks, no network, no model, no container
+make check   # 79 checks, no network, no model, no container
 ```
 
 - **44 shell-runtime checks**: component ABI and import audit, action validation and
@@ -350,7 +359,8 @@ both runtimes inside it — on demand and on tags only.
 
 **Not verified yet**: a real model endpoint (every check scripts its replies or uses the local
 mock), a real workload inside the container, and process-tree cleanup when a command outlives
-its deadline (`timeout(1)` kills the direct child only).
+its deadline — the deadline kills the child it spawned, not the child's whole process group
+(roadmap item 1).
 
 ## Honest limitations
 
@@ -370,8 +380,8 @@ its deadline (`timeout(1)` kills the direct child only).
 
 ## Roadmap
 
-1. **Process-group deadlines**: `setsid` + kill the group on timeout, and stream command
-   output to `log/current-command.log` while it runs, so long commands are observable.
+1. **Process-group deadlines**: run each command in its own session (`setsid`) and kill the
+   whole group on timeout, so a command that spawns children cannot leave them behind.
 2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
 3. **Streaming observations** (Stage C in

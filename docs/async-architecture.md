@@ -99,7 +99,7 @@ one process. Measured on the shipping shape (static musl binary):
 ```
 two sessions, each waiting 1.5 s : 1656 ms together   (serial would be >3000 ms)
 host binary                      : 12.0 MB static musl (was 11.2 MB)
-agent component                  : 137 KB (was 96 KB, now ships MoonBit's async runtime)
+agent component                  : 145 KB (was 96 KB: MoonBit's async runtime, then execute-many)
 ```
 
 Stage B (`execute-many`) is implemented too: a reply may carry
