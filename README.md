@@ -220,10 +220,34 @@ orbitd run "task"                      ← one process, one session, one Store
 ```
 
 The host has no `for turn in …` loop. It calls `run` once; the loop is
-`kernel/agent/agent.mbt`. The imports are async so a session parked on a model call or a
-long command does not hold a thread — that is what lets the same code run several sessions
-per process when a caller wants that (the library API allows it; the CLI deliberately does
-not).
+`kernel/agent/agent.mbt`.
+
+### Why the ABI is async, and what it costs
+
+The async ABI buys exactly one thing: **many component instances can be parked at once on one
+bounded thread pool**. Nothing else in the runtime needs it — every import would behave the
+same as a synchronous call, because the guest has nothing else to do while it waits.
+
+That one thing matters for where this is going: **a model that spawns sub-agents**. Each
+sub-agent is another instance with its own store; a thread per sub-agent would cap parallelism
+at the thread count and cost a stack each. On the async ABI they are fibers — measured in
+`host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
+thread count unchanged.
+
+What the shipped CLI does *not* do today is use it: `orbitd run` is one session per process
+by design, because how many sessions run at once belongs to the operator, not the runtime.
+So for a `orbitd run` invocation the async ABI is a cost paid ahead of the capability:
+
+| | sync ABI | async ABI (now) |
+|---|---|---|
+| threads for one session | 1 | 9 measured (main + tokio workers = cores) |
+| component | 96 KB | 184 KB (+41.5 KB was the async runtime alone) |
+| static host | 11.2 MB | 12.7 MB |
+| wasmtime feature | `component-model` | `component-model-async`, which its own docs still call *"very incomplete"* |
+
+That trade is deliberate and recorded in [ADR 0002](docs/adr/0002-rust-host.md): keep the
+substrate for model-spawned sub-agents, and keep a test that fails if the pooling property
+ever regresses.
 
 ## What the toolchain actually allows
 
@@ -448,8 +472,10 @@ make check   # 170 checks, no key, no network, no container
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
   the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
   endpoint's context windows.
-- Plus two Rust integration tests (`cargo test --test concurrency`): two sessions in one
-  process overlap (1.68 s for two 1.5 s sessions), and a session has exactly one owner.
+- Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
+  process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
+  (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
+  has exactly one owner.
 
 The offline suite never calls a model. For that there is `make smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
@@ -462,6 +488,10 @@ The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
 
 ## Honest limitations
 
+- **We pay for async ahead of the capability that needs it.** The shipped CLI runs one
+  session per process, so the async ABI's only real benefit — many instances on one bounded
+  thread pool — is not used yet; it is there for sub-agents. Meanwhile it costs ~41 KB of
+  component, ~0.8 MB of host and a dependency on a feature wasmtime calls incomplete.
 - **The async ABI is a non-default, explicitly incomplete wasmtime feature.** It is what
   this runtime is built on now, so that risk is carried: `component-model-async` can change
   under us, and a handful of edge cases are marked `should_panic` in wasmtime's own tests.
@@ -527,10 +557,17 @@ What is next, in order:
    `Config::concurrency_support`, and the guest cannot observe mid-command anyway (it is
    single-threaded inside `execute`). So it stays unimplemented, with a reason rather than a
    hope.
-2. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
+2. **Sub-agents the model spawns itself.** This is what the async ABI is for. A reply would
+   name a sub-task, the host would run it as another instance of the same component on the
+   same thread pool, and the parent would collect the result — the model decides the
+   parallelism, the harness only makes it possible (the same rule as `execute-many`).
+   Acceptance: N sub-agents share the pool with thread count flat, a sub-agent's own
+   transcript is a session directory, a cancelled parent kills its children, and the budget
+   is shared. Sketched in [docs/async-architecture.md](docs/async-architecture.md).
+3. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not
    grow a scheduler back for it.
-3. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
+4. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
    verified by hand (podman 5.8.2 on AlmaLinux 9: version, doctor, a scripted session, a
    background job, 23.6 MB); a tag should exercise the same path in CI so it cannot rot.

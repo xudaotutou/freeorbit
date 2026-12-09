@@ -73,17 +73,29 @@ The guest could then notice a build failing 40 s into a 5-minute job instead of 
 barrier — the difference between "wait and hope" and "react". This is the riskiest item:
 wasmtime's own docs call stream support "very incomplete", so it stays last.
 
-### 3. One host, many sessions (operations)
+### 3. Many parked instances on one thread pool (the real reason)
 
-The library can hold N stores on one tokio runtime (`Runtime::run` takes `&self`, and the
-concurrency test joins two sessions in ~1.7 s). Measured above: independent progress, one
-event loop, several threads regardless of N.
+This is the only capability the async ABI has that nothing else provides, and it is where the
+project is going: **a model that spawns sub-agents**.
 
-**The CLI deliberately does not expose it.** One process runs one session; several tasks are
-several processes. A built-in fan-out turned out to be a scheduler wearing a command name —
-it cannot restart one session independently, give each its own log, or let the operator pick
-the concurrency. The capability stays in the library for anyone embedding the host, and for
-the regression test that keeps sessions from queueing.
+A sub-agent is another instance of the same component with its own store, its own transcript
+and its own budget share. On a synchronous ABI each parked sub-agent needs a thread; on the
+async ABI they are fibers. Measured in `host/tests/concurrency.rs`: six instances parked on a
+one-second command finish in ~1.4 s and the thread count does not move.
+
+Two consequences worth being precise about:
+
+- **The CLI does not use it today.** `orbitd run` is one session per process on purpose:
+  how many independent tasks run at once belongs to the operator (more containers), not to
+  the runtime. A built-in fan-out was tried and removed — it cannot restart one session
+  independently, give each its own log, or let the operator pick the concurrency.
+- **The sub-agent case is different from that removed fan-out**, and the difference is who
+  decides. Fan-out decided concurrency for the operator; sub-agents let the model decide
+  inside its own task, exactly as `execute-many` does for commands. The harness supplies the
+  mechanism, never the number.
+
+So today async is a substrate paid for ahead of use; the test above is what keeps it honest,
+and it is also the acceptance criterion for sub-agents.
 
 ## What it does not buy
 

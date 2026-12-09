@@ -305,3 +305,24 @@ Still divergent, deliberately: Freehand ends a run on a prose reply (no tool cal
 an explicit `done` action; and our transcript cannot carry image blocks, so the
 "insert a screenshot into your own context" trick is unavailable until the message schema
 allows non-string content.
+
+## Revision (v0.11): why async stays, even though the CLI does not use it
+
+An audit found an uncomfortable sequence: the async migration justified itself with "one
+orbitd drives several agents without a process each" (`bf367d5`), and three commits later
+"one runtime, one session per process" (`72a612d`) removed exactly that, so the shipped path
+paid ~41 KB of component, ~0.8 MB of host, a thread pool sized by core count and a dependency
+on a feature wasmtime calls *very incomplete* — for nothing.
+
+It stays, for a reason that only appeared afterwards: **the model should be able to spawn
+sub-agents**. A sub-agent is another instance of the same component on the same runtime; a
+thread per sub-agent would cap parallelism at the thread count and cost a stack each, while
+fibers on one pool keep it flat. That is the same property the session case needed, which is
+why the removed fan-out work is reusable rather than wasted.
+
+The distinction that makes this consistent with the earlier decision is *who decides*: the
+removed `fleet` decided concurrency for the operator; sub-agents let the model decide inside
+its own task, exactly as `execute-many` does for commands. The harness supplies the mechanism.
+
+Guard: `many_sessions_share_one_bounded_thread_pool` fails if instances ever become
+thread-per-instance again, which would silently delete the reason for the async dependency.
