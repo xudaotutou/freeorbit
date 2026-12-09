@@ -28,7 +28,32 @@ pub struct HostState {
     workdir: PathBuf,
     mock: Option<Vec<String>>,
     mock_turn: usize,
+    /// Usage scripted for mock runs: (input, output, cached) tokens per turn.
+    mock_usage: Option<(u64, u64, u64)>,
     settings: Settings,
+    usage: bindings::freeorbit::agent::meter::Usage,
+}
+
+/// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, which
+/// keeps the meter integer-only and explains the multiplication below.
+fn price(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn charge(usage: &mut bindings::freeorbit::agent::meter::Usage, input: u64, output: u64, cached: u64) {
+    let price_in = price("ORBIT_PRICE_IN", 0.0);
+    let price_out = price("ORBIT_PRICE_OUT", 0.0);
+    let price_cached = price("ORBIT_PRICE_CACHED", price_in);
+    let micros = (input.saturating_sub(cached)) as f64 * price_in
+        + cached as f64 * price_cached
+        + output as f64 * price_out;
+    usage.input_tokens = usage.input_tokens.saturating_add(input);
+    usage.output_tokens = usage.output_tokens.saturating_add(output);
+    usage.cached_tokens = usage.cached_tokens.saturating_add(cached);
+    usage.cost_micros = usage.cost_micros.saturating_add(micros.round() as u64);
 }
 
 fn messages_path(session: &Path) -> PathBuf {
@@ -97,6 +122,9 @@ impl bindings::freeorbit::agent::llm::Host for HostState {
             if self.mock_turn < lines.len() {
                 let line = lines[self.mock_turn].clone();
                 self.mock_turn += 1;
+                if let Some((input, output, cached)) = self.mock_usage {
+                    charge(&mut self.usage, input, output, cached);
+                }
                 return Ok(mock_reply(&line));
             }
             return Err("the mock script ran out of replies".to_string());
@@ -115,6 +143,15 @@ impl bindings::freeorbit::agent::llm::Host for HostState {
             serde_json::to_string(&model).map_err(|e| e.to_string())?,
             messages
         );
+        // The host enforces the ceiling; the guest decides everything else.
+        if self.settings.max_cost_micros > 0
+            && self.usage.cost_micros >= self.settings.max_cost_micros
+        {
+            return Err(format!(
+                "stopped: spend {} micros reached the budget {}",
+                self.usage.cost_micros, self.settings.max_cost_micros
+            ));
+        }
         let response = ureq::post(&format!("{base}/chat/completions"))
             .set("Authorization", &format!("Bearer {key}"))
             .set("content-type", "application/json")
@@ -130,6 +167,13 @@ impl bindings::freeorbit::agent::llm::Host for HostState {
         };
         let parsed: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| format!("the model response was not JSON: {e}"))?;
+        // Real usage when the provider reports it: this is the meter the guest reads.
+        let input = parsed["usage"]["prompt_tokens"].as_u64();
+        let output = parsed["usage"]["completion_tokens"].as_u64();
+        let cached = parsed["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64();
+        if input.is_some() || output.is_some() {
+            charge(&mut self.usage, input.unwrap_or(0), output.unwrap_or(0), cached.unwrap_or(0));
+        }
         match parsed["choices"][0]["message"]["content"].as_str() {
             Some(content) => Ok(content.to_string()),
             None => Err(format!(
@@ -137,6 +181,12 @@ impl bindings::freeorbit::agent::llm::Host for HostState {
                 &text.chars().take(300).collect::<String>()
             )),
         }
+    }
+}
+
+impl bindings::freeorbit::agent::meter::Host for HostState {
+    fn current(&mut self) -> bindings::freeorbit::agent::meter::Usage {
+        self.usage.clone()
     }
 }
 
@@ -165,9 +215,24 @@ pub fn run(task: &str) -> Result<()> {
         workdir,
         mock: load_mock(),
         mock_turn: 0,
+        mock_usage: std::env::var("ORBIT_MOCK_USAGE").ok().and_then(|v| {
+            let parts: Vec<u64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            if parts.len() == 3 { Some((parts[0], parts[1], parts[2])) } else { None }
+        }),
         settings: Settings {
             max_turns: std::env::var("ORBIT_MAX_TURNS").ok().and_then(|v| v.parse().ok()).unwrap_or(40),
             context_limit: std::env::var("ORBIT_CTX_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(128_000),
+            max_cost_micros: std::env::var("ORBIT_MAX_COST")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|usd| (usd * 1_000_000.0).round() as u64)
+                .unwrap_or(0),
+        },
+        usage: bindings::freeorbit::agent::meter::Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cost_micros: 0,
         },
     };
 

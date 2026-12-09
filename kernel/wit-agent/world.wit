@@ -33,9 +33,24 @@ interface config {
     record settings {
         max-turns: u32,
         context-limit: u32,
+        /// 0 means unlimited.
+        max-cost-micros: u64,
     }
 
     current: func() -> settings;
+}
+
+/// The meter: what the run has actually spent, as the provider reported it. The guest
+/// sees numbers, not rules — the same primitive Freehand gives its model.
+interface meter {
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        cached-tokens: u64,
+        cost-micros: u64,
+    }
+
+    current: func() -> usage;
 }
 
 interface agent {
@@ -48,5 +63,6 @@ world orbit-agent {
     import memory;
     import llm;
     import config;
+    import meter;
     export agent;
 }

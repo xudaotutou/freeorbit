@@ -40,16 +40,16 @@ extern "wasm" fn mbt_ffi_free(position : Int) =
 #|(func (param i32) local.get 0 call $moonbit.decref)
 
 ///|
-#export_name("cabi_post_freeorbit:agent/agent@0.1.0#run")
-#doc(hidden)
-pub fn wasmExportRunPostReturn(p0 : Int) -> Unit {
-      @agent.wasmExportRunPostReturn(p0)
-}
-
-///|
 #export_name("freeorbit:agent/agent@0.1.0#run")
 #doc(hidden)
 pub fn wasmExportRun(p0 : Int, p1 : Int) -> Int {
       @agent.wasmExportRun(p0, p1)
+}
+
+///|
+#export_name("cabi_post_freeorbit:agent/agent@0.1.0#run")
+#doc(hidden)
+pub fn wasmExportRunPostReturn(p0 : Int) -> Unit {
+      @agent.wasmExportRunPostReturn(p0)
 }
 

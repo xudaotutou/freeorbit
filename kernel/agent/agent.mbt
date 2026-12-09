@@ -91,6 +91,7 @@ pub fn run(task : String) -> Result[String, String] {
   let cfg = @config.current()
   let max_turns = cfg.max_turns.to_int()
   let ctx_limit = cfg.context_limit.to_int()
+  let max_cost_micros = cfg.max_cost_micros.to_int64()
   let mut msgs = parse_messages(@memory.read())
   if msgs.length() == 0 {
     msgs.push(message("system", @protocol.system_prompt()))
@@ -105,7 +106,19 @@ pub fn run(task : String) -> Result[String, String] {
       Ok(r) => r
       Err(e) => return Err("the model call failed: " + e)
     }
-    let ctx_tokens = payload.length() / 4
+    // The meter is the host's accounting of what this run has really spent. The guest
+    // reads it and decides; the host never tells it what to do about the number.
+    let spent = @meter.current()
+    if max_cost_micros > 0 && spent.cost_micros.to_int64() >= max_cost_micros {
+      return Err(
+        "stopped: spend reached the budget (" + spent.cost_micros.to_string() + " micros)",
+      )
+    }
+    let ctx_tokens = if spent.input_tokens.to_int() > 0 {
+      spent.input_tokens.to_int()
+    } else {
+      payload.length() / 4
+    }
     let compiled = @protocol.step(turn, ctx_tokens, ctx_limit, reply)
     let parsed_action = try {
       @json.parse(compiled)

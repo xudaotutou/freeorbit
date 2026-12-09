@@ -85,6 +85,30 @@ set -e
 check "a turn-budget stop is a failure" "1" "$rc"
 check "the failure names the budget" "yes" "$(grep -q 'stopped after 2 turns' "$TMP/err4" && echo yes || echo no)"
 
+# ---- the meter: the guest sees real spend, and stops at the budget ------------------
+# Prices are USD per 1M tokens, so micro-dollars are tokens x price: 1000 input at 0.15
+# plus 200 output at 0.60 costs 270 micros a turn (the 100 cached tokens cost input rate).
+work5=$TMP/work5 && mkdir -p "$work5"
+cat > "$TMP/mock5.txt" <<'MOCK'
+{"action":"exec","shell":"true","timeout_s":1}
+{"action":"done","summary":"meter run finished"}
+MOCK
+(cd "$work5" && ORBIT_MOCK="$TMP/mock5.txt" ORBIT_MOCK_USAGE="1000,200,100" \
+  ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_SESSION="$work5/.orbit/ok" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run "meter, no ceiling" > "$TMP/meter-ok.out" 2>&1)
+check "a metered run still completes" "meter run finished" "$(cat "$TMP/meter-ok.out")"
+
+set +e
+(cd "$work5" && ORBIT_MOCK="$TMP/mock5.txt" ORBIT_MOCK_USAGE="1000,200,100" \
+  ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
+  ORBIT_SESSION="$work5/.orbit/broke" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run "meter, tiny ceiling" > /dev/null 2> "$TMP/meter-broke.err")
+rc=$?
+set -e
+check "the guest stops when its spend reaches the budget" "1" "$rc"
+check "the stop names the spend" "yes" \
+  "$(grep -q 'spend reached the budget (540 micros)' "$TMP/meter-broke.err" && echo yes || echo no)"
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$("$ORBITD" smoke 2>&1)
 case $smoke in

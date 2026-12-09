@@ -14,7 +14,7 @@ around both. No Rust toolchain to deploy, no daemon, no custom host.
         │
         ├── runtime A: orbitd (Rust, embedded wasmtime)   ← the agent runtime
         │     └── orbit-agent.component.wasm in-process   (one warm instance, typed calls)
-        │           import executor / memory / llm / config
+        │           import executor / memory / llm / config / meter
         │           export agent.run(task) -> result<string, string>
         │           ← the guest owns the whole loop
         │
@@ -28,13 +28,26 @@ Two components, two runtimes, one philosophy:
 | | `orbit-agent` (Rust host) | `orbit-kernel` (shell driver) |
 |---|---|---|
 | who holds the loop | **the guest** | the driver |
-| what the host injects | `executor`, `memory`, `llm`, `config` | nothing (the component imports only WASI) |
+| what the host injects | `executor`, `memory`, `llm`, `config`, `meter` | nothing (the component imports only WASI) |
 | per-step cost | none: one warm instance | one process start |
 | needs Rust | yes | no |
 
 The agent runtime is the architecture the design asked for: the MoonBit component loops,
 calls the model, runs commands and rewrites its own memory; the Rust host only makes those
 capabilities possible and decides nothing about the task.
+
+**The meter is part of that contract.** `meter.current()` returns what the run has really
+spent — input, output and cached tokens, and micro-dollars — as the provider reported it.
+The guest reads it and decides what to do; the host sets only a ceiling
+(`config.max-cost-micros`, from `ORBIT_MAX_COST`) and refuses to buy more when it is
+reached. Prices come from `ORBIT_PRICE_IN` / `ORBIT_PRICE_OUT` / `ORBIT_PRICE_CACHED`
+(USD per 1M tokens), which makes micro-dollars exactly `tokens × price`.
+
+```bash
+# a run that stops itself at half a millidollar of real, reported usage
+ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
+  orbitd run "inspect this repository"
+```
 
 ## The typed boundary
 
@@ -234,7 +247,8 @@ orbit prompt | version | doctor
 
 Environment: `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_KERNEL`,
 `ORBIT_WASMTIME`, `ORBIT_HOME`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
-`ORBIT_PRICE_OUT`, `ORBIT_MAX_COST`, `ORBIT_BUDGET_FILE`, `ORBIT_MOCK`, `ORBIT_JSON`.
+`ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_BUDGET_FILE`,
+`ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_JSON`.
 
 ## Layout
 
@@ -246,7 +260,7 @@ driver/orbit                      the harness loop (POSIX sh; needs only curl, j
 container/Containerfile           alpine + musl wasmtime + static orbitd + both components
 scripts/check_imports.sh          fails if the component imports anything non-WASI
 tests/run_tests.sh                34 offline checks (shell runtime)
-tests/host_tests.sh               offline checks for the embedded runtime (guest loop)
+tests/host_tests.sh               offline checks for the embedded runtime (guest loop, meter)
 docs/adr/                         the measurements and decisions
 ```
 
