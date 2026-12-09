@@ -198,7 +198,64 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
     // after the transcript has been re-read: the model may have edited the file with a
     // shell command, and its edit must not be overwritten by our in-memory copy.
     let mut note = ""
-    if kind == "job" {
+    if kind == "subagent" {
+      msgs.push(message("assistant", reply))
+      let op = match string_field(action, "op") {
+        Some(o) => o
+        None => ""
+      }
+      note = if op == "all" {
+        let agents = @subagents.all()
+        if agents.length() == 0 {
+          "[harness] no sub-agents in this session"
+        } else {
+          let mut text = ""
+          for agent in agents {
+            text = text + "#" + agent.id.to_string() + " " + agent_state_text(agent.state) + " session " + agent.session + "\n"
+          }
+          text
+        }
+      } else if op == "spawn" {
+        let task = match string_field(action, "task") {
+          Some(t) => t
+          None => ""
+        }
+        match @subagents.spawn(task) {
+          Ok(agent) =>
+            "[sub-agent " + agent.id.to_string() + "] " + agent_state_text(agent.state) + "; session " + agent.session
+          Err(e) => "[harness] could not spawn a sub-agent: " + e
+        }
+      } else {
+        let id = match int_field(action, "id") {
+          Some(i) => i
+          None => -1
+        }
+        if id < 0 {
+          "[harness] a subagent reply needs an integer id"
+        } else if op == "wait" {
+          let timeout_s = match int_field(action, "timeout_s") {
+            Some(t) => t
+            None => 120
+          }
+          match @subagents.wait(id.reinterpret_as_uint(), timeout_s.reinterpret_as_uint()) {
+            Ok(state) => "sub-agent " + id.to_string() + " " + agent_state_text(state)
+            Err(e) => "[harness] " + e
+          }
+        } else if op == "poll" {
+          match @subagents.poll(id.reinterpret_as_uint()) {
+            Ok(state) => "sub-agent " + id.to_string() + " " + agent_state_text(state)
+            Err(e) => "[harness] " + e
+          }
+        } else if op == "cancel" {
+          match @subagents.cancel(id.reinterpret_as_uint()) {
+            Ok(state) => "sub-agent " + id.to_string() + " " + agent_state_text(state)
+            Err(e) => "[harness] " + e
+          }
+        } else {
+          "[harness] unknown subagent op"
+        }
+      }
+    } else if kind == "job" {
       msgs.push(message("assistant", reply))
       let op = match string_field(action, "op") {
         Some(o) => o
@@ -410,6 +467,16 @@ fn status_line(
   line = line + " | $" + cost_text
   line = line + " | " + human_duration(usage.elapsed_ms.to_int64()) + "]"
   line
+}
+
+/// One line a model can read: what happened to a sub-agent handle.
+fn agent_state_text(state : @subagents.AgentState) -> String {
+  match state {
+    Running => "running"
+    Finished(summary) => "finished: " + summary
+    Cancelled => "cancelled"
+    Failed(reason) => "failed: " + reason
+  }
 }
 
 /// One line a model can read: what happened to a job handle.

@@ -126,6 +126,24 @@ fn emit_exec(
   emit(m)
 }
 
+/// Canonical form of a `subagent` action.
+fn emit_subagent(op : String, id : Int?, task : String?, timeout_s : Int?) -> String {
+  let m : Map[String, Json] = Map::Map([])
+  m.set("v", Json::number(1.0))
+  m.set("action", Json::string("subagent"))
+  m.set("op", Json::string(op))
+  if id is Some(i) {
+    m.set("id", Json::number(i.to_double()))
+  }
+  if task is Some(t) {
+    m.set("task", Json::string(t))
+  }
+  if timeout_s is Some(t) {
+    m.set("timeout_s", Json::number(t.to_double()))
+  }
+  emit(m)
+}
+
 /// Canonical form of a `job` action: one handle the host already owns.
 fn emit_job(op : String, id : Int?, timeout_s : Int?) -> String {
   let m : Map[String, Json] = Map::Map([])
@@ -254,8 +272,57 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
         )
     }
   }
+  if action == "subagent" {
+    let op = match field_str(env, "op") {
+      Some(o) => o
+      None => return emit_error("missing-op", "a subagent reply needs an op field")
+    }
+    match op {
+      "all" => return emit_subagent("all", None, None, None)
+      "spawn" => {
+        let task = match field_str(env, "task") {
+          Some(t) => t
+          None => return emit_error("missing-task", "spawn needs a task field")
+        }
+        if task.length() == 0 {
+          return emit_error("empty-task", "the sub-agent task was empty")
+        }
+        if task.length() > MAX_SHELL {
+          return emit_error("task-too-long", "the sub-agent task is too long")
+        }
+        return emit_subagent("spawn", None, Some(task), None)
+      }
+      "poll" | "cancel" | "wait" => {
+        let id = match field_int(env, "id") {
+          Some(i) => i
+          None =>
+            return emit_error(
+              "missing-agent-id",
+              "a subagent reply needs an integer id",
+            )
+        }
+        if id < 0 {
+          return emit_error("bad-agent-id", "the sub-agent id must not be negative")
+        }
+        let timeout = if op == "wait" {
+          Some(clamp_timeout(field_int(env, "timeout_s")))
+        } else {
+          None
+        }
+        return emit_subagent(op, Some(id), None, timeout)
+      }
+      _ =>
+        return emit_error(
+          "bad-op",
+          "subagent op must be spawn, poll, wait, cancel or all, got: " + op,
+        )
+    }
+  }
   if action != "exec" {
-    return emit_error("unknown-action", "action must be exec, job or done, got: " + action)
+    return emit_error(
+      "unknown-action",
+      "action must be exec, job, subagent or done, got: " + action,
+    )
   }
   // Batch form: several independent commands in one turn, run concurrently by the host.
   match obj_field(env, "commands") {

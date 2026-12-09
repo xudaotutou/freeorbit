@@ -8,7 +8,15 @@ It also answers `GET /v1/models`, because the host asks for the model's context 
 the first call; without it, the host would fall back to a fixed default.
 
 usage: mock_llm.py <port> <replies.jsonl> [usage_in,usage_out,usage_cached]
-Each reply line is the raw assistant content. Prefixes:
+Each reply line is the raw assistant content. A line may be prefixed with `@key=<task>` to
+join the script for that exact task; each key has its own cursor. The key may contain spaces
+(it ends at the payload, which starts with `{`), and it is compared **exactly** with the
+request's task -- the first user message. Substring matching would be a trap: a parent task
+like "spawn a child" contains the word "child". That is what
+makes parent/sub-agent tests deterministic -- without it, two agents interleaving requests
+consume one shared script and get each other's replies.
+
+Prefixes:
   @status=429 [retry-after=N]   answer with that status (and header), for retry tests
   @finish=length                answer with finish_reason "length" (a truncated reply)
   @anthropic                    answer in the Anthropic Messages shape instead of Chat
@@ -26,9 +34,25 @@ if len(sys.argv) > 3:
     usage = tuple(int(x) for x in sys.argv[3].split(","))
 
 with open(replies_path, encoding="utf-8") as f:
-    replies = [line.rstrip("\n") for line in f if line.strip()]
+    raw = [line.rstrip("\n") for line in f if line.strip()]
 
-state = {"next": 0, "requests": 0}
+# Group by key: "@key=child rest-of-line" joins the "child" script.
+scripts = {}
+for line in raw:
+    key = "default"
+    if line.startswith("@key="):
+        body = line[len("@key="):]
+        # The payload is JSON; the key is everything before the first " {".
+        cut = body.find(" {")
+        if cut >= 0:
+            key = body[:cut].strip()
+            line = body[cut + 1 :]
+        else:
+            key = body.strip()
+            line = "{}"
+    scripts.setdefault(key, []).append(line)
+
+state = {"next": {}, "requests": 0, "key": "default"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -65,15 +89,31 @@ class Handler(BaseHTTPRequestHandler):
                 log.write(f"{len(messages)}\t{roles}\n")
             with open(replies_path + ".last_request", "w", encoding="utf-8") as f:
                 json.dump(request, f)
+            # Pick the script by the TASK -- the first user message -- not the whole
+            # transcript: a parent's transcript soon contains its child's task text too.
+            task = ""
+            for message in messages:
+                if message.get("role") == "user":
+                    content = message.get("content")
+                    task = content if isinstance(content, str) else json.dumps(content)
+                    break
+            chosen = "default"
+            normalized = task.strip()
+            if normalized in scripts:
+                chosen = normalized
+            state["key"] = chosen
         except Exception as exc:  # noqa: BLE001
             self._send(400, {"error": f"bad request body: {exc}"})
             return
 
-        if state["next"] >= len(replies):
-            self._send(500, {"error": "the scripted replies ran out"})
+        key = state["key"]
+        script = scripts.get(key) or scripts["default"]
+        cursor = state["next"].get(key, 0)
+        if cursor >= len(script):
+            self._send(500, {"error": f"the scripted replies for {key!r} ran out"})
             return
-        reply = replies[state["next"]]
-        state["next"] += 1
+        reply = script[cursor]
+        state["next"][key] = cursor + 1
 
         if reply.startswith("@status="):
             rest = reply.split("=", 1)[1]

@@ -97,6 +97,21 @@ Two consequences worth being precise about:
 So today async is a substrate paid for ahead of use; the test above is what keeps it honest,
 and it is also the acceptance criterion for sub-agents.
 
+### Sub-agents: implemented (v0.12)
+
+The spike below became the feature. `subagents` is a WIT interface with the same shape as
+`jobs`, and the driver it describes is `host/src/subagents.rs`: one thread per session tree,
+created lazily when the session starts, driving every child store it is asked to run.
+
+Measured on the shipping build: a parent with four sub-agents runs on **10 threads** (9 for
+one session before sub-agents existed), so a sub-agent costs a store and a fiber, not a
+thread.
+
+Cancellation is the sharp edge. Aborting a child's future skips its own cleanup, so `cancel`
+kills the process groups first, then aborts, then finishes the child's `meta.json` itself —
+and it is idempotent, because a session ending cancels every child including the ones that
+already finished.
+
 ### Feasibility of sub-agents (spike, measured)
 
 A spike (`/root/dev/spike/nested`, not shipped) answered the one question that could have

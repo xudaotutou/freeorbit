@@ -196,6 +196,89 @@ MOCK
 check "a full context keeps every message the model left there" "6" \
   "$(jq 'length' "$worknothresh/.orbit/sessions/big/transcript.json")"
 
+# ---- sub-agents: the model spawns another instance of itself ------------------------
+# Each sub-agent gets its own session directory and its own transcript; the model holds a
+# handle and decides when to wait or cancel. Depth is capped so a spawn cannot recurse.
+worksub=$TMP/worksub && mkdir -p "$worksub"
+cat > "$TMP/mocksub.txt" <<'MOCK'
+{"action":"subagent","op":"spawn","task":"child work"}
+{"action":"subagent","op":"wait","id":1,"timeout_s":30}
+{"action":"done","summary":"parent collected the child"}
+@key=child work {"action":"subagent","op":"spawn","task":"grandchild"}
+@key=child work {"action":"done","summary":"the child did its work"}
+MOCK
+(cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
+  ORBIT_HOME="$worksub/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session sub "spawn a child" > "$TMP/sub.out" 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$worksub/.orbit/sessions/sub/transcript.json")
+case $notes in
+  *'[sub-agent 1] running; session '*) ok "spawning a sub-agent returns a handle at once" ;;
+  *) bad "no sub-agent handle in the transcript: $notes" ;;
+esac
+case $notes in
+  *'sub-agent 1 finished:'*) ok "wait reports the sub-agent's result" ;;
+  *) bad "wait did not report the sub-agent's result: $notes" ;;
+esac
+child=$(find "$worksub/.orbit/sessions/sub/agents" -name meta.json 2>/dev/null | head -1)
+if [ -n "$child" ]; then
+  ok "a sub-agent gets its own session directory"
+  check "the sub-agent's own run finished" "done" "$(jq -r .status "$child")"
+else
+  bad "the sub-agent left no session directory"
+fi
+# depth 1 means a child may not spawn further
+childt=$(find "$worksub/.orbit/sessions/sub/agents" -name transcript.json 2>/dev/null | head -1)
+case $(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' "$childt" 2>/dev/null) in
+  *'cannot nest deeper'*) ok "the nesting depth is capped" ;;
+  *) bad "a sub-agent spawned past the depth cap" ;;
+esac
+
+# cancelling a sub-agent stops it and the commands it owns
+workcancel2=$TMP/workcancel2 && mkdir -p "$workcancel2"
+cat > "$TMP/mocksubcancel.txt" <<'MOCK'
+{"action":"subagent","op":"spawn","task":"slow child"}
+{"action":"exec","shell":"sleep 2","timeout_s":10}
+{"action":"subagent","op":"cancel","id":1}
+{"action":"subagent","op":"poll","id":1}
+{"action":"done","summary":"cancelled the child"}
+@key=slow child {"action":"exec","shell":"sleep 5","timeout_s":30}
+@key=slow child {"action":"done","summary":"never"}
+MOCK
+(cd "$workcancel2" && ORBIT_MOCK="$TMP/mocksubcancel.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
+  ORBIT_HOME="$workcancel2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session subcancel "cancel a child" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workcancel2/.orbit/sessions/subcancel/transcript.json")
+case $notes in
+  *'sub-agent 1 cancelled'*) ok "cancel marks the sub-agent cancelled" ;;
+  *) bad "cancel did not take effect: $notes" ;;
+esac
+# and nothing is left running
+leftover=0
+for m in $(find "$workcancel2/.orbit/sessions/subcancel/agents" -name meta.json 2>/dev/null); do
+  st=$(jq -r .status "$m")
+  [ "$st" = "running" ] && leftover=$((leftover + 1))
+done
+check "no sub-agent is left marked running" "0" "$leftover"
+
+# a session ending takes its sub-agents with it
+workleak2=$TMP/workleak2 && mkdir -p "$workleak2"
+cat > "$TMP/mocksubleak.txt" <<'MOCK'
+{"action":"subagent","op":"spawn","task":"lingering child"}
+{"action":"done","summary":"left a child running"}
+@key=lingering child {"action":"exec","shell":"sleep 5","timeout_s":30}
+@key=lingering child {"action":"done","summary":"never"}
+MOCK
+(cd "$workleak2" && ORBIT_MOCK="$TMP/mocksubleak.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
+  ORBIT_HOME="$workleak2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session subleak "leave a child" > /dev/null 2>&1)
+leaked=0
+for m in $(find "$workleak2/.orbit/sessions/subleak/agents" -name meta.json 2>/dev/null); do
+  [ "$(jq -r .status "$m")" = "running" ] && leaked=$((leaked + 1))
+done
+check "a session stops its sub-agents when it ends" "0" "$leaked"
+
 # ---- a timed-out command takes its process tree with it -----------------------------
 # The deadline kills the command's whole process group, not just the shell it spawned:
 # otherwise the model is told "stopped" while `make` keeps writing the workdir.

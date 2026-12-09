@@ -16,7 +16,7 @@ use tokio::process::Command;
 use wasmtime::component::{Accessor, Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store};
 
-mod bindings {
+pub mod bindings {
     wasmtime::component::bindgen!({
         path: "../kernel/wit-agent",
         world: "orbit-agent",
@@ -33,8 +33,8 @@ pub struct HostState {
     task: String,
     turns: u64,
     workdir: PathBuf,
-    mock: Option<Vec<String>>,
-    mock_turn: usize,
+    mock: Option<MockScript>,
+
     /// Usage scripted for mock runs: (input, output, cached) tokens per turn.
     mock_usage: Option<(u64, u64, u64)>,
     settings: Settings,
@@ -46,6 +46,13 @@ pub struct HostState {
     running_jobs: usize,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
+    /// What a driver would need if this session ever spawns a sub-agent.
+    driver_parts: Option<std::sync::Arc<crate::subagents::Parts>>,
+    /// Drives this session's sub-agents. Created on the first spawn, so a session that never
+    /// spawns one costs no thread at all.
+    driver: Option<std::sync::Arc<crate::subagents::Driver>>,
+    /// How deep this session sits in the sub-agent tree (0 = the session the user started).
+    depth: u32,
     /// When this process started the session, for the elapsed-time footer.
     started: Instant,
     /// Totals from previous runs of the same session: a resume adds to them rather than
@@ -218,17 +225,17 @@ fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
 /// invisible: dropping the future kills only the child we spawned, so a `make` tree would
 /// survive a Ctrl-C. Registering the group makes "stop everything" mean everything.
 #[derive(Clone, Default)]
-struct Inflight {
+pub struct Inflight {
     groups: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
 }
 
-struct InflightGuard {
+pub struct InflightGuard {
     groups: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     pgid: i32,
 }
 
 impl Inflight {
-    fn add(&self, pgid: i32) -> InflightGuard {
+    pub fn add(&self, pgid: i32) -> InflightGuard {
         if let Ok(mut groups) = self.groups.lock() {
             groups.push(pgid);
         }
@@ -243,7 +250,7 @@ impl Inflight {
         self.groups.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    fn kill_all(&self) {
+    pub fn kill_all(&self) {
         let groups = self
             .groups
             .lock()
@@ -685,9 +692,10 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
         // Take what this call needs, and advance the mock script before awaiting.
         let (mock_line, mock_usage, max_cost, spent) = accessor.with(|mut access| {
             let state = access.data_mut();
-            let line = match &state.mock {
-                Some(lines) if state.mock_turn < lines.len() => Some(lines[state.mock_turn].clone()),
-                _ => None,
+            let task = state.task.clone();
+            let line = match &mut state.mock {
+                Some(script) => script.next_for(&task),
+                None => None,
             };
             (line, state.mock_usage, state.settings.max_cost_micros, state.usage.cost_micros)
         });
@@ -702,7 +710,6 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 let reply = mock_reply(&line);
                 accessor.with(|mut access| {
                     let state = access.data_mut();
-                    state.mock_turn += 1;
                     state.turns += 1;
                     match mock_usage {
                         Some((i, o, c)) => charge(&mut state.usage, i, o, c),
@@ -1022,6 +1029,101 @@ async fn sweep_with(known: std::collections::HashSet<i32>) {
     }
 }
 
+impl bindings::freeorbit::agent::subagents::Host for HostState {}
+
+impl bindings::freeorbit::agent::subagents::HostWithStore<HostState> for HasSelf<HostState> {
+    fn spawn(
+        accessor: &Accessor<HostState, Self>,
+        task: String,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::subagents::Agent, String>,
+    > + Send {
+        let outcome = accessor.with(|mut access| {
+            let state = access.data_mut();
+            let driver = match (&state.driver, &state.driver_parts) {
+                (Some(driver), _) => Some(driver.clone()),
+                (None, Some(parts)) => {
+                    let created = crate::subagents::Driver::new(parts.clone());
+                    state.driver = Some(created.clone());
+                    Some(created)
+                }
+                (None, None) => None,
+            };
+            match &driver {
+                None => Err("this session cannot spawn sub-agents".to_string()),
+                Some(driver) => {
+                    // Each sub-agent gets its own session directory inside the parent's.
+                    let id_dir = format!(
+                        "{}/agents/agent-{}",
+                        state.session_id,
+                        driver.peek_next_id()
+                    );
+                    let session = crate::sessions::session_dir(&id_dir)
+                        .to_string_lossy()
+                        .to_string();
+                    let depth = state.depth;
+                    driver.spawn(task.clone(), session, depth)
+                }
+            }
+        });
+        async move { outcome }
+    }
+
+    fn poll(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::subagents::AgentState, String>,
+    > + Send {
+        let outcome = accessor.with(|mut access| match &access.data_mut().driver {
+            None => Err("this session has no sub-agents".to_string()),
+            Some(driver) => driver.state(id),
+        });
+        async move { outcome }
+    }
+
+    fn wait(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+        timeout_s: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::subagents::AgentState, String>,
+    > + Send {
+        let driver = accessor.with(|mut access| access.data_mut().driver.clone());
+        async move {
+            match driver {
+                None => Err("this session has no sub-agents".to_string()),
+                Some(driver) => driver.wait(id, timeout_s).await,
+            }
+        }
+    }
+
+    fn cancel(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::subagents::AgentState, String>,
+    > + Send {
+        let outcome = accessor.with(|mut access| match &access.data_mut().driver {
+            None => Err("this session has no sub-agents".to_string()),
+            Some(driver) => driver.cancel(id),
+        });
+        async move { outcome }
+    }
+
+    fn all(
+        accessor: &Accessor<HostState, Self>,
+    ) -> impl std::future::Future<
+        Output = Vec<bindings::freeorbit::agent::subagents::Agent>,
+    > + Send {
+        let agents = accessor.with(|mut access| match &access.data_mut().driver {
+            None => Vec::new(),
+            Some(driver) => driver.all(),
+        });
+        async move { agents }
+    }
+}
+
 fn unknown_job(id: u32) -> String {
     format!("unknown job {id} (background jobs do not survive a process restart)")
 }
@@ -1031,15 +1133,60 @@ fn mock_reply(line: &str) -> String {
     line.trim_end_matches('\\').to_string()
 }
 
-fn load_mock() -> Option<Vec<String>> {
+/// A scripted model with one cursor per task.
+///
+/// `@key=<task>` lines belong to that exact task; the rest belong to every other task. The
+/// HTTP mock speaks the same syntax, so a test reads the same either way. Without the split a
+/// parent and its sub-agent would consume one script and get each other's replies.
+struct MockScript {
+    scripts: HashMap<String, Vec<String>>,
+    cursors: HashMap<String, usize>,
+}
+
+impl MockScript {
+    fn load(text: &str) -> Self {
+        let mut scripts: HashMap<String, Vec<String>> = HashMap::new();
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            let mut key = "default".to_string();
+            let mut body = line;
+            if let Some(rest) = line.strip_prefix("@key=") {
+                match rest.find(" {") {
+                    Some(cut) => {
+                        key = rest[..cut].trim().to_string();
+                        body = &rest[cut + 1..];
+                    }
+                    None => {
+                        key = rest.trim().to_string();
+                        body = "{}";
+                    }
+                }
+            }
+            scripts.entry(key).or_default().push(body.to_string());
+        }
+        Self {
+            scripts,
+            cursors: HashMap::new(),
+        }
+    }
+
+    fn next_for(&mut self, task: &str) -> Option<String> {
+        let key = if self.scripts.contains_key(task.trim()) {
+            task.trim().to_string()
+        } else {
+            "default".to_string()
+        };
+        let script = self.scripts.get(&key)?;
+        let cursor = self.cursors.entry(key).or_insert(0);
+        let line = script.get(*cursor)?.clone();
+        *cursor += 1;
+        Some(line)
+    }
+}
+
+fn load_mock() -> Option<MockScript> {
     let path = std::env::var_os("ORBIT_MOCK")?;
     let text = fs::read_to_string(path).ok()?;
-    Some(
-        text.lines()
-            .map(|l| l.to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
-    )
+    Some(MockScript::load(&text))
 }
 
 fn state_for(
@@ -1055,7 +1202,6 @@ fn state_for(
         turns: 0,
         workdir: PathBuf::from(std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string())),
         mock: load_mock(),
-        mock_turn: 0,
         mock_usage: std::env::var("ORBIT_MOCK_USAGE").ok().and_then(|v| {
             let parts: Vec<u64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
             if parts.len() == 3 {
@@ -1088,6 +1234,9 @@ fn state_for(
         next_job: 1,
         running_jobs: 0,
         inflight: Inflight::default(),
+        driver_parts: None,
+        driver: None,
+        depth: 0,
         started: Instant::now(),
         carried,
     }
@@ -1100,6 +1249,57 @@ fn engine() -> Result<Engine> {
 }
 
 /// One compiled component + linker, reused by every session in this process.
+/// Run one sub-agent to completion. Called on the driver thread — never from inside another
+/// store's event loop, which wasmtime forbids.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_subagent(
+    driver: std::sync::Arc<crate::subagents::Driver>,
+    engine: &Engine,
+    component: &Component,
+    linker: &Linker<HostState>,
+    task: String,
+    session: String,
+    id: u32,
+    inflight: Inflight,
+    depth: u32,
+) -> Result<String, String> {
+    let dir = PathBuf::from(&session);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let carried = crate::sessions::Meta::load(&session)
+        .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
+    let mut state = state_for(dir, session.clone(), task.clone(), carried);
+    state.depth = depth;
+    // One driver thread serves the whole tree; the depth lives on the entry, so a child
+    // knows its own level without getting a thread of its own.
+    state.driver_parts = Some(driver.parts());
+    state.driver = Some(driver);
+    // The tree shares one registry, so the parent's reaper recognises this child's commands.
+    state.inflight = inflight;
+    let mut store = Store::new(engine, state);
+    persist_meta(store.data(), "running", None);
+
+    let instance = bindings::OrbitAgent::instantiate_async(&mut store, component, linker)
+        .await
+        .map_err(|e| format!("instantiating sub-agent {id}: {e}"))?;
+    let result = store
+        .run_concurrent(async |accessor| {
+            instance
+                .freeorbit_agent_agent()
+                .call_run(accessor, task.clone())
+                .await
+        })
+        .await
+        .map_err(|e| format!("driving sub-agent {id}: {e}"))?
+        .map_err(|e| format!("sub-agent {id} failed: {e}"))?;
+    stop_all_jobs(store.data_mut());
+    store.data().inflight.kill_all();
+    match &result {
+        Ok(summary) => persist_meta(store.data(), "done", Some(summary)),
+        Err(reason) => persist_meta(store.data(), "failed", Some(reason)),
+    }
+    result
+}
+
 pub struct Runtime {
     engine: Engine,
     component: Component,
@@ -1176,6 +1376,17 @@ impl Runtime {
             &self.engine,
             state_for(dir.clone(), session_id.clone(), task.clone(), carried),
         );
+        // The parts to build a sub-agent driver with; the driver thread itself is created
+        // only if the model actually spawns one.
+        let tree_inflight = store.data().inflight.clone();
+        store.data_mut().driver_parts = Some(std::sync::Arc::new(
+            crate::subagents::Parts {
+                engine: self.engine.clone(),
+                component: self.component.clone(),
+                linker: self.linker.clone(),
+                inflight: tree_inflight,
+            },
+        ));
         persist_meta(store.data(), "running", None);
         let instance =
             bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
@@ -1196,6 +1407,10 @@ impl Runtime {
                 return Err(anyhow!("interrupted by a signal"));
             }
         };
+        // Sub-agents are children of this session: none survives it.
+        if let Some(driver) = store.data().driver.clone() {
+            driver.stop_all();
+        }
         // A session never ends with a live command or job behind it, including the strays
         // that left their process group.
         stop_all_jobs(store.data_mut());

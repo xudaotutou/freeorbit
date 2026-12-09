@@ -63,6 +63,38 @@ interface jobs {
     all: async func() -> list<job>;
 }
 
+/// Sub-agents: another instance of this same component, run by the host on behalf of the
+/// model. The shape is deliberately the one `jobs` uses — the model gets a handle and decides
+/// when to poll, wait or cancel — because that is the whole point: the harness supplies the
+/// mechanism, the model decides how much parallelism it wants.
+///
+/// All-async, for the same reason `jobs` is: one lowering shape per interface.
+interface subagents {
+    type agent-id = u32;
+
+    variant agent-state {
+        running,
+        finished(string),
+        cancelled,
+        failed(string),
+    }
+
+    record agent {
+        id: agent-id,
+        state: agent-state,
+        /// The sub-agent's own session directory, so its transcript is inspectable.
+        session: string,
+    }
+
+    /// Start a sub-agent on `task` and return its handle immediately.
+    spawn: async func(task: string) -> result<agent, string>;
+    poll: async func(id: agent-id) -> result<agent-state, string>;
+    /// Wait until it finishes or the caller's timeout expires; a timeout leaves it running.
+    wait: async func(id: agent-id, timeout-s: u32) -> result<agent-state, string>;
+    cancel: async func(id: agent-id) -> result<agent-state, string>;
+    all: async func() -> list<agent>;
+}
+
 /// The agent's working memory, as the agent wants it. Read, then write back what to keep:
 /// no fixed-threshold compactor decides this for the model.
 interface memory {
@@ -120,6 +152,7 @@ interface agent {
 world orbit-agent {
     import executor;
     import jobs;
+    import subagents;
     import memory;
     import llm;
     import config;

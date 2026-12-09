@@ -326,3 +326,30 @@ its own task, exactly as `execute-many` does for commands. The harness supplies 
 
 Guard: `many_sessions_share_one_bounded_thread_pool` fails if instances ever become
 thread-per-instance again, which would silently delete the reason for the async dependency.
+
+## Revision (v0.12): sub-agents the model spawns
+
+The async ABI was justified by a capability that did not exist yet. It exists now.
+
+`subagents` is a seventh import with the same shape as `jobs` — spawn/poll/wait/cancel/all —
+over a different object: another instance of the same component, with its own store, its own
+transcript directory under the parent's session, and its own job table. A reply says
+`{"action":"subagent","op":"spawn","task":"…"}` and the model holds a handle.
+
+Two constraints shaped it, both found by measurement rather than design:
+
+- **`run_concurrent` cannot recurse.** wasmtime's guard is thread-local, so it fires even for
+  a different store: a parent inside its own event loop cannot drive a child. Hence a driver
+  thread per session tree.
+- **One driver thread is enough.** The guard is set and reset around each poll, so a
+  single-threaded executor multiplexes many children: four sub-agents plus the parent run on
+  10 threads, where one session alone was already 9. A thread-per-child design would have
+  deleted the reason for the async dependency.
+
+Cancellation needed care because aborting a future skips its cleanup: `cancel` kills the
+child's process groups, aborts the run, then writes the child's own `meta.json` — and is
+idempotent, since a session ending cancels every child, finished ones included.
+
+Caps are explicit and configurable: 4 concurrent sub-agents, depth 2 (`ORBIT_MAX_SUBAGENTS`,
+`ORBIT_MAX_SUBAGENT_DEPTH`), so a spawn cannot fork-bomb the machine. Not yet shared: the
+budget — each child bills its own counters against the same ceiling.
