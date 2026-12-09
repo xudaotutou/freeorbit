@@ -54,6 +54,7 @@ pub struct HostState {
 /// One background command. The host owns the process; the model owns what to do with it.
 struct Job {
     pgid: i32,
+    child_pid: i32,
     child: tokio::process::Child,
     log_rel: String,
     state: bindings::freeorbit::agent::jobs::JobState,
@@ -215,6 +216,11 @@ impl Inflight {
         }
     }
 
+    /// Pids/process groups the host is deliberately running right now.
+    fn known(&self) -> Vec<i32> {
+        self.groups.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
     fn kill_all(&self) {
         let groups = self
             .groups
@@ -252,7 +258,7 @@ fn signal_group(pgid: i32, signal: i32) {
 async fn drain(mut task: tokio::task::JoinHandle<Vec<u8>>) -> Vec<u8> {
     tokio::select! {
         result = &mut task => result.unwrap_or_default(),
-        _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
             task.abort();
             Vec::new()
         }
@@ -318,8 +324,10 @@ async fn run_shell(
         }
     };
 
-    let mut text = String::from_utf8_lossy(&drain(out_task).await).into_owned();
-    text.push_str(&String::from_utf8_lossy(&drain(err_task).await));
+    // Both pipes at once: serially, a stray holding one of them doubles the penalty.
+    let (out_bytes, err_bytes) = tokio::join!(drain(out_task), drain(err_task));
+    let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
+    text.push_str(&String::from_utf8_lossy(&err_bytes));
     match status {
         Some(status) => Ok((status.code().unwrap_or(124) as u32, text)),
         None if killed => Ok((124, format!("[killed after {timeout_s}s timeout]"))),
@@ -385,6 +393,9 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
             let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight)
                 .await
                 .map_err(|e| e.to_string())?;
+            // A command can leave a `setsid` escapee behind; it has no owner, so take it.
+            let known = accessor.with(|mut access| known_pids(access.data_mut()));
+            sweep_with(known).await;
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
                 use std::io::Write;
                 let _ = writeln!(f, "$ {shell}\n{output}");
@@ -437,6 +448,8 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
             }
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
+            let known = accessor.with(|mut access| known_pids(access.data_mut()));
+            sweep_with(known).await;
             if let Ok(mut f) = fs::File::create(log_dir.join("last-batch.txt")) {
                 use std::io::Write;
                 let _ = f.write_all(log.as_bytes());
@@ -619,6 +632,7 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
                 .spawn()
                 .map_err(|e| format!("spawning the command: {e}"))?;
             let pgid = child.id().map(|p| p as i32).unwrap_or(0);
+            let child_pid = pgid;
             let killed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
             // The per-job deadline is the model's own choice of how long this deserves.
@@ -640,6 +654,7 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
                     id,
                     Job {
                         pgid,
+                        child_pid,
                         child,
                         log_rel: log_rel.clone(),
                         state: job_state_running(),
@@ -711,7 +726,11 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
             signal_group(pgid, libc::SIGKILL);
             for _ in 0..100 {
                 match accessor.with(|mut access| refresh_job(access.data_mut(), id)) {
-                    Some(state) if !is_running(&state) => return Ok(state),
+                    Some(state) if !is_running(&state) => {
+                        let known = accessor.with(|mut access| known_pids(access.data_mut()));
+                        sweep_with(known).await;
+                        return Ok(state);
+                    }
                     Some(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
                     None => return Err(unknown_job(id)),
                 }
@@ -768,6 +787,40 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Every pid/process group the session is deliberately running: jobs plus in-flight commands.
+fn known_pids(state: &HostState) -> std::collections::HashSet<i32> {
+    let mut known: std::collections::HashSet<i32> = state.inflight.known().into_iter().collect();
+    for job in state.jobs.values() {
+        known.insert(job.child_pid);
+        known.insert(job.pgid);
+    }
+    known.remove(&0);
+    known
+}
+
+/// Kill and reap anything that calls itself our child but belongs to no command.
+async fn sweep_with(known: std::collections::HashSet<i32>) {
+    if std::env::var_os("ORBIT_SWEEP_DEBUG").is_some() {
+        eprintln!(
+            "orbitd: sweep debug mode={} children={} known={:?}",
+            crate::reaper::mode(),
+            crate::reaper::child_count(),
+            known
+        );
+        for line in crate::reaper::describe_children() {
+            eprintln!("orbitd:   child {line}");
+        }
+    }
+    let swept = crate::reaper::sweep(&known).await;
+    // Reaping a zombie is bookkeeping; killing something is news.
+    if swept.killed > 0 {
+        eprintln!(
+            "orbitd: reclaimed {} stray process(es), reaped {}",
+            swept.killed, swept.reaped
+        );
     }
 }
 
@@ -857,6 +910,8 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(component_path: &Path) -> Result<Self> {
+        // Own the whole descendant tree: orphans come to us, and a sweep can find strays.
+        crate::reaper::become_subreaper();
         let engine = engine()?;
         let component = Component::from_file(&engine, component_path).map_err(|e| {
             anyhow!("loading the agent component at {}: {e}", component_path.display())
@@ -938,13 +993,16 @@ impl Runtime {
                 // A Ctrl-C must not leave the record saying "running", nor anything alive.
                 stop_all_jobs(store.data_mut());
                 store.data().inflight.kill_all();
+                sweep_with(known_pids(store.data())).await;
                 persist_meta(store.data(), "interrupted", None);
                 return Err(anyhow!("interrupted by a signal"));
             }
         };
-        // A session never ends with a live command or job behind it.
+        // A session never ends with a live command or job behind it, including the strays
+        // that left their process group.
         stop_all_jobs(store.data_mut());
         store.data().inflight.kill_all();
+        sweep_with(known_pids(store.data())).await;
         match result {
             Ok(summary) => {
                 persist_meta(store.data(), "done", Some(&summary));

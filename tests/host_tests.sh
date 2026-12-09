@@ -329,6 +329,102 @@ else
   esac
 fi
 
+# ---- the host owns its whole descendant tree (subreaper + sweep) --------------------
+# A command that calls `setsid` leaves its process group, so the deadline's group kill
+# misses it. The host is a subreaper, so the orphan is reparented to it, and a sweep kills
+# and reaps anything no command owns.
+workesc=$TMP/workesc && mkdir -p "$workesc"
+# The escapee timestamps itself, so "reclaimed" can be checked for *promptness*: a sweep
+# that only ran at session end would let it tick for the whole session.
+cat > "$TMP/mockesc.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'setsid bash -c \"while true; do date +%s.%N >> esc.ticks; sleep 0.05; done\" & echo $! > esc.pid; wait'","timeout_s":1}
+{"action":"exec","shell":"sleep 2","timeout_s":10}
+{"action":"done","summary":"escape tested"}
+MOCK
+(cd "$workesc" && ORBIT_MOCK="$TMP/mockesc.txt" ORBIT_HOME="$workesc/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session escape "leave a setsid child" \
+  > "$TMP/escape.out" 2>&1)
+esc=$(cat "$workesc/esc.pid" 2>/dev/null || echo "")
+if [ -z "$esc" ]; then
+  bad "the escaping command never recorded its pid"
+else
+  if [ -d "/proc/$esc" ]; then
+    bad "a setsid escapee survived the session (pid $esc)"
+    kill -9 "$esc" 2>/dev/null || true
+  else
+    ok "a setsid escapee was reclaimed, not left behind"
+  fi
+fi
+if [ -s "$workesc/esc.ticks" ]; then
+  first=$(head -1 "$workesc/esc.ticks")
+  last=$(tail -1 "$workesc/esc.ticks")
+  span=$(awk -v f="$first" -v l="$last" 'BEGIN{printf "%.2f", l-f}')
+  if awk -v s="$span" 'BEGIN{exit !(s < 2.8)}'; then
+    ok "the escapee was reclaimed right after its deadline (${span}s of ticks)"
+  else
+    bad "the escapee kept running for ${span}s; the sweep is too late"
+  fi
+else
+  bad "the escapee never ticked, so the promptness check cannot run"
+fi
+check "no stray of the escape is still running" "0" \
+  "$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="30333"' | wc -l | tr -d ' ')"
+case $(cat "$TMP/escape.out") in
+  *'reclaimed'*) ok "the host reports what it reclaimed" ;;
+  *) bad "the host said nothing about the stray it took: $(cat "$TMP/escape.out")" ;;
+esac
+
+# the sweep must not touch commands the session is actually running
+worksafe=$TMP/worksafe && mkdir -p "$worksafe"
+cat > "$TMP/mocksafe.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 2; echo job-done","background":true,"timeout_s":30}
+{"action":"exec","shell":"true","timeout_s":5}
+{"action":"exec","shell":"bash -c 'setsid sleep 30444 & echo $! > esc.pid; wait'","timeout_s":1}
+{"action":"job","op":"wait","id":1,"timeout_s":30}
+{"action":"done","summary":"job survived"}
+MOCK
+(cd "$worksafe" && ORBIT_MOCK="$TMP/mocksafe.txt" ORBIT_HOME="$worksafe/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session safe "sweep safely" \
+  > "$TMP/safe.out" 2>&1)
+check "a running background job is not swept" "yes" \
+  "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+     "$worksafe/.orbit/sessions/safe/transcript.json" | grep -q 'job 1 exited with code 0' && echo yes || echo no)"
+
+# killing a stray hands its children to the host, so the sweep must cascade
+workcas=$TMP/workcas && mkdir -p "$workcas"
+cat > "$TMP/mockcas.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'setsid bash -c \"sleep 30555; sleep 30666\" & echo $! > esc.pid; wait'","timeout_s":1}
+{"action":"done","summary":"cascade tested"}
+MOCK
+(cd "$workcas" && ORBIT_MOCK="$TMP/mockcas.txt" ORBIT_HOME="$workcas/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cascade "cascade" \
+  > /dev/null 2>&1)
+check "the sweep cascades through the escapee's children" "0" \
+  "$(ps -eo cmd --no-headers | awk '($1=="sleep" && ($2=="30555" || $2=="30666"))' | wc -l | tr -d ' ')"
+
+# an interrupt takes them too
+workint2=$TMP/workint2 && mkdir -p "$workint2"
+cat > "$TMP/mockint2.txt" <<'MOCK'
+{"action":"exec","shell":"bash -c 'setsid sleep 30777 & echo $! > esc.pid; wait'","timeout_s":120}
+{"action":"done","summary":"never"}
+MOCK
+(cd "$workint2" && ORBIT_MOCK="$TMP/mockint2.txt" ORBIT_HOME="$workint2/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session int2 "interrupt an escape" \
+  > /dev/null 2>&1) &
+intpid=$!
+sleep 2
+kill -INT "$intpid" 2>/dev/null || true
+set +e
+wait "$intpid"
+set -e
+sleep 0.3
+check "an interrupt reclaims setsid escapees too" "0" \
+  "$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="30777"' | wc -l | tr -d ' ')"
+
+# the ownership model is visible
+check "doctor reports the process ownership model" "yes" \
+  "$("$ORBITD" doctor 2>/dev/null | grep -qE 'processes: (subreaper|pid 1)' && echo yes || echo no)"
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$(ORBIT_KERNEL="$KERNEL" "$ORBITD" kernel version 2>&1)
 case $smoke in

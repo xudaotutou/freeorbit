@@ -263,7 +263,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 126 offline checks: 53 protocol+loop, 42 host, 22 cli, 9 http
+make check        # 134 offline checks: 53 protocol+loop, 50 host, 22 cli, 9 http
 ```
 
 | what | when | cost |
@@ -364,7 +364,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 126 checks, no key, no network, no container
+make check   # 134 checks, no key, no network, no container
 ```
 
 - **53 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -372,7 +372,7 @@ make check   # 126 checks, no key, no network, no container
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **42 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **50 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
@@ -380,8 +380,10 @@ make check   # 126 checks, no key, no network, no container
   without blocking, poll/wait report the real state, the log carries output, `cancel` and the
   per-job deadline kill the group, a session reclaims its jobs, an unknown id is an error,
   and the concurrency cap holds. A resumed session keeps its start time and accumulates
-  its turns and spend, and an interrupt exits 130, records `interrupted`, and stops the
-  in-flight command's whole group.
+  its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
+  in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
+  sweep without touching a running job, and the escapee is reclaimed right after its
+  deadline rather than at session end.
 - **22 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
   `prompt`/`version` coming from the component, and `sessions --json` being parseable.
@@ -406,11 +408,18 @@ The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
 - **One process, one session.** Several tasks are several processes. That is a deliberate
   refusal to build a scheduler, not a missing feature; it also means each session gets its
   own budget, log and restart story.
-- **A command can escape its process group.** The deadline kills the whole group (SIGTERM,
-  250 ms grace, SIGKILL), so `make -j`, `cargo build` and friends go with it. A command that
-  calls `setsid` itself moves into a new group and survives; only a per-command cgroup or PID
-  namespace would catch that, and rootless cgroup delegation costs more than it is worth
-  here. Documented rather than hidden.
+- **Process ownership is enforced, and that changes one workflow.** The host declares itself
+  a child subreaper and sweeps after every command: anything that reports the host as its
+  parent but belongs to no command is killed and reaped. So a `setsid` escapee no longer
+  survives its parent, and the sweep cascades through its children. The narrower boundary
+  that remains: a process whose parent is *still alive* is not a stray yet, so it is only
+  reclaimed once that parent exits (which the group kill guarantees) or at session end. A
+  per-command cgroup or PID namespace would close even that, at a cost rootless deployment
+  does not justify here.
+- **Shell backgrounding is not a lifecycle.** `nohup cmd &` inside a command has no owner, so
+  the next sweep takes it. That is deliberate — `jobs` is the managed way to keep work
+  running, with a handle, a log and a deadline — but it means a model that backgrounds work
+  with `&` will find it gone.
 - **`orbitd` is ~12 MB of Rust** (static musl), and the component is ~145 KB because it
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
@@ -439,6 +448,10 @@ Done since the first release, and why it changed the shape of the project:
 - **process-group deadlines** — every command runs in its own process group and the deadline
   kills the group (SIGTERM, 250 ms grace, SIGKILL), so a timed-out `make -j` no longer keeps
   writing the workdir after the model was told it stopped.
+- **process ownership** — the host is a child subreaper and sweeps anything that reports it
+  as parent but belongs to no command, so a `setsid` escapee is killed and reaped instead of
+  leaking. In the container the host is already PID 1; the subreaper flag makes the same
+  guarantee hold under a supervisor, and `orbitd doctor` says which mode is active.
 - **a real-model smoke test** — `make smoke-model` runs one self-checking task against a
   real endpoint (skipped without a key); verified on a free model at the Nous Portal.
 - **background jobs** — a command can be started in the background; the model gets a handle

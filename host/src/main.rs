@@ -7,6 +7,8 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Declare ownership of the whole process tree before anything is spawned.
+    orbitd::reaper::become_subreaper();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match orbitd::cli::dispatch(args).await {
         Ok(()) => ExitCode::SUCCESS,

@@ -316,6 +316,7 @@ async fn doctor() -> Result<()> {
         println!("  (missing)");
     }
     println!("sessions:  {}", sessions::sessions_root().display());
+    println!("processes: {} reaping ({})", crate::reaper::mode(), crate::reaper::child_count());
     println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
     let rt = runtime()?;
     println!("protocol:  {}", rt.version().await?);

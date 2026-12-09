@@ -197,3 +197,34 @@ Design notes that are decisions, not incidental:
   that entirely.
 - **Caps are explicit numbers**: 8 running jobs, 16 retained records. A refusal is a typed
   error the model can read.
+
+## Revision (v0.7): the host owns its whole process tree
+
+Group kills left one hole: a command that calls `setsid` is in a new group, so the deadline
+misses it, and once its parent died it was reparented to whatever init the deployment had.
+
+The host now declares `PR_SET_CHILD_SUBREAPER` (a stable prctl; libc does not export the
+constant for linux-gnu, so the module carries it) and sweeps after every command, on
+cancel, on interrupt and before exit: any direct child that no command owns is killed and
+reaped, in up to five rounds, so the tree collapses a level at a time.
+
+Two details that decided the design:
+
+- **Never `waitpid(-1)`.** tokio reaps its own children with pid-specific waits
+  (`try_wait`/pidfd), so a blanket wait would steal them and make `Child::wait` fail with
+  ECHILD. The sweep only ever waits on pids it has already identified as strays.
+- **The container was already doing half of this.** `orbitd` is PID 1 in the image, so
+  orphans already arrived there — but nothing reaped them, and the guarantee was accidental.
+  The flag makes it explicit and portable to non-init deployments (systemd, compose, a
+  library embedding).
+
+A latency bug surfaced while testing this: the two output pipes were drained
+*sequentially*, each with a 2 s cap, so a stray holding one of them delayed the sweep by up
+to four seconds — the escapee lived four seconds longer than it should have. The drains now
+run concurrently with a 500 ms cap (after a kill, a stray's output is not worth waiting
+for), and a test asserts the escapee stops ticking within ~2 s of its deadline instead of
+at session end.
+
+Accepted consequence: shell backgrounding (`nohup cmd &`) has no owner, so the next sweep
+takes it. That is the point — `jobs` is the managed alternative — but it is a behaviour
+change worth stating.
