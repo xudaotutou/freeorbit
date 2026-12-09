@@ -1,0 +1,159 @@
+# Using MoonBit async to change what the harness can do
+
+Async does not make a single agent turn faster. It changes two things the synchronous
+design structurally cannot do: **the guest can keep several operations in flight**, and
+**one host can drive many sessions without a process each**. Both were measured on this
+machine (wasmtime 48.0.11, MoonBit 0.1.20261126, wit-bindgen 0.64.0) — see
+[async-wasi.md](async-wasi.md) for the ABI mechanics.
+
+## What was measured
+
+A spike component with `step-sequential` and `step-parallel`, both running two commands
+that each `sleep 1`, on a host built with `component-model-async` + tokio:
+
+```
+[  2023 ms] sequential: two 1s commands took 2.022821048s
+[  3036 ms] parallel:   the same two commands took 1.01252035s
+```
+
+The guest spawned both async imports with `background_group.spawn(...)` and awaited both.
+**2.02 s → 1.01 s** for the same work, decided by the guest, not by a harness rule.
+
+And one host driving two independent sessions, one blocked on a 2 s command:
+
+```
+[     0 ms] both sessions dispatched (A: 2s command, B: 0.1s command)
+[   120 ms] session B finished (exit 0) after 119.56506ms
+[  2020 ms] session A finished (exit 0) after 2.019897344s
+```
+
+B finished at 120 ms, while A was still running: no head-of-line blocking, one process, one
+event loop. Wall clock is the same as two processes would give; the difference is that this
+host can also share a budget, a meter and warm instances across sessions.
+
+## What async is worth, ranked
+
+Only the first two are capability changes. The third is an operations change.
+
+### 1. Guest-side concurrency (capability)
+
+Today `executor.execute` blocks the guest, so the model can only do one thing at a time and
+must write a shell script to batch. With async, the guest can issue N commands and await
+them together:
+
+```wit
+interface executor {
+    record exec-result { exit-code: u32, output: string }
+    execute: async func(shell: string, timeout-s: u32) -> exec-result;
+}
+```
+
+MoonBit side (the pattern the spike proved):
+
+```moonbit
+let a = background_group.spawn(async fn() -> ExecResult { @executor.execute(cmd_a, 600) })
+let b = background_group.spawn(async fn() -> ExecResult { @executor.execute(cmd_b, 600) })
+let ra = a.wait()
+let rb = b.wait()
+```
+
+What it buys the model: build and test at the same time, several searches at once, a
+download overlapping a compile — without inventing a shell script to background them. The
+harness records both results in one turn instead of two.
+
+### 2. Streaming observations (capability)
+
+With the async ABI's `stream` types, output can reach the guest while a command runs:
+
+```wit
+execute-stream: async func(shell: string, timeout-s: u32) -> stream<string>;
+```
+
+The guest could then notice a build failing 40 s into a 5-minute job instead of at the
+barrier — the difference between "wait and hope" and "react". This is the riskiest item:
+wasmtime's own docs call stream support "very incomplete", so it stays last.
+
+### 3. One host, many sessions (operations)
+
+Instead of N processes (`fleet` today), one `orbitd` holds N stores on one tokio runtime.
+Measured above: independent progress, one event loop, and a shared budget/meter becomes a
+plain `Arc<Mutex<Usage>>` instead of the shell runtime's file locks.
+
+It does **not** make anything faster: N processes already run in parallel. It makes the
+fleet cheaper to operate and the accounting exact.
+
+## What it does not buy
+
+- **No faster turn.** The model call is the latency; async cannot overlap reasoning with
+  itself.
+- **No better decisions.** The loop, memory policy and deadlines stay in the guest either
+  way; async only widens what "act" can mean.
+- **No escape from the container.** Privileged effects are still host imports.
+
+## Proposed WIT v0.3 (staged)
+
+Stage A — async plumbing, no new capability yet:
+
+```wit
+interface agent {
+    run: async func(task: string) -> result<string, string>;
+}
+interface executor {
+    execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+}
+interface llm {
+    complete: async func(messages: string) -> result<string, string>;
+}
+```
+
+Stage B — fan-out made explicit, so the model can ask for it in one turn:
+
+```wit
+interface executor {
+    record command { shell: string, timeout-s: u32 }
+    /// Runs every command concurrently; results are in input order.
+    execute-many: async func(commands: list<command>) -> list<result<exec-result, string>>;
+}
+```
+
+Stage C — streaming, only after A and B are stable:
+
+```wit
+execute-stream: async func(shell: string, timeout-s: u32) -> stream<string>;
+```
+
+The agent loop itself barely changes: `run`, `execute` and `complete` gain `async`; the
+memory, meter and protocol modules are untouched because they are pure functions.
+
+## Cost, measured where possible
+
+| item | sync today | async (spike) |
+|---|---|---|
+| wasmtime feature | `component-model` | `component-model-async` — docs: support "very incomplete" |
+| host runtime | std threads, no runtime | tokio (`rt-multi-thread`, `process`) |
+| host binary | 11.2 MB static musl | 26 MB (glibc spike; musl not measured) |
+| guest | no runtime | ships `async-core` (scheduler/task group) in the component |
+| new failure modes | — | pooled fiber limits, concurrent-state assertions, a `should_panic` re-entrancy edge in wasmtime's own tests |
+
+## Decision
+
+**Do not migrate yet.** The synchronous design is the right default while one process serves
+one session and the guest has nothing to do while waiting: it is smaller, needs no runtime,
+and relies only on GA features.
+
+Take Stage A when the fleet becomes the bottleneck — many sessions per host, exact shared
+budget — and Stages B/C after that, because they change what the model can do and deserve
+their own evals (does parallel tool use actually improve task success, or just look busy?).
+
+The migration is additive: a new WIT version and a second `orbitd` runtime, with the
+synchronous runtime kept as the reference. Nothing in the current component contract has to
+break.
+
+## Verification still owed before relying on it
+
+1. **musl**: the shipping image is static musl; the async spike was glibc. Build the async
+   host with the musl target and run this document's two measurements there.
+2. **Fiber limits under load**: N sessions waiting on long commands consume stacks; find the
+   practical N for a cheap VPS.
+3. **async-core maturity**: MoonBit's async runtime is new; fuzz the guest loop with
+   cancellation and timeouts before trusting it with long commands.

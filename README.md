@@ -364,8 +364,9 @@ its deadline (`timeout(1)` kills the direct child only).
 2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
 3. **Async imports** when a feature needs them (one host serving many sessions, streaming
-   command output, concurrent tool use): the path is measured and works — see
-   [docs/async-wasi.md](docs/async-wasi.md); it costs an incomplete wasmtime feature and a
-   tokio host.
+   command output, concurrent tool use): the path is measured and works, and the plan with
+   its numbers is in [docs/async-architecture.md](docs/async-architecture.md) — guest-side
+   fan-out measured 2.02 s → 1.01 s, one host multiplexing sessions without head-of-line
+   blocking. Costs an incomplete wasmtime feature and a tokio host.
 4. **Fleet placement**: N containers per host, per-session directories, one budget across
    nodes, health and restart. Not started, and not implied by what exists.
