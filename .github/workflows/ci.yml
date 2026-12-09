@@ -76,6 +76,9 @@ jobs:
       - name: Build the agent component and run the embedded runtime's tests
         run: make host-test
 
+      - name: Exercise the real HTTP transport against a local endpoint
+        run: sh tests/http_tests.sh
+
   image:
     # Building the image means a musl Rust build plus a container build — minutes, not
     # seconds. It runs on demand and on tags; the local loop covers development.

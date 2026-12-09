@@ -43,6 +43,8 @@ check: kernel
 	@sh tests/run_tests.sh
 	@if [ -x host/target/release/orbitd ]; then sh tests/host_tests.sh; \
 	 else echo "(skipping host checks: no host build; run make host)"; fi
+	@if [ -x host/target/release/orbitd ]; then sh tests/http_tests.sh; \
+	 else echo "(skipping http checks: no host build; run make host)"; fi
 	@sh scripts/check_imports.sh
 
 test: kernel

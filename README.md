@@ -176,7 +176,7 @@ dependency: the model call is made by `ureq`/rustls inside the host.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # both components + 39 shell checks + 16 host checks + import audit
+make check        # both components + 39 shell + 19 host + 9 http checks + import audit
 ```
 
 | what | when | cost |
@@ -261,6 +261,8 @@ container/Containerfile           alpine + musl wasmtime + static orbitd + both 
 scripts/check_imports.sh          fails if the component imports anything non-WASI
 tests/run_tests.sh                34 offline checks (shell runtime)
 tests/host_tests.sh               offline checks for the embedded runtime (guest loop, meter)
+tests/http_tests.sh               the real transport: ureq, HTTP, usage, 429, budget
+tests/mock_llm.py                 a local OpenAI-compatible endpoint for those tests
 docs/adr/                         the measurements and decisions
 ```
 
