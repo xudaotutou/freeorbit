@@ -90,9 +90,21 @@ fleet cheaper to operate and the accounting exact.
   way; async only widens what "act" can mean.
 - **No escape from the container.** Privileged effects are still host imports.
 
-## Proposed WIT v0.3 (staged)
+## Implemented (v0.4): Stage A
 
-Stage A — async plumbing, no new capability yet:
+Stage A is in the tree: `execute`, `complete` and `run` are `async func`, the host uses
+`component-model-async` + tokio, and `orbitd run "task A" "task B"` drives both sessions in
+one process. Measured on the shipping shape (static musl binary):
+
+```
+two sessions, each waiting 1.5 s : 1656 ms together   (serial would be >3000 ms)
+host binary                      : 12.0 MB static musl (was 11.2 MB)
+agent component                  : 137 KB (was 96 KB, now ships MoonBit's async runtime)
+```
+
+The remaining stages below are still proposals.
+
+Stage A (as designed, now implemented) — async plumbing:
 
 ```wit
 interface agent {

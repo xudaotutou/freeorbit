@@ -109,6 +109,27 @@ check "the guest stops when its spend reaches the budget" "1" "$rc"
 check "the stop names the spend" "yes" \
   "$(grep -q 'spend reached the budget (540 micros)' "$TMP/meter-broke.err" && echo yes || echo no)"
 
+# ---- one process, several sessions, no head-of-line blocking ------------------------
+# Each session runs a command that sleeps 1.5s. Driven concurrently the wall time is one
+# sleep; driven one-at-a-time it would be two.
+workmux=$TMP/workmux && mkdir -p "$workmux"
+cat > "$TMP/mockmux.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 1.5; echo done","timeout_s":10}
+{"action":"done","summary":"session finished"}
+MOCK
+started=$(date +%s%N)
+(cd "$workmux" && ORBIT_MOCK="$TMP/mockmux.txt" ORBIT_SESSION="$workmux/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run "task A" "task B" > "$TMP/mux.out" 2>&1)
+finished=$(date +%s%N)
+wall_ms=$(( (finished - started) / 1000000 ))
+check "two sessions were created by one process" "2" "$(ls "$workmux/.orbit" | wc -l | tr -d ' ')"
+check "both sessions reported a summary" "2" "$(grep -c 'session finished' "$TMP/mux.out" | tr -d ' ')"
+if [ "$wall_ms" -lt 2600 ]; then
+  ok "the two 1.5s sessions overlapped (${wall_ms} ms, serial would be >3000 ms)"
+else
+  bad "the sessions did not overlap: ${wall_ms} ms for two 1.5s sessions"
+fi
+
 # ---- the pure kernel is still reachable in-process ---------------------------------
 smoke=$("$ORBITD" smoke 2>&1)
 case $smoke in

@@ -1,15 +1,17 @@
 [package]
 name = "orbitd"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "FreeOrbit host: embeds the MoonBit agent component and serves its imports"
 
 [dependencies]
 anyhow = "1"
 serde_json = "1"
-# Blocking HTTP with rustls: no OpenSSL, no shelling out to curl, static by default.
 ureq = { version = "2", features = ["json"] }
-wasmtime = { version = "48", features = ["component-model"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+# component-model-async is what makes `async func` imports servable and lets one host
+# drive several sessions without a process each.
+wasmtime = { version = "48", features = ["component-model-async"] }
 
 [profile.release]
 opt-level = "s"

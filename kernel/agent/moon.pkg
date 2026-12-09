@@ -5,5 +5,6 @@ import {
   "freeorbit/kernel/interface/freeorbit/agent/llm" @llm,
   "freeorbit/kernel/interface/freeorbit/agent/config" @config,
   "freeorbit/kernel/interface/freeorbit/agent/meter" @meter,
+  "freeorbit/kernel/async-core" @async-core,
   "moonbitlang/core/json",
 }

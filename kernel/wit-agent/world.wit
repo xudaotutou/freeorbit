@@ -10,7 +10,7 @@ interface executor {
 
     /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
     /// how long a command deserves instead of polling against a fixed cutoff.
-    execute: func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+    execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
 }
 
 /// The agent's working memory, as the agent wants it. Read, then write back what to keep:
@@ -25,7 +25,7 @@ interface memory {
 /// One model completion. The host owns transport, retries and usage accounting; it
 /// decides nothing about the conversation.
 interface llm {
-    complete: func(messages: string) -> result<string, string>;
+    complete: async func(messages: string) -> result<string, string>;
 }
 
 /// Bounds the host sets: they limit what the agent may spend, not how it should work.
@@ -55,7 +55,8 @@ interface meter {
 
 interface agent {
     /// The whole agent: loop until the task is done and return the summary.
-    run: func(task: string) -> result<string, string>;
+    /// Async so a host can suspend this session and drive others meanwhile.
+    run: async func(task: string) -> result<string, string>;
 }
 
 world orbit-agent {

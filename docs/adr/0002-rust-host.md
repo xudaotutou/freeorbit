@@ -126,6 +126,25 @@ Built as specified, with three details the plan left open:
 `make host-test` proves the guest loop offline: scripted model, real `bash` commands, a
 transcript the guest rewrites, and a typed failure when the turn budget is exhausted.
 
+## Revision (v0.4): the imports are async
+
+The original decision kept every import synchronous because nothing waited on the host while
+one process served one session. That changed when the runtime started hosting several
+sessions per process and the guest wanted to fan work out. Measured first, then migrated:
+
+- two 1 s commands issued together by the guest: **2.02 s → 1.01 s**;
+- two sessions in one process, each waiting 1.5 s: **1.66 s together**, not 3.0 s serial;
+- `orbitd` (static musl) **11.2 MB → 12.0 MB**; the agent component **96 KB → 137 KB**
+  (it ships MoonBit's async runtime now).
+
+`execute`, `complete` and `run` are now `async func`; `memory`, `config` and `meter` stay
+synchronous because they are file/arithmetic work that never waits. The host serves the async
+ones with `func_wrap_concurrent` (bindgen's `HostWithStore` form) and drives sessions inside
+`store.run_concurrent`, one tokio runtime for the process.
+
+The cost accepted: wasmtime's `component-model-async` is a non-default feature its own docs
+call "very incomplete", and the host now depends on tokio.
+
 ## Alternatives rejected
 
 - **Keep one process per step.** Simplest, but it cannot give the guest the loop, and it

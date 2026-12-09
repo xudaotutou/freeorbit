@@ -6,31 +6,64 @@ pub(all) struct ExecResult {
 ///|
 /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
 /// how long a command deserves instead of polling against a fixed cutoff.
-pub fn execute(shell : String, timeout_s : UInt) -> Result[ExecResult, String] {
+pub async fn execute(shell : String, timeout_s : UInt) -> Result[ExecResult, String] {
 
       let ptr = mbt_ffi_str2ptr(shell)
-      let return_area = mbt_ffi_malloc(16)
-      wasmImportExecute(ptr, shell.length(), (timeout_s).reinterpret_as_int(), return_area);
 
-      let lifted = match (mbt_ffi_load8_u((return_area) + 0)) {
+      let lower_arg = ptr
+      let lower_arg0 = shell.length()
+      let lower_arg1 = (timeout_s).reinterpret_as_int()
+      let result_ptr = mbt_ffi_malloc(16 * 1)
+      defer mbt_ffi_free(result_ptr)
+
+      let subtask_code = wasmImportExecute(lower_arg, lower_arg0, lower_arg1, result_ptr)
+      @async-core.suspend_for_subtask(
+      subtask_code,
+
+      fn(before_started) {
+            if before_started {
+                  mbt_ffi_free(lower_arg)
+
+            } else {
+                  mbt_ffi_free(lower_arg)
+
+            }
+      }
+      ,
+      fn() {
+
+            match (mbt_ffi_load8_u((result_ptr) + 0)) {
+                  0 => {
+                        mbt_ffi_free(mbt_ffi_load32((result_ptr) + 8))
+
+                  }
+                  1 => {
+                        mbt_ffi_free(mbt_ffi_load32((result_ptr) + 4))
+
+                  }
+                  _ => panic()
+            }
+
+      },
+      )
+
+      let lifted = match (mbt_ffi_load8_u((result_ptr) + 0)) {
             0 => {
 
-                  let result = mbt_ffi_ptr2str(mbt_ffi_load32((return_area) + 8), mbt_ffi_load32((return_area) + 12))
+                  let result = mbt_ffi_ptr2str(mbt_ffi_load32((result_ptr) + 8), mbt_ffi_load32((result_ptr) + 12))
 
-                  Result::Ok(ExecResult::{exit_code : (mbt_ffi_load32((return_area) + 4)).reinterpret_as_uint(), output : result})
+                  Result::Ok(ExecResult::{exit_code : (mbt_ffi_load32((result_ptr) + 4)).reinterpret_as_uint(), output : result})
             }
             1 => {
 
-                  let result0 = mbt_ffi_ptr2str(mbt_ffi_load32((return_area) + 4), mbt_ffi_load32((return_area) + 8))
+                  let result0 = mbt_ffi_ptr2str(mbt_ffi_load32((result_ptr) + 4), mbt_ffi_load32((result_ptr) + 8))
 
                   Result::Err(result0)
             }
             _ => panic()
       }
-      let ret = lifted
-      mbt_ffi_free(ptr)
-      mbt_ffi_free(return_area)
-      return ret
+
+      lifted
 
 }
 

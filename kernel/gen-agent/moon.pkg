@@ -3,6 +3,7 @@ import {
 }
 
 warnings = "-44"
+supported_targets = "wasm"
 
 pkgtype(kind: "foreign_library")
 

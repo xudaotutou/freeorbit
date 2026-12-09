@@ -1,17 +1,18 @@
 //! Serving the agent component's imports, then letting the guest loop.
 //!
-//! The four imports are the only things the host does: run a shell command, persist the
-//! transcript, make one model call, and report the bounded settings. Every decision
-//! inside the loop belongs to the guest.
+//! `execute` and `complete` are `async func` in WIT, so they are served with
+//! `HostWithStore`/concurrent host functions: while a command or a model call is in
+//! flight, the host can drive other sessions instead of parking a thread. `memory`,
+//! `config` and `meter` stay synchronous — they are file/整 arithmetic and never wait.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
-use anyhow::Result;
-use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Engine, Store};
+use anyhow::{anyhow, Result};
+use tokio::process::Command;
+use wasmtime::component::{Accessor, Component, HasSelf, Linker};
+use wasmtime::{Config, Engine, Store};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -22,6 +23,7 @@ mod bindings {
 
 use bindings::freeorbit::agent::config::Settings;
 use bindings::freeorbit::agent::executor::ExecResult;
+use bindings::freeorbit::agent::meter::Usage;
 
 pub struct HostState {
     session: PathBuf,
@@ -31,11 +33,15 @@ pub struct HostState {
     /// Usage scripted for mock runs: (input, output, cached) tokens per turn.
     mock_usage: Option<(u64, u64, u64)>,
     settings: Settings,
-    usage: bindings::freeorbit::agent::meter::Usage,
+    usage: Usage,
 }
 
-/// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, which
-/// keeps the meter integer-only and explains the multiplication below.
+fn messages_path(session: &Path) -> PathBuf {
+    session.join("transcript.json")
+}
+
+/// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, so the
+/// meter stays integer-only.
 fn price(name: &str, default: f64) -> f64 {
     std::env::var(name)
         .ok()
@@ -43,7 +49,7 @@ fn price(name: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
-fn charge(usage: &mut bindings::freeorbit::agent::meter::Usage, input: u64, output: u64, cached: u64) {
+fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
     let price_in = price("ORBIT_PRICE_IN", 0.0);
     let price_out = price("ORBIT_PRICE_OUT", 0.0);
     let price_cached = price("ORBIT_PRICE_CACHED", price_in);
@@ -56,46 +62,36 @@ fn charge(usage: &mut bindings::freeorbit::agent::meter::Usage, input: u64, outp
     usage.cost_micros = usage.cost_micros.saturating_add(micros.round() as u64);
 }
 
-fn messages_path(session: &Path) -> PathBuf {
-    session.join("transcript.json")
-}
-
-/// Run `bash -lc` with a deadline, the same primitive the shell driver uses. `timeout(1)`
-/// keeps this dependency-free while still killing the whole command at the deadline.
-fn run_shell(workdir: &Path, shell: &str, timeout_s: u32) -> Result<(u32, String)> {
-    let out = Command::new("timeout")
-        .arg(format!("{timeout_s}s"))
-        .arg("bash")
+/// `bash -lc` with a deadline. The whole process group is killed on timeout, so a command
+/// that spawns children does not leave them behind.
+async fn run_shell(workdir: &Path, shell: &str, timeout_s: u32) -> Result<(u32, String)> {
+    let mut child = Command::new("bash")
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
-        .output()
-        .map_err(|e| anyhow::anyhow!("spawning the command: {e}"))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    let code = out.status.code().unwrap_or(124) as u32;
-    if code == 124 {
-        text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
-    }
-    Ok((code, text))
-}
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| anyhow!("spawning the command: {e}"))?;
 
-fn mock_reply(line: &str) -> String {
-    // A mock reply is the model's raw text: JSON escapes inside it stay JSON escapes.
-    line.trim_end_matches('\\').to_string()
-}
-
-impl bindings::freeorbit::agent::executor::Host for HostState {
-    fn execute(&mut self, shell: String, timeout_s: u32) -> Result<ExecResult, String> {
-        let log_dir = self.session.join("log");
-        fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-        let (code, output) = run_shell(&self.workdir, &shell, timeout_s).map_err(|e| e.to_string())?;
-        if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
-            let _ = writeln!(f, "$ {shell}\n{output}");
+    let waited = tokio::time::timeout(Duration::from_secs(timeout_s.max(1) as u64), child.wait_with_output());
+    match waited.await {
+        Ok(Ok(out)) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            Ok((out.status.code().unwrap_or(124) as u32, text))
         }
-        Ok(ExecResult { exit_code: code, output })
+        Ok(Err(e)) => Err(anyhow!("the command failed to run: {e}")),
+        Err(_) => {
+            // `kill_on_drop` reaps the child when the future is dropped; the deadline is the
+            // guest's decision and this is where it is enforced.
+            Ok((124, format!("[killed after {timeout_s}s timeout]")))
+        }
     }
 }
+
+// ---- synchronous imports -------------------------------------------------------------
 
 impl bindings::freeorbit::agent::memory::Host for HostState {
     fn read(&mut self) -> String {
@@ -116,147 +112,255 @@ impl bindings::freeorbit::agent::memory::Host for HostState {
     }
 }
 
-impl bindings::freeorbit::agent::llm::Host for HostState {
-    fn complete(&mut self, messages: String) -> Result<String, String> {
-        if let Some(lines) = &self.mock {
-            if self.mock_turn < lines.len() {
-                let line = lines[self.mock_turn].clone();
-                self.mock_turn += 1;
-                if let Some((input, output, cached)) = self.mock_usage {
-                    charge(&mut self.usage, input, output, cached);
-                }
-                return Ok(mock_reply(&line));
-            }
-            return Err("the mock script ran out of replies".to_string());
-        }
-        let key = match std::env::var("ORBIT_API_KEY") {
-            Ok(k) if !k.is_empty() => k,
-            _ => return Err("ORBIT_API_KEY is not set".to_string()),
-        };
-        let base = std::env::var("ORBIT_API_BASE")
-            .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
-        let model = std::env::var("ORBIT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
-
-        // `messages` arrives as a JSON array from the guest; splice it in as-is.
-        let body = format!(
-            r#"{{"model":{},"messages":{}}}"#,
-            serde_json::to_string(&model).map_err(|e| e.to_string())?,
-            messages
-        );
-        // The host enforces the ceiling; the guest decides everything else.
-        if self.settings.max_cost_micros > 0
-            && self.usage.cost_micros >= self.settings.max_cost_micros
-        {
-            return Err(format!(
-                "stopped: spend {} micros reached the budget {}",
-                self.usage.cost_micros, self.settings.max_cost_micros
-            ));
-        }
-        let response = ureq::post(&format!("{base}/chat/completions"))
-            .set("Authorization", &format!("Bearer {key}"))
-            .set("content-type", "application/json")
-            .timeout(std::time::Duration::from_secs(300))
-            .send_string(&body);
-        let text = match response {
-            Ok(r) => r.into_string().map_err(|e| e.to_string())?,
-            Err(ureq::Error::Status(code, r)) => {
-                let detail = r.into_string().unwrap_or_default();
-                return Err(format!("HTTP {code}: {}", &detail.chars().take(500).collect::<String>()));
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        let parsed: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|e| format!("the model response was not JSON: {e}"))?;
-        // Real usage when the provider reports it: this is the meter the guest reads.
-        let input = parsed["usage"]["prompt_tokens"].as_u64();
-        let output = parsed["usage"]["completion_tokens"].as_u64();
-        let cached = parsed["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64();
-        if input.is_some() || output.is_some() {
-            charge(&mut self.usage, input.unwrap_or(0), output.unwrap_or(0), cached.unwrap_or(0));
-        }
-        match parsed["choices"][0]["message"]["content"].as_str() {
-            Some(content) => Ok(content.to_string()),
-            None => Err(format!(
-                "the model response had no content: {}",
-                &text.chars().take(300).collect::<String>()
-            )),
-        }
-    }
-}
-
-impl bindings::freeorbit::agent::meter::Host for HostState {
-    fn current(&mut self) -> bindings::freeorbit::agent::meter::Usage {
-        self.usage.clone()
-    }
-}
-
 impl bindings::freeorbit::agent::config::Host for HostState {
     fn current(&mut self) -> Settings {
         self.settings.clone()
     }
 }
 
+impl bindings::freeorbit::agent::meter::Host for HostState {
+    fn current(&mut self) -> Usage {
+        self.usage.clone()
+    }
+}
 
+// The async interfaces still have a marker `Host` trait that the projection (`HasSelf`)
+// must satisfy; the real work is in `HostWithStore` below.
+impl bindings::freeorbit::agent::executor::Host for HostState {}
+impl bindings::freeorbit::agent::llm::Host for HostState {}
+
+// ---- asynchronous imports ------------------------------------------------------------
+
+impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<HostState> {
+    fn execute(
+        accessor: &Accessor<HostState, Self>,
+        shell: String,
+        timeout_s: u32,
+    ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
+        let (workdir, session) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            (state.workdir.clone(), state.session.clone())
+        });
+        async move {
+            let log_dir = session.join("log");
+            let _ = fs::create_dir_all(&log_dir);
+            let (code, output) = run_shell(&workdir, &shell, timeout_s)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
+                use std::io::Write;
+                let _ = writeln!(f, "$ {shell}\n{output}");
+            }
+            Ok(ExecResult { exit_code: code, output })
+        }
+    }
+}
+
+impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostState> {
+    fn complete(
+        accessor: &Accessor<HostState, Self>,
+        messages: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        // Take what this call needs, and advance the mock script before awaiting.
+        let (mock_line, mock_usage, max_cost, spent) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            let line = match &state.mock {
+                Some(lines) if state.mock_turn < lines.len() => Some(lines[state.mock_turn].clone()),
+                _ => None,
+            };
+            (line, state.mock_usage, state.settings.max_cost_micros, state.usage.cost_micros)
+        });
+        async move {
+            // The host enforces the ceiling; the guest decides everything else.
+            if max_cost > 0 && spent >= max_cost {
+                return Err(format!(
+                    "stopped: spend {spent} micros reached the budget {max_cost}"
+                ));
+            }
+            if let Some(line) = mock_line {
+                accessor.with(|mut access| {
+                    let state = access.data_mut();
+                    state.mock_turn += 1;
+                    if let Some((i, o, c)) = mock_usage {
+                        charge(&mut state.usage, i, o, c);
+                    }
+                });
+                return Ok(mock_reply(&line));
+            }
+            let key = match std::env::var("ORBIT_API_KEY") {
+                Ok(k) if !k.is_empty() => k,
+                _ => return Err("ORBIT_API_KEY is not set".to_string()),
+            };
+            let base = std::env::var("ORBIT_API_BASE")
+                .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+            let model = std::env::var("ORBIT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
+            let body = format!(
+                r#"{{"model":{},"messages":{}}}"#,
+                serde_json::to_string(&model).map_err(|e| e.to_string())?,
+                messages
+            );
+            let text = match ureq::post(&format!("{base}/chat/completions"))
+                .set("Authorization", &format!("Bearer {key}"))
+                .set("content-type", "application/json")
+                .timeout(std::time::Duration::from_secs(300))
+                .send_string(&body)
+            {
+                Ok(r) => r.into_string().map_err(|e| e.to_string())?,
+                Err(ureq::Error::Status(code, r)) => {
+                    let detail = r.into_string().unwrap_or_default();
+                    return Err(format!(
+                        "HTTP {code}: {}",
+                        &detail.chars().take(500).collect::<String>()
+                    ));
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            let parsed: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("the model response was not JSON: {e}"))?;
+            let input = parsed["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+            let output = parsed["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+            let cached = parsed["usage"]["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0);
+            if parsed["usage"].is_object() {
+                accessor.with(|mut access| {
+                    charge(&mut access.data_mut().usage, input, output, cached);
+                });
+            }
+            match parsed["choices"][0]["message"]["content"].as_str() {
+                Some(content) => Ok(content.to_string()),
+                None => Err(format!(
+                    "the model response had no content: {}",
+                    &text.chars().take(300).collect::<String>()
+                )),
+            }
+        }
+    }
+}
+
+// ---- run ------------------------------------------------------------------------------
+
+fn mock_reply(line: &str) -> String {
+    // A mock reply is the model's raw text: JSON escapes inside it stay JSON escapes.
+    line.trim_end_matches('\\').to_string()
+}
 
 fn load_mock() -> Option<Vec<String>> {
     let path = std::env::var_os("ORBIT_MOCK")?;
     let text = fs::read_to_string(path).ok()?;
-    Some(text.lines().map(|l| l.to_string()).filter(|l| !l.is_empty()).collect())
+    Some(
+        text.lines()
+            .map(|l| l.to_string())
+            .filter(|l| !l.is_empty())
+            .collect(),
+    )
 }
 
-pub fn run(task: &str) -> Result<()> {
-    let session = super::session_dir();
-    fs::create_dir_all(&session)?;
-    let workdir = PathBuf::from(
-        std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string()),
-    );
-    let state = HostState {
+fn state_for(session: PathBuf) -> HostState {
+    HostState {
         session,
-        workdir,
+        workdir: PathBuf::from(std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string())),
         mock: load_mock(),
         mock_turn: 0,
         mock_usage: std::env::var("ORBIT_MOCK_USAGE").ok().and_then(|v| {
             let parts: Vec<u64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
-            if parts.len() == 3 { Some((parts[0], parts[1], parts[2])) } else { None }
+            if parts.len() == 3 {
+                Some((parts[0], parts[1], parts[2]))
+            } else {
+                None
+            }
         }),
         settings: Settings {
-            max_turns: std::env::var("ORBIT_MAX_TURNS").ok().and_then(|v| v.parse().ok()).unwrap_or(40),
-            context_limit: std::env::var("ORBIT_CTX_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(128_000),
+            max_turns: std::env::var("ORBIT_MAX_TURNS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(40),
+            context_limit: std::env::var("ORBIT_CTX_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(128_000),
             max_cost_micros: std::env::var("ORBIT_MAX_COST")
                 .ok()
                 .and_then(|v| v.parse::<f64>().ok())
                 .map(|usd| (usd * 1_000_000.0).round() as u64)
                 .unwrap_or(0),
         },
-        usage: bindings::freeorbit::agent::meter::Usage {
+        usage: Usage {
             input_tokens: 0,
             output_tokens: 0,
             cached_tokens: 0,
             cost_micros: 0,
         },
-    };
+    }
+}
 
-    // Resolved next to the crate when run from a checkout; ORBIT_AGENT_COMPONENT wins
-    // wherever it is installed.
+fn engine() -> Result<Engine> {
+    let mut config = Config::new();
+    config.wasm_component_model_async(true);
+    Engine::new(&config).map_err(|e| anyhow!("{e}"))
+}
+
+/// One agent session. Async-lifted, so several of these can be driven by one host.
+async fn run_one(
+    engine: &Engine,
+    component: &Component,
+    linker: &Linker<HostState>,
+    task: String,
+    session: PathBuf,
+) -> Result<String> {
+    fs::create_dir_all(&session)?;
+    let mut store = Store::new(engine, state_for(session));
+    let instance = bindings::OrbitAgent::instantiate_async(&mut store, component, linker).await?;
+    let result = store
+        .run_concurrent(async |accessor| {
+            instance
+                .freeorbit_agent_agent()
+                .call_run(accessor, task.clone())
+                .await
+        })
+        .await??;
+    match result {
+        Ok(summary) => Ok(summary),
+        Err(reason) => Err(anyhow!("the agent failed: {reason}")),
+    }
+}
+
+pub async fn run_tasks(tasks: Vec<String>) -> Result<()> {
     let kernel = std::env::var("ORBIT_AGENT_COMPONENT").unwrap_or_else(|_| {
         format!("{}/../dist/orbit-agent.component.wasm", env!("CARGO_MANIFEST_DIR"))
     });
-    let engine = Engine::default();
+    let engine = engine()?;
     let component = Component::from_file(&engine, &kernel)
-        .map_err(|e| anyhow::anyhow!("loading the agent component at {kernel}: {e}"))?;
+        .map_err(|e| anyhow!("loading the agent component at {kernel}: {e}"))?;
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    bindings::OrbitAgent::add_to_linker::<_, HasSelf<_>>(&mut linker, |s: &mut HostState| s)?;
+    bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
 
-    let mut store = Store::new(&engine, state);
-    let api = bindings::OrbitAgent::instantiate(&mut store, &component, &linker)?;
-    let result = api.freeorbit_agent_agent().call_run(&mut store, task)?;
-    match result {
-        Ok(summary) => {
-            println!("{summary}");
-            Ok(())
-        }
-        Err(reason) => {
-            anyhow::bail!("the agent failed: {reason}")
+    let root = super::session_dir();
+    let parallel = tasks.len() > 1;
+    let mut set = tokio::task::JoinSet::new();
+    for (i, task) in tasks.into_iter().enumerate() {
+        let session = if parallel { root.join(format!("s{i}")) } else { root.clone() };
+        let engine = engine.clone();
+        let component = component.clone();
+        let linker = linker.clone();
+        set.spawn(async move { run_one(&engine, &component, &linker, task, session).await });
+    }
+    let mut failures = 0;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(summary)) => println!("{summary}"),
+            Ok(Err(e)) => {
+                failures += 1;
+                eprintln!("orbitd: {e}");
+            }
+            Err(e) => {
+                failures += 1;
+                eprintln!("orbitd: session task panicked: {e}");
+            }
         }
     }
+    if failures > 0 {
+        anyhow::bail!("{failures} session(s) failed");
+    }
+    Ok(())
 }

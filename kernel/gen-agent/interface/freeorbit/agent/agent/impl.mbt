@@ -2,6 +2,9 @@
 /// so it stays ordinary, testable MoonBit.
 
 ///|
-pub fn run(task : String) -> Result[String, String] {
-  @agent.run(task)
+pub async fn run(
+  task : String,
+  background_group : @async-core.TaskGroup[Unit],
+) -> Result[String, String] {
+  @agent.run(task, background_group)
 }

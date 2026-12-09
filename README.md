@@ -23,8 +23,10 @@ rootless Podman is the boundary that makes the whole thing safe to run.
         └── orbit-agent.component.wasm (MoonBit, 96 KB)     ← boundary 3: logic host
               one warm instance, the agent brain
               import  executor / memory / llm / config / meter
+                        (execute, complete and run are async funcs)
               export  run(task) -> result<string, string>
-              ↑ the whole agent loop lives in this layer
+              ↑ the whole agent loop lives in this layer, async, so the host can
+                suspend this session and drive others meanwhile
 ```
 
 Each layer does only what the others cannot:
@@ -60,6 +62,7 @@ ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
 | who holds the loop | **the guest** | the driver |
 | what the host injects | `executor`, `memory`, `llm`, `config`, `meter` | nothing (the component imports only WASI) |
 | per-step cost | none: one warm instance | one process start |
+| concurrency | many sessions in one process, no head-of-line blocking | one process per session |
 | needs Rust | yes | no |
 | what it carries | the agent | sessions, fleets, cost, `ship`/`adopt` |
 
@@ -171,14 +174,14 @@ wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
 | Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `orbitd` exists. |
 | Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
 | `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
-| `async func` from MoonBit? | **Yes, with a caveat.** `async func` in WIT generates async bindings for both the Rust and MoonBit backends, and a MoonBit guest awaiting an async import works on wasmtime 48 — measured end to end, see [docs/async-wasi.md](docs/async-wasi.md). It sits behind wasmtime's non-default, explicitly incomplete `component-model-async` feature. |
+| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** `execute`, `complete` and `run` are `async func`; the host serves them with concurrent host functions and drives sessions on one tokio runtime. Measured in [docs/async-wasi.md](docs/async-wasi.md) and [docs/async-architecture.md](docs/async-architecture.md); it sits behind wasmtime's non-default, explicitly incomplete `component-model-async` feature. |
 
-So `llm` and `executor` are **synchronous** imports: the guest calls, the host blocks, the
-result comes back typed. That is a deliberate choice, not a limitation: async was measured to
-work (see [docs/async-wasi.md](docs/async-wasi.md)) but it buys nothing while one process
-serves one session and nothing is waiting on the host. It becomes worth it for a host serving
-many sessions, for streaming command output, or for concurrent tool use — an additive WIT
-version, not a redesign.
+So `llm`, `executor` and `run` are **async**, and the rest (`memory`, `config`, `meter`) stay
+synchronous because they never wait. The host runs sessions on one tokio runtime with
+`func_wrap_concurrent`: a session parked on a 20-minute command does not hold a thread, and
+`orbitd run "task A" "task B"` drives both in one process. Measured: two sessions that each
+sleep 1.5 s finish in 1.66 s together, and the earlier fan-out experiment took two 1-second
+commands from 2.02 s to 1.01 s.
 
 ## Quick start
 
@@ -243,7 +246,7 @@ dependency: the model call is made by `ureq`/rustls inside the host.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # both components + 39 shell + 19 host + 9 http checks + import audit
+make check        # both components + 39 shell + 22 host + 9 http checks + import audit
 ```
 
 | what | when | cost |
@@ -328,9 +331,10 @@ make check   # 67 checks, no network, no model, no container
 
 - **39 shell-runtime checks**: component ABI and import audit, action validation and
   clamping, typed rejections, budget stop, session resume, fleet parallelism, `ship`/`adopt`.
-- **19 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
-  transcript the guest keeps, a prose reply is rejected inside the loop and the loop
-  continues, the meter charges reported usage, a turn-budget stop is a typed failure.
+- **22 embedded-runtime checks** (async host): the guest loop really runs commands, its
+  output reaches the transcript the guest keeps, a prose reply is rejected inside the loop and
+  the loop continues, the meter charges reported usage, a turn-budget stop is a typed failure,
+  and two sessions in one process overlap (two 1.5 s sessions in ~1.7 s).
 - **9 transport checks**: the host talks real HTTP to a local OpenAI-compatible endpoint —
   two calls, the second carrying the first turn's tool result, usage driving the budget stop,
   a 429 surfacing as a typed failure.
@@ -347,13 +351,14 @@ its deadline (`timeout(1)` kills the direct child only).
 - **The model's `bash -lc` line is a shell line by design.** Type safety protects the harness
   boundary; containment is the container's job — rootless Podman, a scoped key, no host mount.
   Never run FreeOrbit on a host you would not let the model damage.
-- **Imports are synchronous.** A long command blocks the guest during that call. Async
-  works (measured), but it is behind an incomplete wasmtime feature and pays only when a
-  host serves many sessions or we need streaming — see [docs/async-wasi.md](docs/async-wasi.md).
-- **One agent per process.** `orbitd` serves one session; parallelism is N processes (the
-  shell runtime's `fleet`). No in-process concurrency yet.
-- **`orbitd` is ~11 MB of Rust.** The component is 96 KB; the host is the price of
-  embedding wasmtime and injecting capabilities.
+- **The async ABI is a non-default, explicitly incomplete wasmtime feature.** It is what
+  this runtime is built on now, so that risk is carried: `component-model-async` can change
+  under us, and a handful of edge cases are marked `should_panic` in wasmtime's own tests.
+- **One process per fleet, not per task by default.** `orbitd run` with one task keeps the
+  single-session shape; pass several tasks (or launch several `orbitd`s) for a fleet.
+- **`orbitd` is ~12 MB of Rust** (static musl), and the agent component grew from 96 KB to
+  137 KB because it now ships MoonBit's async runtime. The host is the price of embedding
+  wasmtime; the async runtime is the price of concurrency.
 - **Budget accounting** uses provider-reported usage for `orbitd` and `bytes/4` estimates in
   the shell runtime. Treat it as a guard rail, not billing.
 
@@ -363,10 +368,11 @@ its deadline (`timeout(1)` kills the direct child only).
    output to `log/current-command.log` while it runs, so long commands are observable.
 2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
    default CI, as the end-to-end proof the mock cannot give.
-3. **Async imports** when a feature needs them (one host serving many sessions, streaming
-   command output, concurrent tool use): the path is measured and works, and the plan with
-   its numbers is in [docs/async-architecture.md](docs/async-architecture.md) — guest-side
-   fan-out measured 2.02 s → 1.01 s, one host multiplexing sessions without head-of-line
-   blocking. Costs an incomplete wasmtime feature and a tokio host.
-4. **Fleet placement**: N containers per host, per-session directories, one budget across
+3. **Parallel tool calls** (Stage B in [docs/async-architecture.md](docs/async-architecture.md)):
+   `execute-many` so the model can fan out commands in one turn — the guest already has the
+   async runtime to await them together (measured 2.02 s → 1.01 s in the spike).
+4. **Streaming observations** (Stage C): command output reaching the guest while it runs,
+   so a failing build is visible before it finishes. Last, because wasmtime's stream support
+   is the least complete part of the async ABI.
+5. **Fleet placement**: N containers per host, per-session directories, one budget across
    nodes, health and restart. Not started, and not implied by what exists.

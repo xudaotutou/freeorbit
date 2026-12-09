@@ -3,72 +3,68 @@
 ///|
 #doc(hidden)
 pub fn wasmExportRun(p0 : Int, p1 : Int) -> Int {
+      @async-core.with_waitableset(async fn() {
+            @async-core.with_task_group(async fn(background_group) {
 
-      let result = mbt_ffi_ptr2str(p0, p1)
+                  let result = mbt_ffi_ptr2str(p0, p1)
 
-      let (result0) : (Result[String, String]) = run(result);
-      let return_area = mbt_ffi_malloc(12)
+                  let return_result: Ref[Result[String, String]?] = Ref(None)
+                  return_result.val = Some(run(result, background_group))
+                  run_task_return(return_result)
 
-      match result0 {
-            Ok(payload) => {
-                  mbt_ffi_store8((return_area) + 0, (0))
+            })
+      })
+}
 
-                  let ptr = mbt_ffi_str2ptr(payload)
-                  mbt_ffi_store32((return_area) + 8, payload.length())
-                  mbt_ffi_store32((return_area) + 4, ptr)
+///|
+fn wasmExportAsyncRunTaskReturn(p0: Int, p1: Int, p2: Int) = "[export]freeorbit:agent/agent@0.1.0" "[task-return]run"
 
-                  ()
+///|
+fn run_task_return(return_result: Ref[Result[String, String]?]) -> Unit {
+
+      match return_result.val {
+            Some(return_value) => {
+
+                  let cleanup_list : Array[Int] = []
+
+                  let (lowered,lowered2,lowered3) = match return_value {
+                        Ok(payload) => {
+
+                              let ptr = mbt_ffi_str2ptr(payload)
+                              cleanup_list.push(ptr)
+
+                              ((0), ptr, payload.length())
+                        }
+                        Err(payload0) => {
+
+                              let ptr1 = mbt_ffi_str2ptr(payload0)
+                              cleanup_list.push(ptr1)
+
+                              ((1), ptr1, payload0.length())
+                        }
+                  }
+
+                  wasmExportAsyncRunTaskReturn(lowered, lowered2, lowered3)
+
+                  cleanup_list.each(mbt_ffi_free)
+
+                  @async-core.task_returned()
+
             }
-            Err(payload1) => {
-                  mbt_ffi_store8((return_area) + 0, (1))
-
-                  let ptr2 = mbt_ffi_str2ptr(payload1)
-                  mbt_ffi_store32((return_area) + 8, payload1.length())
-                  mbt_ffi_store32((return_area) + 4, ptr2)
-
-                  ()
-            }
+            None => ()
       }
-      let ret = return_area
-      return ret
 
 }
 
 ///|
 #doc(hidden)
-pub fn wasmExportRunPostReturn(p0 : Int) -> Unit {
-
-      match (mbt_ffi_load8_u((p0) + 0)) {
-            0 => {
-                  mbt_ffi_free(mbt_ffi_load32((p0) + 4))
-
-            }
-            1 => {
-                  mbt_ffi_free(mbt_ffi_load32((p0) + 4))
-
-            }
-            _ => panic()
-      }
-
+pub fn wasmExportAsyncRun(event_raw : Int, waitable : Int, code : Int) -> Int {
+      @async-core.cb(event_raw, waitable, code)
 }
 
 ///|
-extern "wasm" fn mbt_ffi_malloc(size : Int) -> Int =
-#|(func (param i32) (result i32) (local i32)
-#| local.get 0 i32.const 4 i32.add call $moonbit.gc.malloc
-#| local.tee 1 i32.const 0 call $moonbit.init_array8
-#| local.get 1)
-
-///|
-extern "wasm" fn mbt_ffi_ptr2str(ptr : Int, len : Int) -> String =
-#|(func (param i32) (param i32) (result i32)
-#| local.get 0
-#| local.get 1 call $moonbit.init_array16
-#| local.get 0)
-
-///|
-extern "wasm" fn mbt_ffi_load8_u(offset : Int) -> Int =
-#|(func (param i32) (result i32) local.get 0 i32.load8_u)
+extern "wasm" fn mbt_ffi_free(position : Int) =
+#|(func (param i32) local.get 0 call $moonbit.decref)
 
 ///|
 #owned(str)
@@ -76,18 +72,9 @@ extern "wasm" fn mbt_ffi_str2ptr(str : String) -> Int =
 #|(func (param i32) (result i32) local.get 0)
 
 ///|
-extern "wasm" fn mbt_ffi_store8(offset : Int, value : Int) =
-#|(func (param i32) (param i32) local.get 0 local.get 1 i32.store8)
-
-///|
-extern "wasm" fn mbt_ffi_store32(offset : Int, value : Int) =
-#|(func (param i32) (param i32) local.get 0 local.get 1 i32.store)
-
-///|
-extern "wasm" fn mbt_ffi_load32(offset : Int) -> Int =
-#|(func (param i32) (result i32) local.get 0 i32.load)
-
-///|
-extern "wasm" fn mbt_ffi_free(position : Int) =
-#|(func (param i32) local.get 0 call $moonbit.decref)
+extern "wasm" fn mbt_ffi_ptr2str(ptr : Int, len : Int) -> String =
+#|(func (param i32) (param i32) (result i32)
+#| local.get 0
+#| local.get 1 call $moonbit.init_array16
+#| local.get 0)
 

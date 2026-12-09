@@ -87,7 +87,7 @@ fn persist(msgs : Array[Json]) -> Result[Unit, String] {
 }
 
 /// The whole agent: replay the transcript from memory, then loop until the task is done.
-pub fn run(task : String) -> Result[String, String] {
+pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit]) -> Result[String, String] {
   let cfg = @config.current()
   let max_turns = cfg.max_turns.to_int()
   let ctx_limit = cfg.context_limit.to_int()

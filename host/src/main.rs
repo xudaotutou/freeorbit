@@ -13,17 +13,20 @@ use std::path::PathBuf;
 mod agent_host;
 mod kernel_host;
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_else(|| "smoke".to_string());
     match mode.as_str() {
         "smoke" => kernel_host::smoke(args.next()),
         "run" => {
-            let task = args.collect::<Vec<_>>().join(" ");
-            if task.trim().is_empty() {
-                anyhow::bail!("usage: orbitd run <task>");
+            // One task is one session; several tasks are several sessions driven
+            // concurrently by this one process.
+            let tasks: Vec<String> = args.collect();
+            if tasks.is_empty() || tasks.join("").trim().is_empty() {
+                anyhow::bail!("usage: orbitd run <task> [<task>...]");
             }
-            agent_host::run(&task)
+            agent_host::run_tasks(tasks).await
         }
         "version" => {
             println!("orbitd {} (embedded wasmtime host)", env!("CARGO_PKG_VERSION"));
