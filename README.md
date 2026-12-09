@@ -1,47 +1,51 @@
 # FreeOrbit
 
 A cloud-native, minimal agent runtime: **Freehand's philosophy, a MoonBit WebAssembly
-component, stock Wasmtime, and a container as the only trust boundary.**
+component, and a container as the only trust boundary.**
 
 Freehand showed that for frontier models the best harness is the one that decides the
-least. FreeOrbit asks what that looks like on many cheap VPS nodes: an ~88 KB component
-that decides nothing about the task, a POSIX shell that owns the loop, and rootless Podman
-around both. No Rust toolchain to deploy, no daemon, no custom host.
+least. FreeOrbit turns that into an architecture: the agent loop, its memory policy and its
+time budget live **inside a MoonBit component**; a small Rust host supplies the capabilities
+a component cannot have (a process, a socket, the disk) and decides nothing about the task;
+rootless Podman is the boundary that makes the whole thing safe to run.
+
+## Architecture
 
 ```
-[ VPS host ]
-  └── Podman container, rootless          ← boundary: namespaces, cgroups, fs, network
+[ host machine ]
+  └── Podman rootless container (uid 1000, no daemon)      ← boundary 1: OS isolation
+        │   namespaces / cgroups / filesystem / network
         │
-        ├── runtime A: orbitd (Rust, embedded wasmtime)   ← the agent runtime
-        │     └── orbit-agent.component.wasm in-process   (one warm instance, typed calls)
-        │           import executor / memory / llm / config / meter
-        │           export agent.run(task) -> result<string, string>
-        │           ← the guest owns the whole loop
+        ├── orbitd (Rust, static musl, ~11 MB)            ← boundary 2: system host
+        │     embeds wasmtime 48; supplies capabilities, makes no decisions
+        │     only this layer holds: processes, disk, sockets, budget
         │
-        └── runtime B: orbit (POSIX sh)                   ← reference path, no Rust at all
-              └── wasmtime run --invoke ...
-                    orbit-kernel.component.wasm           (pure api: step / prompt / version)
+        └── orbit-agent.component.wasm (MoonBit, 96 KB)     ← boundary 3: logic host
+              one warm instance, the agent brain
+              import  executor / memory / llm / config / meter
+              export  run(task) -> result<string, string>
+              ↑ the whole agent loop lives in this layer
 ```
 
-Two components, two runtimes, one philosophy:
+Each layer does only what the others cannot:
 
-| | `orbit-agent` (Rust host) | `orbit-kernel` (shell driver) |
+| layer | only job | does not |
 |---|---|---|
-| who holds the loop | **the guest** | the driver |
-| what the host injects | `executor`, `memory`, `llm`, `config`, `meter` | nothing (the component imports only WASI) |
-| per-step cost | none: one warm instance | one process start |
-| needs Rust | yes | no |
+| container | keep damage inside | reason, schedule, decide |
+| `orbitd` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember |
+| MoonBit component | loop, decide, remember, choose deadlines | spawn processes, open sockets, touch the disk |
 
-The agent runtime is the architecture the design asked for: the MoonBit component loops,
-calls the model, runs commands and rewrites its own memory; the Rust host only makes those
-capabilities possible and decides nothing about the task.
+Everything a component cannot do is a typed import; everything the model should decide is
+inside the component. That is the whole design in one sentence.
 
-**The meter is part of that contract.** `meter.current()` returns what the run has really
-spent — input, output and cached tokens, and micro-dollars — as the provider reported it.
-The guest reads it and decides what to do; the host sets only a ceiling
-(`config.max-cost-micros`, from `ORBIT_MAX_COST`) and refuses to buy more when it is
-reached. Prices come from `ORBIT_PRICE_IN` / `ORBIT_PRICE_OUT` / `ORBIT_PRICE_CACHED`
-(USD per 1M tokens), which makes micro-dollars exactly `tokens × price`.
+### The meter
+
+`meter.current()` reports what the run has really spent — input, output and cached tokens,
+and micro-dollars — exactly as the provider reported it. The guest reads those numbers and
+decides what to do; the host sets only a ceiling (`config.max-cost-micros`, from
+`ORBIT_MAX_COST`) and refuses to buy another call once it is reached. Prices come from
+`ORBIT_PRICE_IN` / `ORBIT_PRICE_OUT` / `ORBIT_PRICE_CACHED` (USD per 1M tokens), which makes
+micro-dollars exactly `tokens × price`.
 
 ```bash
 # a run that stops itself at half a millidollar of real, reported usage
@@ -49,10 +53,49 @@ ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
   orbitd run "inspect this repository"
 ```
 
-## The typed boundary
+### Two runtimes, one philosophy
 
-The kernel is a real WebAssembly *component* with a WIT interface, so the host/kernel
-contract is checked by the tools rather than by convention:
+| | `orbit-agent` (Rust host) | `orbit-kernel` (shell driver) |
+|---|---|---|
+| who holds the loop | **the guest** | the driver |
+| what the host injects | `executor`, `memory`, `llm`, `config`, `meter` | nothing (the component imports only WASI) |
+| per-step cost | none: one warm instance | one process start |
+| needs Rust | yes | no |
+| what it carries | the agent | sessions, fleets, cost, `ship`/`adopt` |
+
+The kernel runtime is not legacy: it is the **no-Rust deployment path**, and it is where
+the session, fleet and cross-node commands live. Both runtimes keep sessions as plain
+directories, so a run started under one can be picked up by the other.
+
+## The contract
+
+`kernel/wit-agent/world.wit` is the only contract that matters for the agent runtime:
+
+```wit
+world orbit-agent {
+    import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
+    import memory;     // read() -> string / write(transcript) -> result<_, string>
+    import llm;        // complete(messages) -> result<string, string>
+    import config;     // settings { max-turns, context-limit, max-cost-micros }
+    import meter;      // usage { input, output, cached tokens, cost-micros }
+    export agent;      // run(task) -> result<string, string>
+}
+```
+
+Three of those signatures are deliberate choices, not conveniences:
+
+- **`executor(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
+  line, and *time* is the lever the model must hold: a fixed cutoff turns one long wait into
+  hundreds of polls (Freehand measured 334 polling calls at 10× the cost of an agent that
+  set its own timeout). Argument-list execution would look safer and would take that lever
+  away.
+- **`memory.read` / `memory.write` — not `append` / `truncate`.** The model rewrites its own
+  context as a whole. An append-only API with a truncate helper smuggles the harness's
+  opinion about memory into the interface.
+- **`meter` reports numbers, never advice.** The host says "you have spent 540 micros",
+  never "you should compact now".
+
+The reference runtime exposes a smaller, pure world (`kernel/wit/world.wit`):
 
 ```wit
 interface api {
@@ -63,11 +106,9 @@ interface api {
 world orbit-kernel { export api; }
 ```
 
-`turn` and the meter numbers are typed; the model's reply is a string because it is model
-output; the canonical action comes back as JSON so the driver can act on it without
-trusting the reply it came from:
+It imports **nothing**, so stock `wasmtime run --invoke` drives it with no embedding:
 
-```
+```bash
 $ orbit kernel step 1 100 1000 '{"action":"exec","shell":"ls -la","timeout_s":30}'
 {"v":1,"action":"exec","shell":"ls -la","timeout_s":30}
 
@@ -75,53 +116,79 @@ $ orbit kernel step 3 1 10 'Sure, I will run ls.'
 {"v":1,"action":"retry","reason":"not-json: the reply was not a JSON object; ..."}
 ```
 
-The kernel validates and clamps everything: action in `exec|done`, shell length, timeout
-in `1..86400`, summary length. Every rejection is a typed reason the loop feeds back to the
-model — never a driver guess. It also reads the meter and advises a context trim
-(`memory.keep`) as the context fills.
+### Where the types are, and where a string is
 
-The component imports **nothing**, so stock `wasmtime` runs it with no custom host:
+| boundary | state |
+|---|---|
+| host ↔ component (5 imports, 1 export) | **fully typed**, generated by wit-bindgen and checked by wasmtime |
+| `turn`, `ctx_tokens`, `timeout_s`, budget, usage | **numbers**, not strings |
+| the model's reply | a string — it is model output and cannot be typed in advance |
+| the compiled action | a real enum inside the guest; for the shell runtime it crosses as JSON because the consumer is `sh` |
+| the model's own `bash -lc` line | **is a shell line, by design** |
 
-```bash
-$ make check-imports
-kernel is a component with no imports (pure), interface: freeorbit:kernel/api@0.1.0
+Type safety protects the harness boundary: model bytes are never spliced into the host's own
+command, and the host never parses model text. It does not — and cannot — make the model's
+own commands safe. Containment is the container's job.
+
+## How a step flows
+
 ```
+orbitd run "task"
+  ├─ one Store<HostState>, one instantiated component (warm, per session)
+  └─ calls the guest's run(task)   ← and then does nothing else
+        │
+        ├─ memory.read() ──→ the guest's own transcript
+        ├─ first run: system prompt (owned by the kernel) + the user's task
+        └─ loop {
+              llm.complete(messages)
+                 host: ureq/rustls → API; decode content; charge reported usage
+              meter.current()
+                 over the ceiling? → Err, the run ends
+              protocol.step(turn, ctx_tokens, ctx_limit, reply)
+                 compile the reply into one canonical action:
+                   exec(shell, timeout_s) | done(summary) | retry(reason)
+                 validate: action whitelist, shell size, timeout clamped to 1..86400
+              exec  → executor.execute(shell, timeout_s)
+                        host: bash -lc, kill on deadline, return { exit-code, output }
+              retry → the typed reason goes back as a `[harness]` message
+              trim memory from the meter, by the guest's own policy
+              memory.write(transcript)   host: atomic rename
+           }
+```
+
+The host has no `for turn in …` loop. It calls `run` once; the loop is
+`kernel/agent/agent.mbt`.
 
 ## What the toolchain actually allows
 
 Each of these was measured, not assumed (wasmtime 48.0.11, MoonBit 0.1.20261126,
 wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
-[ADR 0001](docs/adr/0001-kernel-boundary.md):
+[ADR 0001](docs/adr/0001-kernel-boundary.md) and [ADR 0002](docs/adr/0002-rust-host.md).
 
 | Question | Answer |
 |---|---|
 | Can MoonBit emit a component? | **Yes**: `wit-bindgen moonbit` + `wasm-tools component embed/new`. `wasmtime run --invoke 'add(10,20)'` → `30`. |
-| Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom `local:runtime/*` import needs an embedded host. |
-| `wasi:http` from the guest? | From a component, yes in principle — but then the model call would move into a guest that still cannot execute anything. Not this version. |
-| Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; privileged effects stay host-side. |
-| `async func` from MoonBit? | Not through MoonBit's own `async`, which needs 105 `moonbitlang/async` host imports on wasm. |
+| Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `orbitd` exists. |
+| Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
+| `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
+| `async func` from MoonBit? | Not yet: MoonBit's own `async` needs 105 `moonbitlang/async` host imports on wasm. |
 
-So the split is: **the kernel decides, the host does privileged things.** A Rust host with
-`local:runtime` imports and an in-guest `wasi:http` call is the planned next step
-(ADR 0002), and it changes the host, not the contract.
+So `llm` and `executor` are **synchronous** imports: the guest calls, the host blocks, the
+result comes back typed. Async would let a long command overlap with reasoning, and it is
+additive — a new WIT version — not a redesign.
 
 ## Quick start
 
 Requirements: [MoonBit](https://www.moonbitlang.com/), `wasmtime` 48+, `wasm-tools`,
-`wit-bindgen`, `jq`, `bash`.
+`wit-bindgen`, `jq`, `bash`; Rust with `musl-tools` only for the embedded runtime.
 
 ```bash
 make check           # the fast loop: build both components + every offline check (~seconds)
 make kernel          # compile + embed + component-new -> dist/orbit-*.component.wasm
-make bindings        # regenerate kernel/gen + kernel/world after editing the WIT
-make test            # 39 checks: component ABI, validation, loops, budget, resume, fleet, ship
-make check-imports   # assert the components import nothing non-WASI
 make host            # build orbitd for local work (glibc, fast iteration)
-make host-musl       # build the static musl binary that ships (needs musl-gcc)
-make host-run        # load the pure kernel in-process and call it
-make host-test       # the agent runtime's offline suite: the guest owns the loop
-make host-agent TASK="write a hello world" WORKDIR=$PWD   # run one task (WORKDIR = where commands run)
-make image           # rootless container image
+make host-musl       # build the static musl binary that ships
+make bindings        # regenerate kernel/gen + kernel/gen-agent after editing the WIT
+make image           # Alpine image: musl wasmtime + static orbitd + both components
 ```
 
 Run against a real model:
@@ -130,30 +197,27 @@ Run against a real model:
 export ORBIT_API_KEY=sk-...
 export ORBIT_MODEL=gpt-4o-mini
 export ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60   # USD per 1M tokens, for the meter
-./driver/orbit run "write a hello world in Go and run it"
+make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
-Replay a scripted model (how the tests drive the loop):
+Replay a scripted model (how the tests drive everything, no key):
 
 ```bash
 cat > /tmp/mock.txt <<'EOF'
 {"action":"exec","shell":"printf 'hi\n' > out.txt","timeout_s":10}
 {"action":"done","summary":"wrote out.txt"}
 EOF
+ORBIT_MOCK=/tmp/mock.txt ORBIT_AGENT_COMPONENT=$PWD/dist/orbit-agent.component.wasm \
+  ./host/target/release/orbitd run "write a greeting"
+```
+
+The reference runtime, same task shape:
+
+```bash
 ORBIT_MOCK=/tmp/mock.txt ./driver/orbit run "write a greeting"
 ```
 
-Sessions, budget and fleet:
-
-```bash
-./driver/orbit sessions                       # every session under .orbit/sessions
-./driver/orbit show <id>                      # record, spend, result
-./driver/orbit run --session night-1 "..."    # resume that session (cross-node safe: it is a directory)
-ORBIT_MAX_COST=2.00 ./driver/orbit run "..."  # stop the session at $2
-ORBIT_MAX_COST=50 ./driver/orbit fleet --tasks ./tasks --parallel 4   # many agents, one budget
-```
-
-In a rootless container (both runtimes are inside; the embedded one is the entrypoint):
+In a rootless container (both runtimes inside; the embedded one is the entrypoint):
 
 ```bash
 make image
@@ -186,108 +250,116 @@ make check        # both components + 39 shell + 19 host + 9 http checks + impor
 | CI `image` | `workflow_dispatch` or a `v*` tag only | minutes (musl build + container) |
 | `make image` locally | when the container itself changed | minutes |
 
-The image job is deliberately manual: it compiles the musl toolchain target and builds a
-container, which is not worth paying for on every push while the features are still moving.
-Run it with `gh workflow run ci.yml --ref main` (or push a tag) when packaging matters.
+The image job is deliberately off the per-push path: it compiles the musl target and builds
+a container, which is not worth paying for on every push while features are moving. Trigger
+it with `gh workflow run ci.yml --ref main` (or push a tag) when packaging matters.
 
-## How a step flows
+## Sessions and moving them between nodes
 
-1. `orbit` appends the tool result and a status line to the session transcript.
-2. It POSTs the transcript to the model (`curl`, OpenAI-compatible chat completions) and
-   records real usage when the endpoint reports it, otherwise an estimate.
-3. The model replies with one JSON envelope.
-4. `orbit` calls the component: `wasmtime run --invoke 'step(turn, ctx, limit, "<reply>")'`.
-5. The kernel parses, validates, clamps and returns the canonical action (plus a memory
-   hint from the meter).
-6. `orbit` executes it with `bash -lc` under `timeout`, or stops on `done`.
-7. Rejections are appended back as a typed `[harness]` note and the loop continues.
-8. Spend is charged to the session and to the fleet's shared budget file.
-
-Session layout (`.orbit/`):
-
-```
-sessions/<id>/transcript.json      the messages sent to the model
-sessions/<id>/meta.json            turns, tokens, cost, status, summary
-sessions/<id>/log/outputs/tNNN.txt full tool output per turn
-sessions/<id>/log/result.json      final summary
-```
-
-The session is a plain directory, so a run can be moved between nodes and continue there:
+A session is a plain directory, so a run can be moved and continued elsewhere:
 
 ```bash
-# on node A: stop where you like, then ship the session state
-orbit ship night-1 night-1.tar.gz
-
-# on node B: adopt it and keep going, with the same transcript and spend
-orbit adopt night-1.tar.gz
+orbit ship night-1 night-1.tar.gz     # on node A
+orbit adopt night-1.tar.gz            # on node B
 orbit run --session night-1 "continue"
 ```
 
-What travels is **session state** (transcript, meta, tool logs); the project tree is the
-volume you mount into both nodes, and the shell runtime's `--budget-file` / the driver's
-shared spend file is how a fleet keeps one budget across them. The embedded runtime
-(`orbitd`) keeps the same layout under `ORBIT_SESSION`, so the two are interchangeable for
-a hand-off.
+```
+.orbit/sessions/<id>/transcript.json      the messages sent to the model
+.orbit/sessions/<id>/meta.json            turns, tokens, cost, status, summary
+.orbit/sessions/<id>/log/outputs/tNNN.txt full tool output per turn
+.orbit/sessions/<id>/log/result.json      final summary
+```
 
-That is the current multi-VPS story in whole: no scheduler, no service discovery — a
-directory and a bundle. Placement is on the roadmap.
+What travels is **session state**; the project tree is the volume you mount into both nodes.
+`orbitd` keeps the same layout under `ORBIT_SESSION`, so the two runtimes are interchangeable
+for a hand-off. There is no scheduler or service discovery — that is stated plainly rather
+than implied.
 
 ## Commands
 
 ```
+orbitd run <task>                                     the agent runtime (embedded)
+orbitd smoke                                          load the pure kernel in-process
+orbitd version
+
 orbit run [--session <id>] [--task-file <f>] <task>   run or resume a session
 orbit sessions                                        list sessions
 orbit show <id>                                       a session's record and result
 orbit ship <id> [file]                                bundle a session for another node
 orbit adopt <file>                                    unpack a bundle into this node
 orbit fleet --tasks <dir> [--parallel N]              one session per *.task file
-orbit kernel <prompt|version|step>                    talk to the component directly
+orbit kernel <prompt|version|step>                    talk to the kernel component directly
 orbit prompt | version | doctor
 ```
 
 Environment: `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_KERNEL`,
-`ORBIT_WASMTIME`, `ORBIT_HOME`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
-`ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_BUDGET_FILE`,
-`ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_JSON`.
+`ORBIT_AGENT_COMPONENT`, `ORBIT_WASMTIME`, `ORBIT_HOME`, `ORBIT_SESSION`, `ORBIT_WORKDIR`,
+`ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`,
+`ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_BUDGET_FILE`, `ORBIT_MOCK`,
+`ORBIT_MOCK_USAGE`, `ORBIT_JSON`.
 
 ## Layout
 
 ```
-kernel/wit/world.wit              the typed contract
-kernel/src/                       agent logic: protocol.mbt, prompt.mbt (plain MoonBit library)
-kernel/gen/, kernel/world/        generated by wit-bindgen (committed; regenerate with make bindings)
-driver/orbit                      the harness loop (POSIX sh; needs only curl, jq, bash)
-container/Containerfile           alpine + musl wasmtime + static orbitd + both components
-scripts/check_imports.sh          fails if the component imports anything non-WASI
-tests/run_tests.sh                34 offline checks (shell runtime)
-tests/host_tests.sh               offline checks for the embedded runtime (guest loop, meter)
-tests/http_tests.sh               the real transport: ureq, HTTP, usage, 429, budget
-tests/mock_llm.py                 a local OpenAI-compatible endpoint for those tests
-docs/adr/                         the measurements and decisions
+kernel/wit-agent/world.wit        the agent contract (imports + run)
+kernel/wit/world.wit              the pure kernel contract (step / prompt / version)
+kernel/agent/agent.mbt            the agent loop, in the guest
+kernel/src/protocol.mbt           typed action compilation and validation
+kernel/src/prompt.mbt             everything the model sees, ~200 words
+kernel/gen-agent/, kernel/gen/    wit-bindgen output (committed; make bindings regenerates)
+host/src/agent_host.rs            the five imports: process, disk, HTTP, budget, meter
+host/src/kernel_host.rs           embedding smoke test for the pure kernel
+driver/orbit                      the reference runtime (POSIX sh)
+container/Containerfile           alpine + musl wasmtime + static orbitd + components
+scripts/check_imports.sh          fails if a component imports anything non-WASI
+tests/                            67 offline checks + the local mock OpenAI endpoint
+docs/adr/                         the measurements and the decisions behind them
 ```
+
+## Verification
+
+```bash
+make check   # 67 checks, no network, no model, no container
+```
+
+- **39 shell-runtime checks**: component ABI and import audit, action validation and
+  clamping, typed rejections, budget stop, session resume, fleet parallelism, `ship`/`adopt`.
+- **19 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+  transcript the guest keeps, a prose reply is rejected inside the loop and the loop
+  continues, the meter charges reported usage, a turn-budget stop is a typed failure.
+- **9 transport checks**: the host talks real HTTP to a local OpenAI-compatible endpoint —
+  two calls, the second carrying the first turn's tool result, usage driving the budget stop,
+  a 429 surfacing as a typed failure.
+
+CI runs the same scripts, plus a container job that builds the Alpine image and smoke-tests
+both runtimes inside it — on demand and on tags only.
+
+**Not verified yet**: a real model endpoint (every check scripts its replies or uses the local
+mock), a real workload inside the container, and process-tree cleanup when a command outlives
+its deadline (`timeout(1)` kills the direct child only).
 
 ## Honest limitations
 
-- **One process per step.** WASI has no reactor we can drive without embedding, so each
-  step pays a few ms of `wasmtime` startup. Model latency dominates, but this is not an
-  in-process reactor; an embedded Rust host is the fix.
-- **The model's `bash -lc` line is a shell line by design.** Type safety protects the
-  harness boundary — the driver never splices model bytes into its own shell. Containment
-  is the container's job: rootless Podman, a scoped key, no host mount.
-- **Wave-encoding is not JSON.** `--invoke` values are WAT-escaped; the driver decodes
-  them before `jq`. An embedded host would take the typed record instead.
-- **`fleet` is deliberately small**: `xargs -P` over a task directory with one shared
-  spend file. No scheduler, no retries, no node placement yet.
-- **Budget accounting** uses provider usage when reported, otherwise `bytes/4`. Treat it
-  as a guard rail, not billing.
+- **The model's `bash -lc` line is a shell line by design.** Type safety protects the harness
+  boundary; containment is the container's job — rootless Podman, a scoped key, no host mount.
+  Never run FreeOrbit on a host you would not let the model damage.
+- **Imports are synchronous.** A long command blocks the guest during that call. Async is
+  blocked on MoonBit being able to consume component-model `async func`.
+- **One agent per process.** `orbitd` serves one session; parallelism is N processes (the
+  shell runtime's `fleet`). No in-process concurrency yet.
+- **`orbitd` is ~11 MB of Rust.** The component is 96 KB; the host is the price of
+  embedding wasmtime and injecting capabilities.
+- **Budget accounting** uses provider-reported usage for `orbitd` and `bytes/4` estimates in
+  the shell runtime. Treat it as a guard rail, not billing.
 
 ## Roadmap
 
-1. **Embedded Rust host (ADR 0002)**: `local:runtime/executor` and `local:runtime/memory`
-   as real imports, `wasi:http` for the model call, a long-lived component instead of one
-   process per step. The WIT contract gains typed actions; the driver disappears.
-2. **Portable session store** so a run resumes on another node without copying directories.
-3. **Fleet placement**: N containers per host, per-session directories, one budget across
-   nodes; health and restart.
-4. **Async kernel** once MoonBit's component output supports `async func`, so a long
-   command does not block the step.
+1. **Process-group deadlines**: `setsid` + kill the group on timeout, and stream command
+   output to `log/current-command.log` while it runs, so long commands are observable.
+2. **A real-model smoke test**: one scripted task against a real endpoint, kept out of
+   default CI, as the end-to-end proof the mock cannot give.
+3. **Async kernel** when MoonBit's component output supports `async func`: a long command no
+   longer blocks the step, and `wasi:http` becomes reachable for the model call.
+4. **Fleet placement**: N containers per host, per-session directories, one budget across
+   nodes, health and restart. Not started, and not implied by what exists.
