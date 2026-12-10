@@ -385,6 +385,7 @@ async fn run_shell_watch(
     }
     drop(tx);
 
+    let timeout_s = clamp_command_timeout(timeout_s);
     let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
     let mut text = String::new();
     let mut matched = false;
@@ -641,6 +642,22 @@ fn session_env(session: &Path) -> (String, String) {
     )
 }
 
+/// An operator's ceiling on command timeouts, for harness comparisons and for deployments
+/// that want a hard cap. Unset means the model's timeout stands; a smaller model-chosen
+/// timeout is never raised.
+pub(crate) fn clamp_command_timeout(timeout_s: u32) -> u32 {
+    static CAP: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    match CAP.get_or_init(|| {
+        std::env::var("ORBIT_MAX_COMMAND_TIMEOUT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v| *v > 0)
+    }) {
+        Some(cap) => timeout_s.min(*cap),
+        None => timeout_s,
+    }
+}
+
 async fn run_shell(
     workdir: &Path,
     shell: &str,
@@ -648,6 +665,7 @@ async fn run_shell(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<(u32, String)> {
+    let timeout_s = clamp_command_timeout(timeout_s);
     let (transcript, session_dir) = session_env(session);
     let mut command = Command::new("bash");
     command

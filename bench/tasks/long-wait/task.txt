@@ -1,0 +1,1 @@
+Run ./build.sh in the working directory. It is a real build and it takes about 45 seconds; it writes dist/artifact.txt when it is done. Wait for it to finish, then write result.txt containing the single line: built

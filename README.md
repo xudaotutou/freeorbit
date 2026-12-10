@@ -469,9 +469,15 @@ orbitd run "task A" & orbitd run "task B" & wait
 Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_WORKDIR`,
 `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_API_STYLE`, `ORBIT_API_TAGS`,
 `ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
-`ORBIT_LLM_RETRIES`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
-`ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
-`ORBIT_KERNEL`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
+`ORBIT_LLM_RETRIES`, `ORBIT_LLM_MIN_INTERVAL_MS`, `ORBIT_MAX_COMMAND_TIMEOUT`,
+`ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`,
+`ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`,
+`ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
+
+`ORBIT_MAX_COMMAND_TIMEOUT` is an operator's ceiling on the timeout the model asks for (a
+smaller model-chosen timeout is kept): the enforced half of a fixed-cutoff harness, which is
+what the benchmark's `fixed30` arm uses. `ORBIT_LLM_MIN_INTERVAL_MS` spaces model requests
+apart inside one process, for endpoints that rate-limit by the second.
 
 `ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without
@@ -495,6 +501,7 @@ host/tests/concurrency.rs         regression: sessions overlap, one owner per se
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + the local mock OpenAI endpoint
 tui/                              ratatui terminal UI (separate crate, not in the image)
+bench/                            deterministic tasks + two harness arms, with a report
 container/Containerfile           Alpine + static orbitd + the component (no wasmtime CLI)
 docs/adr/                         the measurements and the decisions behind them
 docs/async-wasi.md                async WIT: what works, measured
@@ -506,15 +513,15 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 196 checks, no key, no network, no container
+make check   # 201 checks, no key, no network, no container
 ```
 
-- **57 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
+- **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
   validation and clamping, batch validation (empty, oversized, missing shell, timeout
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **85 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **90 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
@@ -557,6 +564,61 @@ key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:
 The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
 `version`, `doctor`, a scripted session and a background job, all offline.
 
+## Benchmarks
+
+Freehand's evaluation is five benchmarks on frontier models; we cannot reproduce that model
+side. We can reproduce its measurement shape and the claim that matters most for a harness
+of this design — **who sets the command timeout, and what polling costs**. `bench/` runs six
+deterministic tasks whose success a shell verifier decides (no LLM judge), on one machine,
+against one model, in two arms:
+
+- **default** — the runtime as shipped: the model chooses each command's timeout.
+- **fixed30** — `ORBIT_MAX_COMMAND_TIMEOUT=30` plus an instruction to poll: the enforced
+  fixed cutoff Freehand's Figure 7c is about.
+
+Model: `upstage/solar-mini-4-5:free` (the only free model on the endpoint), 3 rounds per
+cell, priced at its list $0.01/$0.04 per 1M tokens. Host: AlmaLinux 9.9, 4 vCPU.
+
+| arm | valid runs | success | turns | in tok | out tok | cost/task | wall/task |
+|---|---|---|---|---|---|---|---|
+| default | 16 | 94% | 3.3 | 3,648 | 195 | $0.000044 | 20.7 s |
+| fixed30 | 15 | 73% | 7.0 | 16,162 | 4,707 | $0.000350 | 85.9 s |
+
+**The polling tax**, on a task whose build takes 45 s and whose final artifact must exist:
+
+| arm | ok | turns | in tok | out tok | wall |
+|---|---|---|---|---|---|
+| default | 3/3 | 3.7 | 3,519 | 131 | 55 s |
+| fixed30 | 0/3 | 24.3 | 69,724 | 22,911 | 396 s |
+
+Under a hard 30 s cutoff the build is killed before it can finish, so the model polls and
+retries: **20× the input tokens, 175× the output tokens, 7× the wall time, and it never
+succeeds.** This is the same effect Freehand measured as 334 polling calls at over 10× the
+cost; the mechanism is the fixed cutoff, not the model.
+
+Runtime overhead, same host, scripted model (so it measures the runtime): 323 ms from
+process start to the first model call, 42 ms per command — of which 41 ms is `bash -lc`
+itself on this host, so the runtime's own share is about 1 ms — 30.9 MB resident per
+session, 23.6 MB image, 1.15 s container start.
+
+**Caveats, stated rather than implied:** the model is a free mini model, so absolute success
+rates say nothing about frontier capability — only the within-model arm comparison is
+meaningful. 5 of 36 runs are excluded because the free tier answered 429 before the task
+started. One run ended `interrupted` because the model issued a broad `pkill -f` whose
+pattern matched the host's own argv (the task text is in it); the verifier still decides
+success.
+
+```bash
+export ORBIT_API_KEY=... ORBIT_MODEL=... ORBIT_API_BASE=...
+sh bench/selftest.sh                       # prove the verifiers are not lying
+BENCH_BIN=./host/target/release/orbitd BENCH_COMPONENT=./dist/orbit-agent.component.wasm \
+BENCH_ROUNDS=3 bench/run-all.sh > bench/results.jsonl
+python3 bench/report.py bench/results.jsonl > bench/REPORT.md
+```
+
+The raw rows are in [bench/results.jsonl](bench/results.jsonl) and the generated report in
+[bench/REPORT.md](bench/REPORT.md); overhead numbers in [bench/overhead.txt](bench/overhead.txt).
+
 ## Honest limitations
 
 - **We pay for async ahead of the capability that needs it.** The shipped CLI runs one
@@ -577,6 +639,10 @@ The container itself is verified by hand on an AlmaLinux 9 host (podman 5.8.2):
   reclaimed once that parent exits (which the group kill guarantees) or at session end. A
   per-command cgroup or PID namespace would close even that, at a cost rootless deployment
   does not justify here.
+- **The model's commands share the host's PID namespace.** A broad `pkill -f` can signal
+  `orbitd` itself, because the task text is in its argv (observed once, in the benchmark). A
+  per-session PID namespace would close this; it is not worth the plumbing yet, but it is a
+  real containment gap rather than a hypothetical one.
 - **Shell backgrounding is not a lifecycle.** `nohup cmd &` inside a command has no owner, so
   the next sweep takes it. That is deliberate — `jobs` is the managed way to keep work
   running, with a handle, a log and a deadline — but it means a model that backgrounds work

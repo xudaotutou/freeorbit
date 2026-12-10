@@ -1,0 +1,1 @@
+Create fizzbuzz.py in the working directory that prints the numbers 1 to 15, one per line, except that multiples of 3 print Fizz, multiples of 5 print Buzz, and multiples of both print FizzBuzz. Then run it to check.

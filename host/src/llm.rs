@@ -439,8 +439,35 @@ impl Client {
         body
     }
 
+    /// Wait if the last request started too recently. Free tiers rate-limit by the second;
+    /// `ORBIT_LLM_MIN_INTERVAL_MS` makes the harness respect that instead of hammering.
+    fn pace() {
+        use std::sync::{Mutex, OnceLock};
+        use std::time::Instant;
+        static INTERVAL: OnceLock<Option<Duration>> = OnceLock::new();
+        static LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+        let interval = *INTERVAL.get_or_init(|| {
+            std::env::var("ORBIT_LLM_MIN_INTERVAL_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis)
+        });
+        let Some(interval) = interval else { return };
+        let last = LAST.get_or_init(|| Mutex::new(None));
+        let mut guard = last.lock().expect("pace lock");
+        if let Some(previous) = *guard {
+            let elapsed = previous.elapsed();
+            if elapsed < interval {
+                std::thread::sleep(interval - elapsed);
+            }
+        }
+        *guard = Some(std::time::Instant::now());
+    }
+
     /// One request, no retry. Exposed so tests can drive the shapes directly.
     pub fn request_once(&self, messages: &Value) -> Result<Completion, LlmError> {
+        Self::pace();
         let body = match self.style {
             Style::OpenAi => self.openai_body(messages),
             Style::Anthropic => self.anthropic_body(messages)?,
@@ -498,9 +525,14 @@ impl Client {
                     if !err.kind.retryable() || attempt >= self.retries {
                         return Err(err);
                     }
-                    let wait = err
-                        .retry_after
-                        .unwrap_or_else(|| Duration::from_millis(500 * 2u64.pow(attempt.min(4))));
+                    let wait = err.retry_after.unwrap_or_else(|| {
+                        let base = if err.kind == ErrorKind::RateLimit {
+                            Duration::from_secs(2)
+                        } else {
+                            Duration::from_millis(500)
+                        };
+                        base * 2u32.pow(attempt.min(4))
+                    });
                     let wait = wait.min(Duration::from_secs(60));
                     eprintln!(
                         "orbitd: {} (retrying in {} ms, attempt {}/{})",

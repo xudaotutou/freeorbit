@@ -1,0 +1,1 @@
+Create three files in the working directory: a.txt containing the single line 1, b.txt containing 2, c.txt containing 3. Also create a file named Makefile with a target test that concatenates a.txt b.txt c.txt into out.txt in that order. Then run make test.

@@ -175,6 +175,7 @@ impl Tasks {
         workdir: PathBuf,
     ) -> Result<abi::Task, String> {
         self.check_capacity(false)?;
+        let timeout_s = crate::agent_host::clamp_command_timeout(timeout_s);
         let id = self.table.next.fetch_add(1, Ordering::Relaxed);
         let log_dir = session.join("log/tasks");
         std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;

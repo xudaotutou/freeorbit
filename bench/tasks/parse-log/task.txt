@@ -1,0 +1,1 @@
+access.log in the working directory has one HTTP request per line, with the status code as the second field. Write summary.txt: one line per distinct status code, formatted "<code> <count>", sorted by code ascending, using only the statuses that appear.

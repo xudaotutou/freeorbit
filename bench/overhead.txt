@@ -1,0 +1,14 @@
+# Harness overhead, measured on the benchmark host
+
+Host: AlmaLinux 9.9, 4 vCPU, 7.6 GB RAM, kernel 5.14, podman 5.8.2.
+Build under test: orbitd 0.7.0 (glibc), component 195,025 B.
+Everything here uses the scripted mock model, so it measures the runtime, not the model.
+
+startup_ms_median=323   (10 runs: process start + wasmtime engine + component init + one call)
+per_command_ms=42       (20 `true` commands; `bash -lc true` alone costs 41 ms on this host,
+                         so the runtime's own share is ~1 ms per command)
+session_peak_rss_kb=30940
+component_bytes=195025
+binary_bytes=12667072
+container_size=23.6 MB
+container_start_ms=1149 (podman run, warm image cache)
