@@ -347,7 +347,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 178 offline checks: 57 protocol+loop, 69 host, 22 cli, 9 http, 21 llm
+make check        # 194 offline checks: 57 protocol+loop, 85 host, 22 cli, 9 http, 21 llm
 ```
 
 | what | when | cost |
@@ -494,7 +494,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 178 checks, no key, no network, no container
+make check   # 194 checks, no key, no network, no container
 ```
 
 - **57 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -502,7 +502,7 @@ make check   # 178 checks, no key, no network, no container
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **69 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **85 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out

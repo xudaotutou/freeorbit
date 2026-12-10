@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::collections::HashMap;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::time::Duration;
@@ -79,6 +80,9 @@ struct Job {
     /// Set when a cancel (or the per-job deadline) asked for the group to die, so a reaped
     /// process is reported as cancelled rather than exited. Shared with the deadline task.
     killed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The per-job deadline timer. It must be cancelled when the job ends: left pending, it
+    /// fires later and signals a pgid that may by then belong to an unrelated command.
+    deadline_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 const MAX_JOBS: usize = 8;
@@ -104,7 +108,12 @@ fn refresh_job(state: &mut HostState, id: u32) -> Option<bindings::freeorbit::ag
                 match job.child.try_wait() {
                     Ok(Some(status)) => {
                         let code = status.code().unwrap_or(124) as u32;
-                        if job.killed.load(std::sync::atomic::Ordering::Relaxed) {
+                        // Cancelled means *we* killed it, which shows up as death by signal.
+                        // A deadline that fired just after the job had already exited must
+                        // not relabel a completed job as cancelled.
+                        let killed = job.killed.load(std::sync::atomic::Ordering::Relaxed)
+                            && status.signal().is_some();
+                        if killed {
                             (bindings::freeorbit::agent::jobs::JobState::Cancelled, true)
                         } else {
                             (bindings::freeorbit::agent::jobs::JobState::Exited(code), true)
@@ -123,6 +132,9 @@ fn refresh_job(state: &mut HostState, id: u32) -> Option<bindings::freeorbit::ag
         state.running_jobs = state.running_jobs.saturating_sub(1);
         if let Some(job) = state.jobs.get_mut(&id) {
             job.state = new_state.clone();
+            if let Some(task) = job.deadline_task.take() {
+                task.abort();
+            }
         }
         // Keep the table bounded: finished jobs beyond KEPT_JOBS are forgotten, their logs stay.
         let mut finished: Vec<u32> = state
@@ -152,6 +164,9 @@ fn stop_all_jobs(state: &mut HostState) {
             signal_group(job.pgid, libc::SIGKILL);
             job.killed.store(true, std::sync::atomic::Ordering::Relaxed);
             job.state = bindings::freeorbit::agent::jobs::JobState::Cancelled;
+        }
+        if let Some(task) = job.deadline_task.take() {
+            task.abort();
         }
     }
     state.running_jobs = 0;
@@ -457,10 +472,15 @@ async fn run_shell_watch(
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     let _registered = pgid.map(|pgid| inflight.add(pgid));
-    let stopped = match pgid {
-        Some(pgid) => Some(watch_for_stop(pgid, session_stop(session))),
-        None => None,
-    };
+    clear_stale_stop(session);
+    let mut stop_flag = None;
+    let mut stop_task = None;
+    if let Some(pgid) = pgid {
+        let (flag, task) = watch_for_stop(pgid, session_stop(session));
+        stop_flag = Some(flag);
+        stop_task = Some(task);
+    }
+    let stopped = stop_flag;
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     if let Some(stdout) = child.stdout.take() {
@@ -523,6 +543,11 @@ async fn run_shell_watch(
         }
     }
 
+    // The watcher must not outlive the command: a leftover task polls forever, holds a pgid
+    // that may later belong to something else, and a stray stop file would then kill it.
+    if let Some(task) = stop_task.take() {
+        task.abort();
+    }
     let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
     if stopped
         .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
@@ -544,10 +569,20 @@ async fn run_shell_watch(
 /// Touching `<session>/stop` asks the host to end the command that is running now: that is
 /// a person's brake, not a model affordance, so it arrives as a normal exit code the model
 /// can read rather than as a cancelled run.
-fn watch_for_stop(pgid: i32, stop_file: PathBuf) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+/// The stop watcher returns its flag **and its task handle**: the caller aborts the handle
+/// when the command ends. Without that, every command in a session leaves a task polling
+/// twice a second forever, holding a pgid that may later belong to something else — a stale
+/// signal aimed at a reused pid kills an unrelated process group.
+fn watch_for_stop(
+    pgid: i32,
+    stop_file: PathBuf,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+) {
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = stopped.clone();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             if stop_file.exists() {
@@ -560,7 +595,25 @@ fn watch_for_stop(pgid: i32, stop_file: PathBuf) -> std::sync::Arc<std::sync::at
             }
         }
     });
-    stopped
+    (stopped, task)
+}
+
+/// Drop a stop request that arrived while nothing was running.
+///
+/// The file is a brake for whoever is running now; left over, it would kill the *next*
+/// command before it starts.
+fn clear_stale_stop(session: &Path) {
+    let _ = fs::remove_file(session_stop(session));
+}
+
+/// Does this process group still exist?
+///
+/// `kill(-pgid, 0)` asks the kernel without signalling anything. A deadline timer that fires
+/// after its job already ended must not claim it cancelled something — and must not signal a
+/// group id that may since have been reused.
+#[cfg(unix)]
+fn group_alive(pgid: i32) -> bool {
+    unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
 /// Send a signal to the command's whole process group.
@@ -634,10 +687,15 @@ async fn run_shell(
     let pgid = child.id().map(|id| id as i32);
     // Hold the registration until this function returns, so an interrupt can find it.
     let _registered = pgid.map(|pgid| inflight.add(pgid));
-    let stopped = match pgid {
-        Some(pgid) => Some(watch_for_stop(pgid, session_stop(session))),
-        None => None,
-    };
+    clear_stale_stop(session);
+    let mut stop_flag = None;
+    let mut stop_task = None;
+    if let Some(pgid) = pgid {
+        let (flag, task) = watch_for_stop(pgid, session_stop(session));
+        stop_flag = Some(flag);
+        stop_task = Some(task);
+    }
+    let stopped = stop_flag;
 
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -672,6 +730,9 @@ async fn run_shell(
     if human_stopped {
         text.push_str("\n[stopped by the human]");
         return Ok((130, text));
+    }
+    if let Some(task) = stop_task.take() {
+        task.abort();
     }
     match status {
         Some(status) => Ok((status.code().unwrap_or(124) as u32, text)),
@@ -1065,8 +1126,13 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
             // The per-job deadline is the model's own choice of how long this deserves.
             let deadline_killed = killed.clone();
             let deadline = std::time::Duration::from_secs(timeout_s.max(1) as u64);
-            tokio::spawn(async move {
+            let deadline_task = tokio::spawn(async move {
                 tokio::time::sleep(deadline).await;
+                // The job may have finished between polls; then there is nothing to cancel
+                // and claiming otherwise would mislabel a completed job as cancelled.
+                if !group_alive(pgid) {
+                    return;
+                }
                 deadline_killed.store(true, std::sync::atomic::Ordering::Relaxed);
                 signal_group(pgid, libc::SIGTERM);
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1086,6 +1152,7 @@ impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<Host
                         log_rel: log_rel.clone(),
                         state: job_state_running(),
                         killed,
+                        deadline_task: Some(deadline_task),
                     },
                 );
             });

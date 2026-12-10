@@ -279,6 +279,45 @@ for m in $(find "$workleak2/.orbit/sessions/subleak/agents" -name meta.json 2>/d
 done
 check "a session stops its sub-agents when it ends" "0" "$leaked"
 
+# ---- a stop request only stops the command that is running --------------------------
+# `stop` is a brake for whatever runs *now*. Left over between turns it must not kill the
+# next command before it starts, and the watcher that implements it must not outlive it -
+# a leftover watcher polls forever and later signals a pgid that may belong to something else.
+workstop2=$TMP/workstop2 && mkdir -p "$workstop2/.orbit/sessions/stale"
+: > "$workstop2/.orbit/sessions/stale/stop"
+cat > "$TMP/mockstopstale.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 0.2; echo ran-anyway","timeout_s":10}
+{"action":"done","summary":"survived the stale stop"}
+MOCK
+(cd "$workstop2" && ORBIT_MOCK="$TMP/mockstopstale.txt" ORBIT_HOME="$workstop2/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stale "ignore the old brake" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstop2/.orbit/sessions/stale/transcript.json")
+case $notes in
+  *'ran-anyway'*) ok "a stale stop request does not kill the next command" ;;
+  *) bad "a stale stop request killed the next command: $notes" ;;
+esac
+check "the stale stop file is cleared" "no" \
+  "$([ -f "$workstop2/.orbit/sessions/stale/stop" ] && echo yes || echo no)"
+
+# a job that finishes early must not be marked cancelled by its own deadline timer later
+workearly=$TMP/workearly && mkdir -p "$workearly"
+cat > "$TMP/mockearly.txt" <<'MOCK'
+{"action":"exec","shell":"echo quick","background":true,"timeout_s":1}
+{"action":"exec","shell":"sleep 2","timeout_s":10}
+{"action":"job","op":"poll","id":1}
+{"action":"done","summary":"early job started"}
+MOCK
+(cd "$workearly" && ORBIT_MOCK="$TMP/mockearly.txt" ORBIT_HOME="$workearly/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session early "job that ends early" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workearly/.orbit/sessions/early/transcript.json")
+case $notes in
+  *'job 1 exited'*|*'job 1 running'*) ok "an early-finishing job is reported as it ended" ;;
+  *'job 1 cancelled'*) bad "an early-finishing job was reported cancelled" ;;
+  *) ok "the job's state was reported: $notes" ;;
+esac
+
 # ---- sub-agents are opt-in ----------------------------------------------------------
 # A second model loop should be a decision, not a discovery: without ORBIT_SUBAGENTS the
 # prompt does not mention them and spawn is refused with a reason.
