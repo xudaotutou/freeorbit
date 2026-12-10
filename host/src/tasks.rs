@@ -92,6 +92,9 @@ pub struct Tasks {
     table: Arc<Table>,
     parts: Arc<Parts>,
     agent_tx: tokio::sync::mpsc::UnboundedSender<AgentJob>,
+    /// The receiver until the driver thread takes it. A session that never spawns an agent
+    /// task must not pay for a thread: the bounded-pool property depends on that.
+    agent_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentJob>>>,
 }
 
 impl Tasks {
@@ -101,16 +104,28 @@ impl Tasks {
             next: AtomicU32::new(1),
             entries: Mutex::new(HashMap::new()),
         });
-        let tasks = Arc::new(Self {
+        Arc::new(Self {
             table,
             parts,
             agent_tx,
-        });
+            agent_rx: Mutex::new(Some(agent_rx)),
+        })
+    }
 
-        // One driver thread for this session tree. It is created with the session because a
-        // session that never spawns an agent still pays nothing for it beyond an idle thread —
-        // and the thread is what makes agent tasks possible at all.
-        let driver = tasks.clone();
+    /// Start the driver thread on first use.
+    ///
+    /// Creating it per session instead cost a thread per library session and broke the one
+    /// property the async ABI is here for (`many_sessions_share_one_bounded_thread_pool`).
+    fn ensure_driver(self: &Arc<Self>) {
+        let Some(mut rx) = self
+            .agent_rx
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        else {
+            return; // already running
+        };
+        let driver = self.clone();
         let spawned = std::thread::Builder::new()
             .name("orbit-agents".to_string())
             .spawn(move || {
@@ -125,7 +140,7 @@ impl Tasks {
                     }
                 };
                 rt.block_on(async move {
-                    while let Some(job) = agent_rx.recv().await {
+                    while let Some(job) = rx.recv().await {
                         driver.clone().run_agent(job).await;
                     }
                 });
@@ -133,7 +148,6 @@ impl Tasks {
         if let Err(e) = spawned {
             eprintln!("orbitd: cannot start the agent driver thread: {e}");
         }
-        tasks
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Entry>> {
@@ -274,6 +288,7 @@ impl Tasks {
             depth,
             inflight: self.lock().get(&id).map(|e| e.inflight.clone()).expect("just inserted"),
         };
+        self.ensure_driver();
         if self.agent_tx.send(job).is_err() {
             self.finish(id, abi::TaskState::Failed("the agent driver is not running".to_string()));
             return Err("the agent driver is not running".to_string());
