@@ -114,7 +114,7 @@ fn messages_path(session: &Path) -> PathBuf {
 /// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, so the
 /// meter stays integer-only.
 /// Sub-agents are opt-in: a second model loop should be a decision, not a discovery.
-fn subagents_enabled() -> bool {
+pub fn subagents_enabled() -> bool {
     std::env::var("ORBIT_SUBAGENTS")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
@@ -882,9 +882,10 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
                 ),
                 bindings::freeorbit::agent::tasks::TaskKind::Agent => {
                     if !state.settings.subagents {
+                        // Keep the switch's name out of the transcript: the model cannot set
+                        // it, and an operator reads it from `doctor` instead.
                         return Err(
-                            "sub-agents are disabled for this run (set ORBIT_SUBAGENTS=1 to allow them)"
-                                .to_string(),
+                            "sub-agents are not available in this session".to_string()
                         );
                     }
                     let depth = state.depth;

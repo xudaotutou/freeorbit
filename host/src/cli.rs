@@ -351,6 +351,14 @@ async fn doctor() -> Result<()> {
     }
     println!("sessions:  {}", sessions::sessions_root().display());
     println!("processes: {} reaping ({})", crate::reaper::mode(), crate::reaper::child_count());
+    println!(
+        "sub-agents: {}",
+        if crate::agent_host::subagents_enabled() {
+            "on (ORBIT_SUBAGENTS is set)"
+        } else {
+            "off (default; a second model loop is opt-in)"
+        }
+    );
     println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
     let rt = runtime()?;
     println!("protocol:  {}", rt.version().await?);

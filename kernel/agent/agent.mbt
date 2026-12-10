@@ -296,22 +296,14 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           Some(k) => k
           None => "shell"
         }
-        let spec = match string_field(action, "spec") {
-          Some(v) => v
-          None => ""
-        }
-        let timeout_s = match int_field(action, "timeout_s") {
-          Some(t) => Some(t.reinterpret_as_uint())
-          None => None
-        }
-        let workdir = match string_field(action, "workdir") {
-          Some(w) => Some(w)
-          None => None
-        }
-        match @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir) {
-          Ok(task) =>
-            "[task " + task.id.to_string() + "] " + task_state_text(task.state) + "; at " + task.at
-          Err(e) => "[harness] could not start the task: " + e
+        // A sub-agent is a second model loop. When this run does not allow them, refuse here
+        // rather than relying on the host, and never leak the switch's name to the model.
+        if kind_text == "agent" && !@config.current().subagents {
+          "[harness] sub-agents are not available in this session"
+        } else if kind_text == "agent" || kind_text == "shell" {
+          spawn_task(action, kind_text)
+        } else {
+          "[harness] task kind must be shell or agent, got: " + kind_text
         }
       } else {
         let id = match int_field(action, "id") {
@@ -519,6 +511,27 @@ fn task_state_text(state : @tasks.TaskState) -> String {
       }
     Cancelled => "cancelled"
     Failed(reason) => "failed: " + reason
+  }
+}
+
+/// Start background work from a task reply, and return the line the model reads.
+async fn spawn_task(action : Json, kind_text : String) -> String {
+  let spec = match string_field(action, "spec") {
+    Some(v) => v
+    None => ""
+  }
+  let timeout_s = match int_field(action, "timeout_s") {
+    Some(t) => Some(t.reinterpret_as_uint())
+    None => None
+  }
+  let workdir = match string_field(action, "workdir") {
+    Some(w) => Some(w)
+    None => None
+  }
+  match @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir) {
+    Ok(task) =>
+      "[task " + task.id.to_string() + "] " + task_state_text(task.state) + "; at " + task.at
+    Err(e) => "[harness] could not start the task: " + e
   }
 }
 

@@ -331,12 +331,42 @@ MOCK
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workoff/.orbit/sessions/off/transcript.json")
 case $notes in
-  *'sub-agents are disabled'*) ok "spawning is refused when sub-agents are off" ;;
+  *'sub-agents are not available'*) ok "spawning is refused when sub-agents are off" ;;
   *) bad "spawn was not refused with a reason: $notes" ;;
 esac
 case $notes in
   *'[task 1]'*) bad "a sub-agent ran even though the feature is off" ;;
   *) ok "no sub-agent was started while the feature is off" ;;
+esac
+case $notes in
+  *'ORBIT_SUBAGENTS'*) bad "the refusal leaked the switch's name to the model" ;;
+  *) ok "the refusal does not name the switch" ;;
+esac
+check "no sub-agent session was created" "no" \
+  "$([ -d "$workoff/.orbit/sessions/off/agents" ] && echo yes || echo no)"
+
+# the same refusal must hold for the current action shape, and for an explicit "off"
+workoff2=$TMP/workoff2 && mkdir -p "$workoff2"
+cat > "$TMP/mockoff2.txt" <<'MOCK'
+{"action":"task","op":"spawn","kind":"agent","spec":"child work"}
+{"action":"done","summary":"tried the new shape"}
+MOCK
+(cd "$workoff2" && ORBIT_MOCK="$TMP/mockoff2.txt" ORBIT_HOME="$workoff2/.orbit" ORBIT_SUBAGENTS=0 \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session off2 "try again" > /dev/null 2>&1)
+notes2=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workoff2/.orbit/sessions/off2/transcript.json")
+case $notes2 in
+  *'sub-agents are not available'*) ok "an explicit ORBIT_SUBAGENTS=0 also refuses" ;;
+  *) bad "the agent task was not refused with 0: $notes2" ;;
+esac
+check "an explicitly disabled run created no sub-agent session" "no" \
+  "$([ -d "$workoff2/.orbit/sessions/off2/agents" ] && echo yes || echo no)"
+
+# and the prompt must not teach the capability at all
+prompt_off=$(cd "$workoff2" && env -u ORBIT_SUBAGENTS "$ORBITD" prompt 2>/dev/null)
+case $prompt_off in
+  *'"kind":"agent"'*) bad "the model-facing prompt still mentions agent tasks when they are off" ;;
+  *) ok "the prompt does not mention agent tasks when they are off" ;;
 esac
 
 # ---- a sub-agent can be given its own working directory ----------------------------

@@ -161,8 +161,11 @@ Six of those signatures are deliberate choices, not conveniences:
   is what tells the model which cost it is buying.
 - **Agent tasks are opt-in (`ORBIT_SUBAGENTS=1`), and off by default.** A sub-agent is a second
   model loop; discovering it should be a decision, not a surprise. With the flag off the
-  prompt does not mention sub-agents at all (374 words instead of 490) and `spawn` is refused
-  with a reason. It is the same shape as `jobs`, over a different object: A sub-agent is
+  prompt does not mention sub-agents at all (374 words instead of 490), the guest refuses an
+  `agent` spawn locally *before* calling the host, and the host refuses it again if anything
+  bypasses that — the refusal says only "not available in this session", never the switch's
+  name, because the model cannot set it and should not be taught to ask. `orbitd doctor`
+  reports which mode a process is in. It is the same shape as `jobs`, over a different object: A sub-agent is
   another instance of the same component with its own context and its own session
   directory; the model gets a handle and decides how much parallelism is worth its cost.
   The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
