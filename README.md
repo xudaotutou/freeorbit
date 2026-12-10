@@ -838,20 +838,22 @@ next, in order:
    `Config::concurrency_support`, and the guest cannot observe mid-command anyway (it is
    single-threaded inside `execute`). So it stays unimplemented, with a reason rather than a
    hope.
-2. **A shared budget across a session tree.** Each sub-agent currently bills its own
-   counters against the same ceiling, so N children can each spend the full budget. A shared
+2. **A shared budget across a session tree.** Each sub-agent currently bills its own counters
+   against the same ceiling, so N children can each spend the full budget. A shared
    `Arc<AtomicU64>` across the tree is the missing accounting, and the driver already exists
-   to carry it.
-3. **Several sessions as ordinary orchestration**: a compose file / systemd unit per host so
-   "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
-   for the case where independent processes must respect one ceiling. The runtime does not
-   grow a scheduler back for it.
-4. **Command egress control.** The credential is out of the sandbox but the network is not,
+   to carry it. This is stability, not bookkeeping: a sub-agent that cannot overspend its
+   parent is one that cannot take the session down with it.
+3. **Command egress control.** The credential is out of the sandbox but the network is not,
    and `unshare -n` is denied inside the container (measured). The two honest options are a
    second, network-less executor container — which costs ~100 ms per command as an RPC
    (measured) and puts a layer between the model and its machine — or a microVM platform
    that supplies per-sandbox egress. Neither is taken yet; the gateway is where agent traffic
    already converges, so it is the natural place to add a policy when one is chosen.
+4. **Several sessions as ordinary orchestration**, last on purpose: a compose file / systemd
+   unit per host so "run four tasks" is four containers. Starting four sessions is a shell
+   one-liner; losing one to a wedged or mis-recorded task is unrecoverable, so the task
+   lifecycle and budget work above comes first. The runtime still does not grow a scheduler
+   for it.
 5. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
    verified by hand (podman 5.8.2 on AlmaLinux 9: version, doctor, a scripted session, a
    background task, a keyless session through the gateway, and the hardened flag set); a tag
