@@ -160,19 +160,24 @@ jobs:
           push-to-registry: true
 
       - name: Summary
+        env:
+          # Through the environment, not interpolated into the script: a multi-line output
+          # pasted into a run block becomes one command line per line (exit 127).
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           {
             echo "### Image"
             echo ""
             echo '```'
-            printf '%s\n' ${{ steps.meta.outputs.tags }}
+            printf '%s\n' "$TAGS"
             echo '```'
             echo ""
-            if [ "${{ steps.push.outputs.digest }}" != "" ]; then
-              echo "digest: \`${{ steps.push.outputs.digest }}\`"
+            if [ -n "$DIGEST" ]; then
+              echo "digest: \`$DIGEST\`"
               echo ""
               echo "verify with:"
-              echo '`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" --certificate-oidc-issuer https://token.actions.githubusercontent.com ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}`'
+              echo "\`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ${IMAGE}@${DIGEST}\`"
             else
               echo "not published (push disabled)"
             fi
