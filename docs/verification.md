@@ -73,7 +73,7 @@ It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local l
 key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
 (2 turns, $0, `hello.txt` written, record done with a finish time).
 
-The container is verified two ways: by the `image` CI job on a tag (green on `v0.8.0` — it
+The container is verified two ways: by the `release` workflow on a tag (green on `v0.9.0` — it
 builds the musl binaries, runs `version` and `doctor`, runs an offline session, and checks
 that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
 with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless

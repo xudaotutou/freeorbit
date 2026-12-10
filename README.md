@@ -5,7 +5,7 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.8.0` (tag `v0.8.0`); `main` carries later task-lifecycle fixes |
+| version | `0.9.0` (tag `v0.9.0`): MoonBit gateway, published image |
 | checks | **276** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |

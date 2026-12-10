@@ -96,10 +96,11 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
             tags="$tags $IMAGE:$version"
-            case "$version" in
-              *.*) tags="$tags $IMAGE:${version%.*}" ;;
-            esac
-            tags="$tags $IMAGE:latest"
+            # 1.2.3 also gets :1.2 and :latest; 1.2.3-rc1 gets neither, because moving
+            # `latest` to a pre-release is how people accidentally run one.
+            if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              tags="$tags $IMAGE:${version%.*} $IMAGE:latest"
+            fi
           else
             tags="$tags $IMAGE:edge"
           fi
