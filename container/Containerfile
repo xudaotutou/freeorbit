@@ -18,8 +18,11 @@ FROM alpine:3.20
 # that is not linked. Without it the first workflow publish is refused ("denied") even though
 # the token carries `packages: write`.
 LABEL org.opencontainers.image.source="https://github.com/xudaotutou/freeorbit"
-LABEL org.opencontainers.image.description="A minimal agent runtime: Freehand's philosophy, a MoonBit WebAssembly component, and the container as the trust boundary"
-LABEL org.opencontainers.image.licenses=Apache-2.0
+# Description and licence are deliberately not repeated here. In CI they come from the
+# repository's own metadata (docker/metadata-action derives them), so stating them here would
+# be a second, silently divergent copy — it already was: this file said Apache-2.0 while
+# LICENSE says MIT. `source` stays because it is the label GHCR links the package by, and a
+# local `make image` build needs it too.
 # bash is a runtime dependency: the host executes model commands with `bash -lc`.
 # curl and jq are not needed (the host has ureq and serde_json).
 RUN apk add --no-cache bash ca-certificates \
