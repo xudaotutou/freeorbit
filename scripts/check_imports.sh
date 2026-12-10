@@ -39,4 +39,4 @@ if [ "$wasi" -ne 0 ]; then
   echo "the agent component imports WASI ($wasi interfaces); it must not" >&2
   exit 1
 fi
-printf 'agent imports exactly its seven capabilities, no WASI\n'
+printf 'agent imports exactly its eight capabilities, no WASI\n'

@@ -142,7 +142,7 @@ fn adopt(current : Array[Json]) -> (Array[Json], Bool) {
     Some(a) =>
       if a.length() == 0 {
         let fresh : Array[Json] = []
-        fresh.push(message("system", @protocol.system_prompt()))
+        fresh.push(message("system", @protocol.system_prompt(@config.current().subagents)))
         (fresh, true)
       } else {
         (a, false)
