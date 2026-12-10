@@ -102,7 +102,7 @@ directory; `stop_on`, process groups, the deadline kill and the subreaper sweep 
 ## Consequences
 
 - **The gap is documented, not fixed.** Command egress stays open, and
-  [the README](../../README.md#honest-limitations) says so plainly.
+  [the limitations](../limitations.md) says so plainly.
 - **The current arrangement is the cheap one.** No RPC per command, one image, one latency
   number a reader can predict.
 - **The seam does not exist yet.** Extracting the trait now, with no consumer, would be

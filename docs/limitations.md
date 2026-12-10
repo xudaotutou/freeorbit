@@ -1,0 +1,52 @@
+# Honest limitations
+
+- **We pay for async ahead of the capability that needs it.** The shipped CLI runs one
+  session per process, so the async ABI's only real benefit — many instances on one bounded
+  thread pool — is not used yet; it is there for sub-agents. Meanwhile it costs ~41 KB of
+  component, ~0.8 MB of host and a dependency on a feature wasmtime calls incomplete.
+- **The async ABI is a non-default, explicitly incomplete wasmtime feature.** It is what
+  this runtime is built on now, so that risk is carried: `component-model-async` can change
+  under us, and a handful of edge cases are marked `should_panic` in wasmtime's own tests.
+- **One process, one session.** Several tasks are several processes. That is a deliberate
+  refusal to build a scheduler, not a missing feature; it also means each session gets its
+  own budget, log and restart story.
+- **Process ownership is enforced, and that changes one workflow.** The host declares itself
+  a child subreaper and sweeps after every command: anything that reports the host as its
+  parent but belongs to no command is killed and reaped. So a `setsid` escapee no longer
+  survives its parent, and the sweep cascades through its children. The narrower boundary
+  that remains: a process whose parent is *still alive* is not a stray yet, so it is only
+  reclaimed once that parent exits (which the group kill guarantees) or at session end. A
+  per-command cgroup or PID namespace would close even that, at a cost rootless deployment
+  does not justify here.
+- **The model's commands share the host's PID namespace.** A broad `pkill -f` can signal
+  `orbitd` itself, because the task text is in its argv (observed once, in the benchmark). A
+  per-session PID namespace would close this; it is not worth the plumbing yet, but it is a
+  real containment gap rather than a hypothetical one.
+- **Shell backgrounding is not a lifecycle.** `nohup cmd &` inside a command has no owner, so
+  the next sweep takes it. That is deliberate — the `task` action is the managed way to keep
+  work running, with a handle, a log and a deadline — but it means a model that backgrounds
+  work with `&` will find it gone.
+- **`orbitd` is 12.8 MB of Rust** (static musl), the gateway is 1.9 MB, and the component is 195 KB because it
+  ships MoonBit's async runtime. The host is the price of embedding wasmtime.
+- **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
+  session would want a log-structured format.
+- **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with
+  backoff, honouring `Retry-After` and capped at 60 s (`ORBIT_LLM_RETRIES`, default 3), but
+  each process keeps its own count and its own ceiling: sub-agents do not share a budget.
+- **The sandbox has no egress policy.** The credential is outside it (see
+  [the gateway](operations.md#the-credential-gateway)), but the network is not: a command can still reach
+  the internet. `unshare -n` is denied inside the container, so closing this needs a
+  per-command namespace we cannot create or a microVM platform that provides one.
+- **The credential gateway is not in the action path, and must stay that way.** It was
+  rejected as a place to enforce command policy: that would put a decider between the model
+  and its machine, which is the one thing this design refuses to do.
+- **A task handle is process-local; its record is not.** After a restart the handle is gone
+  (there is nothing left to wait on or cancel), but `log/tasks/index.jsonl` keeps what each
+  task did, and a resumed session replays it: `poll` answers with the recorded exit code,
+  summary or cancellation instead of "unknown task". A task the process died in the middle of
+  is recorded as *unfinished*, not as never having existed — that distinction is the whole
+  point, because the model asked for the work and its log file may still hold the output.
+  Only the most recent 16 records are replayed.
+- **The budget is per session.** Two processes have two ceilings; a shared fleet ceiling
+  would need an external counter and was deliberately dropped with the shell runtime.
+

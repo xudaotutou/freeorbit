@@ -1,0 +1,199 @@
+# Operations: running, steering, moving
+
+## Running in a container
+
+In a rootless container, with the credential outside the sandbox:
+
+```bash
+make image
+ORBIT_API_KEY=... ./container/run.sh "inspect this repository"
+# WORKDIR=/srv/project SESSION=nightly ORBIT_MODEL=... ./container/run.sh "..."
+```
+
+`container/run.sh` starts two containers that share a network namespace and nothing else:
+the agent (`uid 1000`, `--cap-drop=ALL`, `--security-opt no-new-privileges`,
+`--pids-limit`, `--memory`, `--cpus`, read-only root filesystem with a 64 MB `/tmp`) and the
+gateway holding the key. The agent gets `ORBIT_LLM_PROXY=1` and no key at all; the gateway
+answers on `127.0.0.1:18990` and forwards to the provider. Both are the same image, started
+with different entry points.
+
+The manual equivalent, if you would rather see the flags:
+
+```bash
+podman run --rm -it --userns=keep-id \
+  --cap-drop=ALL --security-opt no-new-privileges \
+  --pids-limit=256 --memory=1g --cpus=1 \
+  --read-only --tmpfs /tmp:rw,size=64m \
+  -v "$PWD:/work:z" \
+  -e ORBIT_LLM_PROXY=1 -e ORBIT_API_BASE=http://127.0.0.1:18990/v1 \
+  freeorbit:dev run "inspect this repository"          # note: no ORBIT_API_KEY here
+```
+
+Passing `-e ORBIT_API_KEY` to the agent container still works and is **discouraged**: the
+model's own commands can read that variable, and one command that prints its environment
+publishes the key. See [ADR 0003](adr/0003-isolation-gateway.md) for the measurement
+and for the alternatives that were rejected. Where the key is must be verifiable, not
+assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` or
+`credential: key in this process`.
+
+The image is Alpine + two **statically linked** Rust binaries + the component: **25.8 MB**
+(23.6 MB before the gateway), and it runs as UID 1000 with no daemon inside. `orbitd`
+embeds wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed
+shell driver); `curl` and `jq` are gone too, because the host uses `ureq` and `serde_json`. `bash` stays — that is how model
+commands run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
+scripted session, a background task, a keyless session through the gateway, and the hardened
+flag set all run inside the container.
+
+
+
+## The credential gateway
+
+The model runs `bash -lc` in the sandbox, so anything that process can reach, the model can
+reach. That includes its environment: with `ORBIT_API_KEY` in it, one command —
+`env | grep ORBIT_API_KEY` — reads the key and, because the sandbox has network access,
+could send it anywhere. Dropping the variable is not a fix either: a process can read the
+environment of another process with the same uid through `/proc`, so the key has to leave
+the sandbox, not just its argv.
+
+So it does. `orbit-llm-gateway` is a second, small process that holds the key and shares
+only the agent's network namespace:
+
+| | agent container | gateway container |
+|---|---|---|
+| runs | `orbitd` (the loop, commands, sessions) | `orbit-llm-gateway` (HTTP forwarding) |
+| holds | processes, disk, budget | the provider key |
+| credentials | none (`ORBIT_LLM_PROXY=1`) | `ORBIT_API_KEY` or `ORBIT_GATEWAY_KEY_FILE` |
+| talks to the model | `POST 127.0.0.1:18990/v1/...` | the provider |
+
+The gateway is not in the action path. It adds `Authorization` (or `x-api-key` and
+`anthropic-version`), optionally injects `ORBIT_API_TAGS` into an OpenAI body, forwards the
+request, and returns the provider's status and body unchanged — a 429 stays a 429, because
+retrying is the agent's job and retrying in two places would double the wait. It has no
+allowlist, no rewriting and no approval step, and it never runs a command or reads a file.
+
+Settings live where they belong: model, base, retries and context limit are the agent's
+(`ORBIT_MODEL`, `ORBIT_LLM_PROXY`, `ORBIT_API_BASE`); the credential, style and tags are the
+gateway's.
+
+**What this does not fix.** The gateway shares the network namespace, so the same transport
+that reaches the provider also reaches the internet: command egress is still open. Closing
+it needs either a per-command network namespace (`unshare -n` is denied inside the container,
+measured) or a microVM platform that supplies egress control. It is listed as a limitation
+rather than implied to be solved.
+
+The gateway is also 25 offline checks of its own — see [Verification](verification.md) — and
+the decisions, measurements and rejected alternatives are in
+[ADR 0003](adr/0003-isolation-gateway.md).
+
+## Watching and steering a run
+
+`orbitd run` writes to stderr while it works, and every session keeps its state on disk. The
+terminal UI reads that same session directory and adds the one thing a reader cannot do:
+talk back.
+
+```bash
+make tui                                # build it once
+orbitd-tui                              # reads $ORBIT_HOME, or ./.orbit
+orbitd-tui --home /mnt/volume/.orbit    # a volume mounted from a container
+```
+
+```
+┌ sessions ────────────────┬ rebuild ──────────────────────────────────────┐
+│ ▶ probe     running  3   │ 3 turns · $0.0003 · tidy the build            │
+│   bench     done     7   │ model  {"action":"exec","shell":"cargo build"}│
+│   fix-ci    failed   2   │ tool   finished in 4.2s, exit 0               │
+│                          │ human  use make -j4                           │
+├──────────────────────────┴───────────────────────────────────────────────┤
+│ say something: use make -j4_                                             │
+└──────────────────────────────────────────────────────────────────────────┘
+↑↓ select · Enter send · Esc stop command · Tab scroll · q quit
+```
+
+Two write surfaces, one owner each — this is the point, not a detail:
+
+| who | file | why |
+|---|---|---|
+| the model | `transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
+| a person | `inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
+| a person | `stop` | touch it to end the command that is running now: the host kills its process group and returns exit 130 as a normal tool result, so the run continues |
+
+**Enter** appends to the inbox when the session is live, and starts `orbitd run --session`
+when it is idle. **Esc** touches `stop`. The UI never writes a transcript, never starts a
+session twice, and opens no port — it can run on your laptop against a mounted volume.
+
+The TUI is a separate crate: `ratatui` is not a dependency of `orbitd`, the binary is not in
+the image, and `cargo build --bin orbitd` never compiles it.
+
+## Sessions and moving them between nodes
+
+A session is a plain directory, so a run can be moved and continued elsewhere:
+
+```bash
+orbitd run --session night-1 "…"      # on node A
+orbitd ship night-1 night-1.orbitpack
+orbitd adopt night-1.orbitpack         # on node B
+orbitd run --session night-1 "continue"
+```
+
+```
+$ORBIT_HOME/sessions/<id>/transcript.json   the messages sent to the model
+                                            (exposed to commands as $ORBIT_TRANSCRIPT;
+                                             the model may rewrite it — edits stick)
+$ORBIT_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
+                                            started, finished
+$ORBIT_HOME/sessions/<id>/log/              tool output, last command, tasks/<id>.out,
+                                            tasks/index.jsonl (what each task did)
+$ORBIT_HOME/sessions/<id>/.lock             flock: one owner at a time
+```
+
+A resumed session keeps its record: `started` never moves, and turns, tokens and cost
+accumulate across runs instead of being reset. A run stopped with Ctrl-C is recorded as
+`interrupted` (exit code 130) after the host kills whatever was running — the in-flight
+command's process group and every background job — so the record never says `running` for
+something that is gone.
+
+What travels is **session state**; the project tree is the volume you mount. A bundle
+carries a manifest with a sha256 per file, and `adopt` refuses a bundle that does not match
+it. There is no scheduler or service discovery — several sessions are several processes,
+and that is stated plainly rather than implied.
+
+## Commands
+
+```
+orbitd run [--session <id>] [--task-file <f>] [--allow-subagents] <task>
+                                                        run one session
+orbitd sessions [--json]                                list sessions
+orbitd show <id>                                        a session's record and result
+orbitd ship <id> [file]                                 bundle a session for another node
+orbitd adopt <file>                                     unpack and verify a bundle
+orbitd models                                           what the endpoint offers (context, price)
+orbitd-tui [--home <path>]                              watch sessions and talk to them
+orbitd prompt                                           the model-facing prompt
+orbitd version                                          driver and component versions
+orbitd doctor                                           what this process can do
+orbitd kernel prompt|version|step …                      the kernel test fixture
+```
+
+`run` takes one task. Several tasks are several processes:
+
+```bash
+orbitd run "task A" & orbitd run "task B" & wait
+```
+
+Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_WORKDIR`,
+`ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_API_STYLE`, `ORBIT_API_TAGS`,
+`ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
+`ORBIT_LLM_RETRIES`, `ORBIT_LLM_MIN_INTERVAL_MS`, `ORBIT_MAX_COMMAND_TIMEOUT`,
+`ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`,
+`ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`,
+`ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
+
+`ORBIT_MAX_COMMAND_TIMEOUT` is an operator's ceiling on the timeout the model asks for (a
+smaller model-chosen timeout is kept): the enforced half of a fixed-cutoff harness, which is
+what the benchmark's `fixed30` arm uses. `ORBIT_LLM_MIN_INTERVAL_MS` spaces model requests
+apart inside one process, for endpoints that rate-limit by the second.
+
+`ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
+gateways require it for attribution — the Nous Portal, for example, rejects requests without
+a `user=…` tag.
+

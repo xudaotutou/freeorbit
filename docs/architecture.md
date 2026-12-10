@@ -1,0 +1,292 @@
+# Architecture and contract
+
+## Architecture
+
+```
+[ host machine ]
+  └── Podman rootless, hardened (uid 1000, no daemon, cap-drop ALL)  ← boundary 1: OS
+        │   namespaces / cgroups / read-only rootfs / filesystem / network
+        │
+        ├── agent container ────────────────────────────────────────────────────────
+        │     │
+        │     ├── orbitd (Rust, static musl, 12.8 MB)          ← boundary 2: system host
+        │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
+        │     │     one session per process; several sessions are several containers
+        │     │     holds: processes, disk, sockets, budget — and no credential
+        │     │
+        │     └── orbit-agent.component.wasm (MoonBit, 195 KB) ← boundary 3: logic host
+        │           one warm instance per session, the agent brain
+        │           import  executor  (execute, execute-many, execute-until: async)
+        │                   control   (recv: async, the human's channel)
+        │                   tasks     (spawn, poll, wait, cancel, all: async)
+        │                   memory    (read, write: sync)
+        │                   llm       (complete: async)
+        │                   config    (settings: sync)
+        │                   meter     (usage: sync)
+        │           export  run(task), prompt, version          (all async)
+        │           ↑ the whole agent loop lives in this layer
+        │
+        └── gateway container, same network namespace as the agent ← boundary 4: credential
+              orbit-llm-gateway (Rust, static musl, 1.9 MB)
+              holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
+              never runs a command, never mounts a file, never reads the transcript
+```
+
+Each layer does only what the others cannot:
+
+| layer | only job | does not |
+|---|---|---|
+| container | keep damage inside | reason, schedule, decide |
+| `orbitd` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet, hold the credential |
+| MoonBit component | loop, decide, remember, choose deadlines, fan commands out | spawn processes, open sockets, touch the disk |
+| gateway | hold the key, add the auth header, forward one HTTP request | run a command, read a file, decide what a command may do, retry |
+
+Everything a component cannot do is a typed import; everything the model should decide is
+inside the component. That is the whole design in one sentence.
+
+### The meter
+
+`meter.current()` reports what the run has really spent — input, output and cached tokens,
+and micro-dollars — exactly as the provider reported it. When a provider omits `usage`, the
+host estimates at the conventional 4 bytes per token so the ceiling stays enforceable. The
+guest reads those numbers and decides what to do; the host sets only a ceiling
+(`config.max-cost-micros`, from `ORBIT_MAX_COST`) and refuses to buy another call once it is
+reached. Prices come from `ORBIT_PRICE_IN` / `ORBIT_PRICE_OUT` / `ORBIT_PRICE_CACHED` (USD
+per 1M tokens), which makes micro-dollars exactly `tokens × price`.
+
+```bash
+# a run that stops itself at half a millidollar of real, reported usage
+ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
+  orbitd run "inspect this repository"
+```
+
+### The model layer
+
+One WIT call (`llm.complete(messages) -> string`) hides everything the providers do
+differently. The host has two request shapes — OpenAI Chat Completions and Anthropic
+Messages — chosen by `ORBIT_API_STYLE=auto|openai|anthropic` (auto: an `anthropic` in the
+base URL means Messages). Everything else is normalisation:
+
+| what the provider varies | what the host does |
+|---|---|
+| `content` is a string, a block array, or `null` with `reasoning_content` | extracts the text from any of them |
+| `finish_reason: length` / `stop_reason: max_tokens` | reports a **truncated** reply, and the guest tells the model to answer shorter instead of failing the run |
+| `tool_calls` / `tool_use` | reports **tool-call**, and the guest tells the model this runtime takes one JSON object |
+| `content_filter` / `refusal` | reports the refusal with the provider's reason |
+| usage named `prompt/completion` or `input/output`, cache fields, a gateway-reported `cost` | one usage record; a reported cost is trusted over the price table |
+| `system` inside `messages` vs. a top-level field | moved to the top level for Anthropic, where `max_tokens` is also required |
+| HTTP 429/5xx/connect errors | retried with exponential backoff, honouring `Retry-After` (`ORBIT_LLM_RETRIES`, default 3) |
+| HTTP 400 saying the context is too long | a typed `context-overflow`: the guest trims its memory and retries once |
+
+Errors reach the guest with a stable prefix — `rate-limit`, `auth`, `model-not-found`,
+`context-overflow`, `bad-request`, `upstream`, `network`, `protocol` — so it can react
+instead of guessing from a status code.
+
+The context window comes from the endpoint, not from a table compiled into the binary:
+`orbitd models` lists what the endpoint offers (id, context, price per 1M) and the budget
+uses the configured model's own `context_length`. A gateway that reports the cost of a call
+is believed over `ORBIT_PRICE_*`.
+
+### One runtime, and why
+
+There used to be a second driver: a POSIX `sh` script that drove a pure kernel component
+with stock `wasmtime`. It has been removed, and the reasons are worth stating because they
+are the design:
+
+- **Two runtimes meant two semantics.** Budget, resume, and error handling had to be kept
+  in step by hand; the shell version used a `mkdir` lock that could leave a stale lock
+  behind when it crashed.
+- **Its commands were a scheduler wearing a command name.** `fleet --tasks --parallel`
+  decided how many sessions to run at once. That decision belongs to the operator (start
+  more containers) — or, inside one task, to the model — not to a CLI flag.
+- **The kernel component's logic was already inside the agent component.** Both are built
+  from `kernel/src/protocol.mbt`; exporting it separately was a second artifact for no
+  second capability.
+
+The pure kernel component still exists as a **test fixture**
+(`tests/fixtures/orbit-kernel.component.wasm`): it is how the project keeps a working
+example of "MoonBit produces a component with zero imports that stock wasmtime can run",
+which is the measurement ADR 0001 rests on. It is not in the image.
+
+## The contract
+
+`kernel/wit-agent/world.wit` is the only contract that matters:
+
+```wit
+world orbit-agent {
+    import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
+                       // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
+                       // execute-many(list<command>) -> list<result<exec-result, string>>
+    import tasks;      // spawn/poll/wait/cancel/all over background work:
+                       //   kind=shell  -> a command, output to a log file
+                       //   kind=agent  -> another instance of this agent
+    import memory;     // read() -> string / write(transcript) -> result<_, string>
+    import llm;        // complete(messages) -> result<string, string>
+    import config;     // settings { max-turns, context-limit, max-cost-micros }
+    import meter;      // usage { input, output, cached tokens, cost-micros }
+    export agent;      // run(task), prompt(), version()
+}
+```
+
+Six of those signatures are deliberate choices, not conveniences:
+
+- **`executor(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
+  line, and *time* is the lever the model must hold: a fixed cutoff turns one long wait into
+  hundreds of polls (Freehand measured 334 polling calls at 10× the cost of an agent that
+  set its own timeout). Argument-list execution would look safer and would take that lever
+  away.
+- **`execute-many` exists, and the model asks for it in its reply.** Independent commands
+  run concurrently because the model batches them, not because a harness heuristic guessed
+  which ones are independent. A reply may carry
+  `{"action":"exec","commands":[...]}`; results come back in input order. Measured: two 1 s
+  commands in one batch take ~1.15 s.
+- **`execute-until` stops on an output pattern.** The model names the text it is waiting
+  for — `error:`, `tests passed`, a URL — and the host watches the output while the command
+  runs, killing the process group the moment it appears. A build that fails in the first two
+  seconds then ends in the first two seconds instead of running to its deadline. Measured:
+  a 10 s loop stopped at 0.6 s.
+- **`tasks` gives the model a handle, not a scheduler.** Background work is started, polled,
+  waited on and cancelled — the model decides when. The host owns the process: `cancel` and a
+  task's own deadline kill its whole process group, and a session never ends with a live task
+  behind it. A command's output goes to `log/tasks/<id>.out` rather than into the reply, so
+  polling does not grow the transcript.
+- **One lifecycle, two kinds.** `kind: "shell"` is a command (spends CPU); `kind: "agent"` is
+  another instance of this agent with its own context and session directory (spends tokens on
+  every turn). They share spawn/poll/wait/cancel/all because the lifecycle is identical —
+  keeping two copies of it duplicated every cap, every cleanup path and every bug. `kind`
+  is what tells the model which cost it is buying.
+- **Agent tasks are opt-in per run (`orbitd run --allow-subagents`), and off otherwise.** A sub-agent is a second
+  model loop; discovering it should be a decision, not a surprise. With the flag off the
+  prompt does not mention sub-agents at all (374 words instead of 490), the guest refuses an
+  `agent` spawn locally *before* calling the host, and the host refuses it again if anything
+  bypasses that — the refusal says only "not available in this session", never the switch's
+  name, because the model cannot set it and should not be taught to ask. The old
+  `ORBIT_SUBAGENTS` environment variable is deliberately **ignored**: an inherited
+  environment must not start a second model loop, so enabling it is an argument on the
+  command line. `orbitd doctor` says so when the variable is set. It is the same shape as a background task, over a different object: a sub-agent is
+  another instance of the same component with its own context and its own session
+  directory; the model gets a handle and decides how much parallelism is worth its cost.
+  The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
+  parent run on **10 threads** — one driver thread for the whole tree, not one per agent.
+  `spawn` also takes an optional `workdir`, because sub-agents share the parent's directory by
+  default and two agents doing read-modify-write on the same file lose updates silently
+  (measured: a 200-increment counter ended at 101, and two `git commit`s collided on
+  `.git/index.lock`).
+- **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves
+  as one value, so nothing in the interface suggests when or what to forget. And the model
+  reaches the same file directly: every command runs with `ORBIT_TRANSCRIPT` pointing at it,
+  and the transcript is re-read from disk at the top of every turn, so an edit made with
+  `jq`/`sed` is what the model sees next — the harness never overwrites it.
+- **`meter` reports numbers, never advice — and the model can read them.** Every observation
+  ends with one line: turn, message count, context size against the model's own limit,
+  cumulative tokens, cumulative cost, elapsed time. The host never says "you should compact
+  now"; it says what was spent.
+
+There is **no threshold compaction**. An earlier version trimmed to the last 12/24 messages
+at 75%/90% of the window; that is exactly the preset Freehand's ablation measured as +19%
+cost at unchanged accuracy, and it took the decision away from the model. It is gone: the
+only automatic trim left is the one-shot fallback when the provider itself answers
+"context too long".
+
+### Where the types are, and where a string is
+
+| boundary | state |
+|---|---|
+| host ↔ component (7 imports, 3 exports) | **fully typed**, generated by wit-bindgen and checked by wasmtime |
+| `turn`, `ctx_tokens`, `timeout_s`, budget, usage | **numbers**, not strings |
+| the model's reply | a string — it is model output and cannot be typed in advance |
+| the compiled action | a real enum inside the guest |
+| the model's own `bash -lc` line | **is a shell line, by design** |
+
+Type safety protects the harness boundary: model bytes are never spliced into the host's own
+command, and the host never parses model text. It does not — and cannot — make the model's
+own commands safe. Containment is the container's job.
+
+## How a step flows
+
+```
+orbitd run "task"                      ← one process, one session, one Store
+  ├─ one Store<HostState> + one component instance
+  ├─ takes an exclusive lock on the session directory
+  ├─ binds the five imports and calls the guest's run(task)
+  └─ then does nothing else; the loop is kernel/agent/agent.mbt
+        │
+        ├─ memory.read() ──→ the guest's own transcript
+        ├─ first run: system prompt (owned by the kernel) + the user's task
+        └─ loop {
+              llm.complete(messages)                      (async: awaits the API)
+                 host: ureq/rustls → API; decode content; charge reported usage
+              meter.current()
+                 over the ceiling? → Err, the run ends
+              protocol.step(turn, ctx_tokens, ctx_limit, reply)
+                 compile the reply into one canonical action:
+                   exec(shell, timeout_s) | exec(commands[]) | done | retry
+                 validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
+              exec, one command  → executor.execute(shell, timeout_s)      (async)
+              exec, a batch      → executor.execute-many(commands)          (async)
+              exec, stop_on      → executor.execute-until(shell, timeout, pat)   (async)
+                                     host watches output; the match kills the group
+              exec, background   → tasks.spawn("shell", shell, timeout)     (async)
+                                     handle returned; output to log/tasks/<id>.out
+              a sub-agent        → tasks.spawn("agent", task, timeout)       (async)
+              task poll/wait/cancel/all → tasks.*                           (async)
+                 host: bash -lc in its own process group; the deadline kills the group
+                       (SIGTERM, 250 ms grace, SIGKILL), results in input order
+              retry → the typed reason goes back as a `[harness]` message
+              re-read the transcript from disk   ← the model's own edits win
+              append the observation + one status line, e.g.
+                [turn 4 | 9 msgs | ctx 18.4k/524.2k | 22.1k in / 640 out | $0.0031 | 4m12s]
+              memory.write(transcript)   host: atomic rename
+           }
+```
+
+The host has no `for turn in …` loop. It calls `run` once; the loop is
+`kernel/agent/agent.mbt`.
+
+### Why the ABI is async, and what it costs
+
+The async ABI buys exactly one thing: **many component instances can be parked at once on one
+bounded thread pool**. Nothing else in the runtime needs it — every import would behave the
+same as a synchronous call, because the guest has nothing else to do while it waits.
+
+That one thing matters for where this is going: **a model that spawns sub-agents**. Each
+sub-agent is another instance with its own store; a thread per sub-agent would cap parallelism
+at the thread count and cost a stack each. On the async ABI they are fibers — measured in
+`host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
+thread count unchanged.
+
+What the shipped CLI does *not* do today is use it: `orbitd run` is one session per process
+by design, because how many sessions run at once belongs to the operator, not the runtime.
+So for a `orbitd run` invocation the async ABI is a cost paid ahead of the capability:
+
+| | sync ABI | async ABI (now) |
+|---|---|---|
+| threads for one session | 1 | 9 measured (main + tokio workers = cores) |
+| component | 96 KB | 184 KB (+41.5 KB was the async runtime alone) |
+| static host | 11.2 MB | 12.7 MB |
+| wasmtime feature | `component-model` | `component-model-async`, which its own docs still call *"very incomplete"* |
+
+That trade is deliberate and recorded in [ADR 0002](adr/0002-rust-host.md): keep the
+substrate for model-spawned sub-agents, and keep a test that fails if the pooling property
+ever regresses.
+
+## What the toolchain actually allows
+
+Each of these was measured, not assumed (wasmtime 48.0.11, MoonBit 0.1.20261126,
+wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
+[ADR 0001](adr/0001-kernel-boundary.md) and [ADR 0002](adr/0002-rust-host.md).
+
+| Question | Answer |
+|---|---|
+| Can MoonBit emit a component? | **Yes**: `wit-bindgen moonbit` + `wasm-tools component embed/new`. `wasmtime run --invoke 'add(10,20)'` → `30`. |
+| Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `orbitd` exists. |
+| Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
+| `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
+| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (the engine still has to enable it explicitly), and wasmtime's own docs still call its support *"very incomplete"* — both statements are true and the risk is carried deliberately. See [docs/async-wasi.md](async-wasi.md). |
+| `stream` / `future` from MoonBit? | **The bindings exist** (wit-bindgen 0.64 generates `@async-core.Stream[T]` / `Future[T]`, measured), so the blocker is no longer the ABI surface but the runtime semantics streaming needs. Not used yet; see roadmap. |
+
+So `llm`, `executor` and the exports are **async**, and the rest (`memory`, `config`,
+`meter`) stay synchronous because they never wait. Measured: two sessions that each sleep
+1.5 s finish in 1.66 s together when driven by one process, and two 1 s commands issued in
+one turn take 1.01 s instead of 2.02 s.
+

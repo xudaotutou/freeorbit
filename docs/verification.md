@@ -1,0 +1,69 @@
+# Verification
+
+Everything below is offline: no network, no model API, no container.
+
+```bash
+make check   # 231 checks: 206 runtime + 25 credential gateway
+```
+
+- **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
+  validation and clamping, batch validation (empty, oversized, missing shell, timeout
+  clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
+  rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
+  budget stops, session resume, `ship`/`adopt` between two nodes.
+- **95 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+  transcript the guest keeps, a prose reply is rejected inside the loop and the loop
+  continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
+  of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
+  command's whole process group is killed, and background tasks behave: handle returned
+  without blocking, poll/wait report the real state, the log carries output, `cancel` and the
+  per-task deadline kill the group, a session reclaims its tasks, an unknown id is an error,
+  and the concurrency cap holds. A resumed session still reports how a finished task ended,
+  a task the process died in the middle of is reported as unfinished rather than unknown, and
+  a sub-agent cancelled the moment it was spawned ends as cancelled instead of running on. A resumed session keeps its start time and accumulates
+  its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
+  in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
+  sweep without touching a running job, the escapee is reclaimed right after its deadline
+  rather than at session end, every observation carries the status footer, and the model's
+  own edit to its transcript survives the session, and a sub-agent gets its own session
+  directory, can be waited on or cancelled, cannot nest past the cap, and is stopped when
+  its parent ends. A command with `stop_on` stops on the pattern
+  (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
+  never appears.
+- **22 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+  `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
+  `prompt`/`version` coming from the component, and `sessions --json` being parseable.
+- **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
+- **4 TUI checks** (`make tui-test`, separate because they pull ratatui): the session list
+  and transcript pane, the input line, and that sending to a live session writes the inbox
+  while sending to an idle one starts a run instead of touching the transcript.
+- **21 model-layer checks**: a 429 is retried and `Retry-After` honoured, a 400 is not
+  retried and is classified, a truncated reply becomes a correction instead of a dead run, a
+  context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
+  the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
+  endpoint's context windows.
+- **25 credential-gateway checks**: the key is added by the gateway and absent from the
+  agent, an OpenAI body carries the injected tags, the Anthropic shape gets `x-api-key` and
+  a version header, a 429 is passed through rather than retried twice, an unreachable
+  provider is a 502 with no credential in the body, `/v1/models` is forwarded with the
+  credential, `/health` answers, an unknown path is a 404, a gateway with no key refuses to
+  start, a run with no key and no gateway fails with a message naming the alternative, the
+  same run completes through the gateway, and `doctor` says where the key lives without
+  printing it.
+- Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
+  process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
+  (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
+  has exactly one owner.
+
+The offline suite never calls a model. For that there is `make smoke-model`: one small
+self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
+It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local loop stay
+key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
+(2 turns, $0, `hello.txt` written, record done with a finish time).
+
+The container is verified two ways: by the `image` CI job on a tag (green on `v0.8.0` — it
+builds the musl binaries, runs `version` and `doctor`, runs an offline session, and checks
+that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
+with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
+session through the gateway, and the hardened flag set.
+
