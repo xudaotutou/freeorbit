@@ -603,21 +603,24 @@ itself on this host, so the runtime's own share is about 1 ms — 30.9 MB reside
 session, 23.6 MB image, 1.15 s container start.
 
 **Cross-harness comparison.** The same six tasks, the same model
-(`deepseek/deepseek-v4-flash` on the Command Code Provider API) and the same verifiers,
-run through four harnesses, three rounds each. All four passed all 18 runs — these tasks
-are too easy for this model, so the table measures efficiency, not capability:
+(`deepseek/deepseek-v4.1-flash`, the cheapest model on the catalog) and the same verifiers,
+run through four harnesses, three rounds each, interleaved so API-latency drift cannot be
+attributed to whichever ran first. All four passed all 18 runs — these tasks are too easy
+for this model, so the table measures efficiency, not capability:
 
-| harness | success | turns | in tok/run | out tok/run | cache read/run | wall/run |
-|---|---|---|---|---|---|---|
-| Pi | 100% | 3.6 | 2,382 | 314 | 3,769 | 27.0 s |
-| FreeOrbit | 100% | 3.6 | 3,831 | 444 | 2,560 | 33.9 s |
-| OpenCode | 100% | 3.9 | 5,226 | 318 | 15,957 | 32.5 s |
-| Command Code | 100% | 4.6 | 75,643 | 567 | 57,515 | 36.9 s |
+| harness | success | turns | in tok/run | cache read/run | wall median |
+|---|---|---|---|---|---|
+| FreeOrbit | 100% | 3.7 | 3,735 | 1,515 | 8.6 s |
+| Pi | 100% | 3.6 | 3,572 | 2,503 | 7.9 s |
+| OpenCode | 100% | 3.6 | 11,421 | 7,026 | 9.5 s |
+| Command Code | 100% | 4.0 | 64,364 | 52,800 | 17.1 s |
 
-The striking number is the static prefix each harness pays on every call: Command Code
-sends about 15.8K input tokens per model call, roughly ten times Pi's 1.2K — the same shape
-Freehand reports for Codex (~15.1K) versus Pi (~1.2K). FreeOrbit sits with Pi, at ~2K.
-Method, versions and caveats: [bench/COMPARE.md](bench/COMPARE.md).
+The striking number is the static prefix each harness pays on every call: Command Code sends
+about 15.8K input tokens per model call, four times Pi's 1.2K — the same shape Freehand
+reports for Codex (~15.1K) versus Pi (~1.2K). FreeOrbit sits with Pi. Our first pass ran the
+harnesses sequentially and made FreeOrbit look 3× slower; that was an API-latency window, not
+the harness, and the interleaved rerun is why this table is worth trusting. Method, versions
+and caveats: [bench/COMPARE.md](bench/COMPARE.md).
 
 **Caveats, stated rather than implied:** the model is a free mini model, so absolute success
 rates say nothing about frontier capability — only the within-model arm comparison is

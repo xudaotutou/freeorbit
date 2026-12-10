@@ -1,72 +1,72 @@
-{"harness": "opencode", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 10773, "turns": 4, "in_tokens": 5872, "out_tokens": 361, "cache_read": 15104}
-{"harness": "opencode", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 12113, "turns": 4, "in_tokens": 4629, "out_tokens": 373, "cache_read": 16384}
-{"harness": "opencode", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 18156, "turns": 4, "in_tokens": 5582, "out_tokens": 338, "cache_read": 15360}
-{"harness": "opencode", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 11352, "turns": 3, "in_tokens": 5302, "out_tokens": 295, "cache_read": 9984}
-{"harness": "opencode", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 18530, "turns": 3, "in_tokens": 5302, "out_tokens": 262, "cache_read": 9984}
-{"harness": "opencode", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 21849, "turns": 3, "in_tokens": 5558, "out_tokens": 272, "cache_read": 9728}
-{"harness": "opencode", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 66505, "turns": 4, "in_tokens": 5520, "out_tokens": 181, "cache_read": 14848}
-{"harness": "opencode", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 94989, "turns": 5, "in_tokens": 4867, "out_tokens": 365, "cache_read": 21760}
-{"harness": "opencode", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 71273, "turns": 5, "in_tokens": 5742, "out_tokens": 238, "cache_read": 23552}
-{"harness": "opencode", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 13016, "turns": 3, "in_tokens": 4112, "out_tokens": 386, "cache_read": 11520}
-{"harness": "opencode", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 10744, "turns": 3, "in_tokens": 4104, "out_tokens": 391, "cache_read": 11520}
-{"harness": "opencode", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 29395, "turns": 3, "in_tokens": 5434, "out_tokens": 412, "cache_read": 10240}
-{"harness": "opencode", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 20189, "turns": 3, "in_tokens": 4310, "out_tokens": 175, "cache_read": 11008}
-{"harness": "opencode", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 35037, "turns": 4, "in_tokens": 5976, "out_tokens": 326, "cache_read": 15104}
-{"harness": "opencode", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 62539, "turns": 6, "in_tokens": 5356, "out_tokens": 457, "cache_read": 27392}
-{"harness": "opencode", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 21244, "turns": 3, "in_tokens": 4049, "out_tokens": 167, "cache_read": 11008}
-{"harness": "opencode", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 45948, "turns": 8, "in_tokens": 8572, "out_tokens": 628, "cache_read": 46592}
-{"harness": "opencode", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 20652, "turns": 2, "in_tokens": 3778, "out_tokens": 94, "cache_read": 6144}
-{"harness": "pi", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 14022, "turns": 4, "in_tokens": 4361, "out_tokens": 375, "cache_read": 3072}
-{"harness": "pi", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 14350, "turns": 4, "in_tokens": 4017, "out_tokens": 346, "cache_read": 3328}
-{"harness": "pi", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 22616, "turns": 4, "in_tokens": 2378, "out_tokens": 426, "cache_read": 5120}
-{"harness": "pi", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 33187, "turns": 3, "in_tokens": 2143, "out_tokens": 233, "cache_read": 2816}
-{"harness": "pi", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 19118, "turns": 3, "in_tokens": 1648, "out_tokens": 244, "cache_read": 3328}
-{"harness": "pi", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 8254, "turns": 2, "in_tokens": 1746, "out_tokens": 230, "cache_read": 1536}
-{"harness": "pi", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 66788, "turns": 5, "in_tokens": 2636, "out_tokens": 270, "cache_read": 6400}
-{"harness": "pi", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 65880, "turns": 6, "in_tokens": 2455, "out_tokens": 290, "cache_read": 7680}
-{"harness": "pi", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 57319, "turns": 4, "in_tokens": 1992, "out_tokens": 235, "cache_read": 4608}
-{"harness": "pi", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 9842, "turns": 3, "in_tokens": 1807, "out_tokens": 359, "cache_read": 3584}
-{"harness": "pi", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 24550, "turns": 2, "in_tokens": 1354, "out_tokens": 135, "cache_read": 1792}
-{"harness": "pi", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 30375, "turns": 3, "in_tokens": 1835, "out_tokens": 442, "cache_read": 3584}
-{"harness": "pi", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 27037, "turns": 4, "in_tokens": 4197, "out_tokens": 545, "cache_read": 2816}
-{"harness": "pi", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 18177, "turns": 4, "in_tokens": 3174, "out_tokens": 454, "cache_read": 3840}
-{"harness": "pi", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 29860, "turns": 4, "in_tokens": 2187, "out_tokens": 420, "cache_read": 4864}
-{"harness": "pi", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 15384, "turns": 3, "in_tokens": 1668, "out_tokens": 317, "cache_read": 3328}
-{"harness": "pi", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 9530, "turns": 3, "in_tokens": 1621, "out_tokens": 150, "cache_read": 3072}
-{"harness": "pi", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 20541, "turns": 3, "in_tokens": 1657, "out_tokens": 172, "cache_read": 3072}
-{"harness": "cmd", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 23611, "turns": 4, "in_tokens": 64477, "out_tokens": 344, "cache_read": 53504}
-{"harness": "cmd", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 18623, "turns": 4, "in_tokens": 64270, "out_tokens": 375, "cache_read": 47616}
-{"harness": "cmd", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 23200, "turns": 4, "in_tokens": 64228, "out_tokens": 361, "cache_read": 54784}
-{"harness": "cmd", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 24555, "turns": 3, "in_tokens": 47820, "out_tokens": 304, "cache_read": 31488}
-{"harness": "cmd", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 54178, "turns": 3, "in_tokens": 47809, "out_tokens": 264, "cache_read": 38656}
-{"harness": "cmd", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 48064, "turns": 3, "in_tokens": 47825, "out_tokens": 303, "cache_read": 38656}
-{"harness": "cmd", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 76927, "turns": 16, "in_tokens": 288405, "out_tokens": 1962, "cache_read": 156160}
-{"harness": "cmd", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 74598, "turns": 5, "in_tokens": 81320, "out_tokens": 610, "cache_read": 71168}
-{"harness": "cmd", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 84814, "turns": 8, "in_tokens": 130626, "out_tokens": 774, "cache_read": 118528}
-{"harness": "cmd", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 41343, "turns": 3, "in_tokens": 48512, "out_tokens": 621, "cache_read": 38912}
-{"harness": "cmd", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 30310, "turns": 3, "in_tokens": 48421, "out_tokens": 510, "cache_read": 38912}
-{"harness": "cmd", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 13984, "turns": 3, "in_tokens": 48264, "out_tokens": 428, "cache_read": 37376}
-{"harness": "cmd", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 44090, "turns": 5, "in_tokens": 91368, "out_tokens": 942, "cache_read": 71424}
-{"harness": "cmd", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 36657, "turns": 5, "in_tokens": 80577, "out_tokens": 673, "cache_read": 68864}
-{"harness": "cmd", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 30728, "turns": 4, "in_tokens": 64796, "out_tokens": 990, "cache_read": 54784}
-{"harness": "cmd", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 12819, "turns": 3, "in_tokens": 47663, "out_tokens": 245, "cache_read": 37376}
-{"harness": "cmd", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 14509, "turns": 3, "in_tokens": 47680, "out_tokens": 332, "cache_read": 38656}
-{"harness": "cmd", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 11230, "turns": 3, "in_tokens": 47520, "out_tokens": 167, "cache_read": 38400}
-{"harness": "freeorbit", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 22661, "turns": 3, "in_tokens": 3202, "out_tokens": 190, "cache_read": 2304}
-{"harness": "freeorbit", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 15809, "turns": 4, "in_tokens": 4365, "out_tokens": 260, "cache_read": 2816}
-{"harness": "freeorbit", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 7299, "turns": 3, "in_tokens": 3283, "out_tokens": 151, "cache_read": 2048}
-{"harness": "freeorbit", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 42771, "turns": 3, "in_tokens": 2733, "out_tokens": 451, "cache_read": 1536}
-{"harness": "freeorbit", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 10082, "turns": 2, "in_tokens": 1794, "out_tokens": 188, "cache_read": 1024}
-{"harness": "freeorbit", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 5868, "turns": 2, "in_tokens": 1885, "out_tokens": 192, "cache_read": 1024}
-{"harness": "freeorbit", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 79902, "turns": 5, "in_tokens": 4708, "out_tokens": 361, "cache_read": 3072}
-{"harness": "freeorbit", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 74620, "turns": 3, "in_tokens": 2611, "out_tokens": 373, "cache_read": 1536}
-{"harness": "freeorbit", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 60412, "turns": 4, "in_tokens": 3599, "out_tokens": 211, "cache_read": 2304}
-{"harness": "freeorbit", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 73099, "turns": 8, "in_tokens": 13574, "out_tokens": 2047, "cache_read": 9984}
-{"harness": "freeorbit", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 13987, "turns": 3, "in_tokens": 2700, "out_tokens": 354, "cache_read": 1792}
-{"harness": "freeorbit", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 6956, "turns": 2, "in_tokens": 1867, "out_tokens": 161, "cache_read": 1280}
-{"harness": "freeorbit", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 18173, "turns": 4, "in_tokens": 4059, "out_tokens": 478, "cache_read": 2560}
-{"harness": "freeorbit", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 81229, "turns": 6, "in_tokens": 6457, "out_tokens": 1366, "cache_read": 4352}
-{"harness": "freeorbit", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 55026, "turns": 6, "in_tokens": 6316, "out_tokens": 670, "cache_read": 4608}
-{"harness": "freeorbit", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 5617, "turns": 2, "in_tokens": 1670, "out_tokens": 76, "cache_read": 1024}
-{"harness": "freeorbit", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 26962, "turns": 2, "in_tokens": 1618, "out_tokens": 162, "cache_read": 1024}
-{"harness": "freeorbit", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 10196, "turns": 3, "in_tokens": 2513, "out_tokens": 307, "cache_read": 1792}
+{"harness": "freeorbit", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 8663, "started_ns": 1796909651292386409, "turns": 4, "in_tokens": 4648, "out_tokens": 305, "cache_read": 0}
+{"harness": "opencode", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 9734, "started_ns": 1796909662195091211, "turns": 4, "in_tokens": 16005, "out_tokens": 382, "cache_read": 4992}
+{"harness": "pi", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 9160, "started_ns": 1796909674115212491, "turns": 4, "in_tokens": 4943, "out_tokens": 261, "cache_read": 2048}
+{"harness": "cmd", "task": "bugfix", "round": 1, "ok": 1, "exit": 0, "wall_ms": 15417, "started_ns": 1796909685449353685, "turns": 4, "in_tokens": 64752, "out_tokens": 499, "cache_read": 55040}
+{"harness": "opencode", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 12465, "started_ns": 1796909703131473889, "turns": 4, "in_tokens": 16049, "out_tokens": 398, "cache_read": 4992}
+{"harness": "pi", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 8784, "started_ns": 1796909717788638304, "turns": 4, "in_tokens": 2111, "out_tokens": 284, "cache_read": 5120}
+{"harness": "cmd", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 12248, "started_ns": 1796909728776314682, "turns": 4, "in_tokens": 64370, "out_tokens": 449, "cache_read": 27520}
+{"harness": "freeorbit", "task": "bugfix", "round": 2, "ok": 1, "exit": 0, "wall_ms": 8558, "started_ns": 1796909743201859638, "turns": 4, "in_tokens": 4072, "out_tokens": 256, "cache_read": 768}
+{"harness": "pi", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 9619, "started_ns": 1796909753981852127, "turns": 4, "in_tokens": 5851, "out_tokens": 350, "cache_read": 1536}
+{"harness": "cmd", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 15551, "started_ns": 1796909765819526184, "turns": 4, "in_tokens": 64217, "out_tokens": 384, "cache_read": 54784}
+{"harness": "freeorbit", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 4819, "started_ns": 1796909783575041851, "turns": 3, "in_tokens": 3386, "out_tokens": 174, "cache_read": 0}
+{"harness": "opencode", "task": "bugfix", "round": 3, "ok": 1, "exit": 0, "wall_ms": 10373, "started_ns": 1796909790577280965, "turns": 4, "in_tokens": 11977, "out_tokens": 424, "cache_read": 9088}
+{"harness": "freeorbit", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 4357, "started_ns": 1796909803166856627, "turns": 2, "in_tokens": 1794, "out_tokens": 162, "cache_read": 0}
+{"harness": "opencode", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 9014, "started_ns": 1796909809750773058, "turns": 3, "in_tokens": 11711, "out_tokens": 288, "cache_read": 3584}
+{"harness": "pi", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 5257, "started_ns": 1796909821028461384, "turns": 2, "in_tokens": 2767, "out_tokens": 243, "cache_read": 512}
+{"harness": "cmd", "task": "fizzbuzz", "round": 1, "ok": 1, "exit": 0, "wall_ms": 12997, "started_ns": 1796909828547137550, "turns": 3, "in_tokens": 47761, "out_tokens": 281, "cache_read": 38656}
+{"harness": "opencode", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 9333, "started_ns": 1796909843865045697, "turns": 3, "in_tokens": 5052, "out_tokens": 276, "cache_read": 10240}
+{"harness": "pi", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 6569, "started_ns": 1796909855487505207, "turns": 3, "in_tokens": 3950, "out_tokens": 218, "cache_read": 1024}
+{"harness": "cmd", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 17599, "started_ns": 1796909864313537562, "turns": 3, "in_tokens": 47741, "out_tokens": 303, "cache_read": 38656}
+{"harness": "freeorbit", "task": "fizzbuzz", "round": 2, "ok": 1, "exit": 0, "wall_ms": 3525, "started_ns": 1796909884244665289, "turns": 2, "in_tokens": 1807, "out_tokens": 240, "cache_read": 0}
+{"harness": "pi", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 6977, "started_ns": 1796909890019959270, "turns": 3, "in_tokens": 3454, "out_tokens": 248, "cache_read": 1536}
+{"harness": "cmd", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 20588, "started_ns": 1796909899267345877, "turns": 3, "in_tokens": 47717, "out_tokens": 275, "cache_read": 38656}
+{"harness": "freeorbit", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 3071, "started_ns": 1796909922107515230, "turns": 2, "in_tokens": 1794, "out_tokens": 182, "cache_read": 0}
+{"harness": "opencode", "task": "fizzbuzz", "round": 3, "ok": 1, "exit": 0, "wall_ms": 8228, "started_ns": 1796909927403159902, "turns": 3, "in_tokens": 11087, "out_tokens": 311, "cache_read": 4224}
+{"harness": "freeorbit", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 52778, "started_ns": 1796909937958952444, "turns": 4, "in_tokens": 3599, "out_tokens": 397, "cache_read": 896}
+{"harness": "opencode", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 57987, "started_ns": 1796909992966373211, "turns": 5, "in_tokens": 15574, "out_tokens": 253, "cache_read": 10496}
+{"harness": "pi", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 54025, "started_ns": 1796910053184562427, "turns": 5, "in_tokens": 4791, "out_tokens": 267, "cache_read": 3712}
+{"harness": "cmd", "task": "long-wait", "round": 1, "ok": 1, "exit": 0, "wall_ms": 62359, "started_ns": 1796910109444143162, "turns": 6, "in_tokens": 96927, "out_tokens": 484, "cache_read": 87040}
+{"harness": "opencode", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 57048, "started_ns": 1796910174045363807, "turns": 4, "in_tokens": 11644, "out_tokens": 213, "cache_read": 9216}
+{"harness": "pi", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 51653, "started_ns": 1796910233314757333, "turns": 3, "in_tokens": 3283, "out_tokens": 190, "cache_read": 1536}
+{"harness": "cmd", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 79193, "started_ns": 1796910287202288657, "turns": 5, "in_tokens": 80265, "out_tokens": 448, "cache_read": 70656}
+{"harness": "freeorbit", "task": "long-wait", "round": 2, "ok": 1, "exit": 0, "wall_ms": 54241, "started_ns": 1796910368598687512, "turns": 4, "in_tokens": 3598, "out_tokens": 163, "cache_read": 1280}
+{"harness": "pi", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 53416, "started_ns": 1796910425136266853, "turns": 4, "in_tokens": 1927, "out_tokens": 207, "cache_read": 4608}
+{"harness": "cmd", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 73632, "started_ns": 1796910480752097924, "turns": 7, "in_tokens": 114717, "out_tokens": 706, "cache_read": 104448}
+{"harness": "freeorbit", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 50880, "started_ns": 1796910556617862996, "turns": 4, "in_tokens": 3650, "out_tokens": 165, "cache_read": 640}
+{"harness": "opencode", "task": "long-wait", "round": 3, "ok": 1, "exit": 0, "wall_ms": 54983, "started_ns": 1796910609698717750, "turns": 4, "in_tokens": 14982, "out_tokens": 230, "cache_read": 5376}
+{"harness": "freeorbit", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 5349, "started_ns": 1796910666924916092, "turns": 3, "in_tokens": 2687, "out_tokens": 442, "cache_read": 640}
+{"harness": "opencode", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 8435, "started_ns": 1796910674503753244, "turns": 3, "in_tokens": 11679, "out_tokens": 393, "cache_read": 3968}
+{"harness": "pi", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 7014, "started_ns": 1796910685195382283, "turns": 4, "in_tokens": 4831, "out_tokens": 245, "cache_read": 1792}
+{"harness": "cmd", "task": "multi-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 11622, "started_ns": 1796910694436736511, "turns": 3, "in_tokens": 48223, "out_tokens": 464, "cache_read": 37632}
+{"harness": "opencode", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 8768, "started_ns": 1796910708304876222, "turns": 3, "in_tokens": 7543, "out_tokens": 415, "cache_read": 8064}
+{"harness": "pi", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 7054, "started_ns": 1796910719273695416, "turns": 3, "in_tokens": 3210, "out_tokens": 401, "cache_read": 2176}
+{"harness": "cmd", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 23167, "started_ns": 1796910728563979999, "turns": 3, "in_tokens": 48185, "out_tokens": 437, "cache_read": 37632}
+{"harness": "freeorbit", "task": "multi-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 9525, "started_ns": 1796910753965942251, "turns": 4, "in_tokens": 4026, "out_tokens": 568, "cache_read": 640}
+{"harness": "pi", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 6618, "started_ns": 1796910765734828973, "turns": 3, "in_tokens": 2978, "out_tokens": 301, "cache_read": 2176}
+{"harness": "cmd", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 15671, "started_ns": 1796910774556951745, "turns": 4, "in_tokens": 64381, "out_tokens": 676, "cache_read": 54016}
+{"harness": "freeorbit", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 12101, "started_ns": 1796910792452051470, "turns": 5, "in_tokens": 6402, "out_tokens": 686, "cache_read": 4352}
+{"harness": "opencode", "task": "multi-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 8811, "started_ns": 1796910806769405480, "turns": 3, "in_tokens": 4350, "out_tokens": 418, "cache_read": 11264}
+{"harness": "freeorbit", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 12044, "started_ns": 1796910817814689975, "turns": 6, "in_tokens": 6360, "out_tokens": 565, "cache_read": 4864}
+{"harness": "opencode", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 14273, "started_ns": 1796910832077307594, "turns": 6, "in_tokens": 25039, "out_tokens": 383, "cache_read": 7168}
+{"harness": "pi", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 9867, "started_ns": 1796910848559387055, "turns": 5, "in_tokens": 6709, "out_tokens": 625, "cache_read": 2304}
+{"harness": "cmd", "task": "parse-log", "round": 1, "ok": 1, "exit": 0, "wall_ms": 38027, "started_ns": 1796910860660034257, "turns": 5, "in_tokens": 81044, "out_tokens": 989, "cache_read": 71168}
+{"harness": "opencode", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 11676, "started_ns": 1796910900950406799, "turns": 4, "in_tokens": 16329, "out_tokens": 293, "cache_read": 4608}
+{"harness": "pi", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 11431, "started_ns": 1796910914859364576, "turns": 4, "in_tokens": 1785, "out_tokens": 476, "cache_read": 5248}
+{"harness": "cmd", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 29149, "started_ns": 1796910928533630076, "turns": 5, "in_tokens": 81000, "out_tokens": 689, "cache_read": 71168}
+{"harness": "freeorbit", "task": "parse-log", "round": 2, "ok": 1, "exit": 0, "wall_ms": 12287, "started_ns": 1796910959899616557, "turns": 6, "in_tokens": 6391, "out_tokens": 875, "cache_read": 4352}
+{"harness": "pi", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 9907, "started_ns": 1796910974425097507, "turns": 4, "in_tokens": 5045, "out_tokens": 596, "cache_read": 2048}
+{"harness": "cmd", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 23642, "started_ns": 1796910986566840550, "turns": 5, "in_tokens": 80553, "out_tokens": 764, "cache_read": 70656}
+{"harness": "freeorbit", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 17008, "started_ns": 1796911012402962094, "turns": 7, "in_tokens": 8179, "out_tokens": 1303, "cache_read": 6912}
+{"harness": "opencode", "task": "parse-log", "round": 3, "ok": 1, "exit": 0, "wall_ms": 12611, "started_ns": 1796911031632931384, "turns": 4, "in_tokens": 4841, "out_tokens": 275, "cache_read": 16000}
+{"harness": "freeorbit", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 2960, "started_ns": 1796911046503016866, "turns": 2, "in_tokens": 1617, "out_tokens": 99, "cache_read": 640}
+{"harness": "opencode", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 6941, "started_ns": 1796911051690190577, "turns": 2, "in_tokens": 3776, "out_tokens": 91, "cache_read": 6144}
+{"harness": "pi", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 6033, "started_ns": 1796911060848054076, "turns": 3, "in_tokens": 1355, "out_tokens": 141, "cache_read": 3328}
+{"harness": "cmd", "task": "write-file", "round": 1, "ok": 1, "exit": 0, "wall_ms": 16505, "started_ns": 1796911069118600916, "turns": 4, "in_tokens": 63608, "out_tokens": 308, "cache_read": 47104}
+{"harness": "opencode", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 5949, "started_ns": 1796911087888914275, "turns": 2, "in_tokens": 7111, "out_tokens": 105, "cache_read": 2816}
+{"harness": "pi", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 6307, "started_ns": 1796911096059413483, "turns": 3, "in_tokens": 1567, "out_tokens": 258, "cache_read": 3328}
+{"harness": "cmd", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 9996, "started_ns": 1796911104574171050, "turns": 2, "in_tokens": 31556, "out_tokens": 126, "cache_read": 22784}
+{"harness": "freeorbit", "task": "write-file", "round": 2, "ok": 1, "exit": 0, "wall_ms": 4417, "started_ns": 1796911116779877387, "turns": 2, "in_tokens": 1619, "out_tokens": 96, "cache_read": 0}
+{"harness": "pi", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 5810, "started_ns": 1796911123448401787, "turns": 3, "in_tokens": 3744, "out_tokens": 186, "cache_read": 1024}
+{"harness": "cmd", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 12564, "started_ns": 1796911131452596612, "turns": 2, "in_tokens": 31531, "out_tokens": 98, "cache_read": 22784}
+{"harness": "freeorbit", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 3024, "started_ns": 1796911146238205047, "turns": 2, "in_tokens": 1604, "out_tokens": 80, "cache_read": 1280}
+{"harness": "opencode", "task": "write-file", "round": 3, "ok": 1, "exit": 0, "wall_ms": 8453, "started_ns": 1796911151480003164, "turns": 3, "in_tokens": 10834, "out_tokens": 172, "cache_read": 4224}

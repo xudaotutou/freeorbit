@@ -45,18 +45,19 @@ def main(path):
     print("per-turn usage, freeorbit reports what the host charged). Wall time is the whole run.")
     print()
 
-    print("| harness | runs | success | turns | in tok/run | out tok/run | cache read/run | wall/run |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| harness | runs | success | turns | in tok/run | out tok/run | cache read/run | wall mean | wall median |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for h in harnesses:
         sub = [r for r in rows if r["harness"] == h]
         solved = sum(r["ok"] for r in sub)
-        print("| {} | {} | {:.0f}% | {:.1f} | {:.0f} | {:.0f} | {:.0f} | {:.1f}s |".format(
+        walls = [r["wall_ms"] / 1000 for r in sub]
+        print("| {} | {} | {:.0f}% | {:.1f} | {:.0f} | {:.0f} | {:.0f} | {:.1f}s | {:.1f}s |".format(
             h, len(sub), 100 * solved / len(sub),
             mean([r["turns"] for r in sub]),
             mean([r["in_tokens"] for r in sub]),
             mean([r["out_tokens"] for r in sub]),
             mean([r["cache_read"] for r in sub]),
-            mean([r["wall_ms"] for r in sub]) / 1000,
+            mean(walls), st.median(walls),
         ))
     print()
 

@@ -1,0 +1,24 @@
+# Harness comparison
+
+Same tasks, same model, same verifier. `turns` = model calls; tokens come from each
+harness's own accounting (opencode and cmd report provider usage, pi reports its
+per-turn usage, freeorbit reports what the host charged). Wall time is the whole run.
+
+| harness | runs | success | turns | in tok/run | out tok/run | cache read/run | wall/run |
+|---|---|---|---|---|---|---|---|
+| freeorbit | 18 | 100% | 3.8 | 4032 | 446 | 2631 | 35.9s |
+| opencode | 18 | 100% | 3.6 | 7577 | 294 | 11093 | 19.6s |
+| pi | 18 | 100% | 3.3 | 3968 | 294 | 1707 | 16.6s |
+| cmd | 18 | 100% | 4.1 | 67314 | 507 | 48804 | 24.0s |
+
+## Per task (ok / turns / input tokens)
+
+| task | freeorbit | opencode | pi | cmd |
+|---|---|---|---|---|
+| bugfix | 3/3 5 6356 | 3/3 4 9956 | 3/3 4 3786 | 3/3 4 64299 |
+| fizzbuzz | 3/3 2 2259 | 3/3 3 7552 | 3/3 3 3109 | 3/3 3 42452 |
+| long-wait | 3/3 4 3678 | 3/3 4 9282 | 3/3 4 5073 | 3/3 8 139883 |
+| multi-file | 3/3 3 2497 | 3/3 4 7136 | 3/3 3 3467 | 3/3 3 48244 |
+| parse-log | 3/3 7 7296 | 3/3 4 4956 | 3/3 4 5989 | 3/3 5 77450 |
+| write-file | 3/3 2 2105 | 3/3 3 6582 | 3/3 3 2383 | 3/3 2 31559 |
+
