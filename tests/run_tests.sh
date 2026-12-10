@@ -101,9 +101,12 @@ check "a command without a shell is rejected" "missing-shell" \
   "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
 # ---- background jobs and the job action ---------------------------------------------
+# `background: true` is sugared into the canonical task spawn, so the guest sees one action.
 out=$(step 1 10 1000 '{"action":"exec","shell":"cargo build","background":true,"timeout_s":600}')
-check "a single exec can go to the background" "true" "$(printf '%s' "$out" | jq -r .background)"
-check "the background flag keeps the timeout" "600" "$(printf '%s' "$out" | jq -r .timeout_s)"
+check "a single exec with background becomes a task" "task" "$(printf '%s' "$out" | jq -r .action)"
+check "the sugared task is a shell task" "shell" "$(printf '%s' "$out" | jq -r .kind)"
+check "the sugared task keeps the command" "cargo build" "$(printf '%s' "$out" | jq -r .spec)"
+check "the sugared task keeps the timeout" "600" "$(printf '%s' "$out" | jq -r .timeout_s)"
 
 out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a","background":true},{"shell":"b","background":true}]}')
 check "every command in a background batch carries the flag" "true,true" \
@@ -130,7 +133,7 @@ check "a job listing needs no id" "null" "$(printf '%s' "$out" | jq -r '.id // n
 out=$(step 1 10 1000 '{"action":"job","op":"explode","id":1}')
 check "an unknown job op is rejected" "bad-op" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 out=$(step 1 10 1000 '{"action":"job","op":"poll"}')
-check "a job poll without an id is rejected" "missing-job-id" \
+check "a job poll without an id is rejected" "missing-task-id" \
   "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
 # ---- the typed boundary survives awkward bytes ---------------------------------------

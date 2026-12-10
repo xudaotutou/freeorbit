@@ -43,11 +43,9 @@ pub struct HostState {
     /// Prompt tokens of the most recent call. `usage.input_tokens` is cumulative for cost;
     /// this is what the context window is measured against.
     last_input_tokens: u64,
-    /// Background jobs owned by this session. Process-local by design: a resumed session
-    /// starts with an empty table, and an old id is an error, not a lie.
-    jobs: HashMap<u32, Job>,
-    next_job: u32,
-    running_jobs: usize,
+    /// Background work of both kinds (shell commands and sub-agents). Process-local by
+    /// design: a resumed session starts with an empty table, and an old id is an error.
+    tasks: Option<std::sync::Arc<crate::tasks::Tasks>>,
     /// The human's write surface: one message per line, drained by `control.recv`.
     inbox: PathBuf,
     /// How far into the inbox this session has read.
@@ -56,11 +54,6 @@ pub struct HostState {
     stop_file: PathBuf,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
-    /// What a driver would need if this session ever spawns a sub-agent.
-    driver_parts: Option<std::sync::Arc<crate::subagents::Parts>>,
-    /// Drives this session's sub-agents. Created on the first spawn, so a session that never
-    /// spawns one costs no thread at all.
-    driver: Option<std::sync::Arc<crate::subagents::Driver>>,
     /// How deep this session sits in the sub-agent tree (0 = the session the user started).
     depth: u32,
     /// When this process started the session, for the elapsed-time footer.
@@ -71,107 +64,6 @@ pub struct HostState {
 }
 
 /// One background command. The host owns the process; the model owns what to do with it.
-struct Job {
-    pgid: i32,
-    child_pid: i32,
-    child: tokio::process::Child,
-    log_rel: String,
-    state: bindings::freeorbit::agent::jobs::JobState,
-    /// Set when a cancel (or the per-job deadline) asked for the group to die, so a reaped
-    /// process is reported as cancelled rather than exited. Shared with the deadline task.
-    killed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The per-job deadline timer. It must be cancelled when the job ends: left pending, it
-    /// fires later and signals a pgid that may by then belong to an unrelated command.
-    deadline_task: Option<tokio::task::JoinHandle<()>>,
-}
-
-const MAX_JOBS: usize = 8;
-const KEPT_JOBS: usize = 16;
-
-fn job_state_running() -> bindings::freeorbit::agent::jobs::JobState {
-    bindings::freeorbit::agent::jobs::JobState::Running
-}
-
-/// The generated enum does not derive PartialEq; comparing by match keeps it honest.
-fn is_running(state: &bindings::freeorbit::agent::jobs::JobState) -> bool {
-    matches!(state, bindings::freeorbit::agent::jobs::JobState::Running)
-}
-
-/// Bring one job's state up to date from the OS. Returns its state, or None if unknown.
-fn refresh_job(state: &mut HostState, id: u32) -> Option<bindings::freeorbit::agent::jobs::JobState> {
-    let (new_state, stopped) = match state.jobs.get_mut(&id) {
-        None => return None,
-        Some(job) => {
-            if !is_running(&job.state) {
-                (job.state.clone(), false)
-            } else {
-                match job.child.try_wait() {
-                    Ok(Some(status)) => {
-                        let code = status.code().unwrap_or(124) as u32;
-                        // Cancelled means *we* killed it, which shows up as death by signal.
-                        // A deadline that fired just after the job had already exited must
-                        // not relabel a completed job as cancelled.
-                        let killed = job.killed.load(std::sync::atomic::Ordering::Relaxed)
-                            && status.signal().is_some();
-                        if killed {
-                            (bindings::freeorbit::agent::jobs::JobState::Cancelled, true)
-                        } else {
-                            (bindings::freeorbit::agent::jobs::JobState::Exited(code), true)
-                        }
-                    }
-                    Ok(None) => (job_state_running(), false),
-                    Err(e) => (
-                        bindings::freeorbit::agent::jobs::JobState::Failed(format!("{e}")),
-                        true,
-                    ),
-                }
-            }
-        }
-    };
-    if stopped {
-        state.running_jobs = state.running_jobs.saturating_sub(1);
-        if let Some(job) = state.jobs.get_mut(&id) {
-            job.state = new_state.clone();
-            if let Some(task) = job.deadline_task.take() {
-                task.abort();
-            }
-        }
-        // Keep the table bounded: finished jobs beyond KEPT_JOBS are forgotten, their logs stay.
-        let mut finished: Vec<u32> = state
-            .jobs
-            .iter()
-            .filter(|(_, j)| !is_running(&j.state))
-            .map(|(id, _)| *id)
-            .collect();
-        if finished.len() > KEPT_JOBS {
-            finished.sort_unstable();
-            let drop_n = finished.len() - KEPT_JOBS;
-            for id in finished.into_iter().take(drop_n) {
-                state.jobs.remove(&id);
-            }
-        }
-    } else if let Some(job) = state.jobs.get_mut(&id) {
-        job.state = new_state.clone();
-    }
-    Some(new_state)
-}
-
-/// Kill every job that is still running: used when the session ends, on every path.
-fn stop_all_jobs(state: &mut HostState) {
-    for job in state.jobs.values_mut() {
-        if is_running(&job.state) {
-            signal_group(job.pgid, libc::SIGTERM);
-            signal_group(job.pgid, libc::SIGKILL);
-            job.killed.store(true, std::sync::atomic::Ordering::Relaxed);
-            job.state = bindings::freeorbit::agent::jobs::JobState::Cancelled;
-        }
-        if let Some(task) = job.deadline_task.take() {
-            task.abort();
-        }
-    }
-    state.running_jobs = 0;
-}
-
 /// Where the human writes: `inbox.jsonl`, one message per line, append-only.
 fn session_inbox(session: &Path) -> PathBuf {
     session.join("inbox.jsonl")
@@ -616,6 +508,95 @@ fn group_alive(pgid: i32) -> bool {
     unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
+/// Run a command in the background: its output goes straight to a log file, and the caller
+/// gets the exit code plus whether *we* stopped it (deadline, a person's brake, or cancel).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_shell_report(
+    workdir: &Path,
+    shell: &str,
+    timeout_s: u32,
+    inflight: &Inflight,
+    session: &Path,
+    log_abs: &Path,
+    killed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(u32, String, bool)> {
+    let out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_abs)
+        .map_err(|e| anyhow!("opening the task log: {e}"))?;
+    let err = out.try_clone().map_err(|e| anyhow!("{e}"))?;
+
+    let (transcript, session_dir) = session_env(session);
+    let mut command = Command::new("bash");
+    command
+        .arg("-lc")
+        .arg(shell)
+        .current_dir(workdir)
+        .env("ORBIT_TRANSCRIPT", transcript)
+        .env("ORBIT_SESSION_DIR", session_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(err))
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+
+    let mut child = command
+        .spawn()
+        .map_err(|e| anyhow!("spawning the command: {e}"))?;
+    let pgid = child.id().map(|id| id as i32);
+    let _registered = pgid.map(|pgid| inflight.add(pgid));
+
+    clear_stale_stop(session);
+    let mut stop_flag = None;
+    let mut stop_task = None;
+    if let Some(pgid) = pgid {
+        let (flag, task) = watch_for_stop(pgid, session_stop(session));
+        stop_flag = Some(flag);
+        stop_task = Some(task);
+    }
+
+    let mut stopped_by_us = false;
+    let status = match tokio::time::timeout(
+        std::time::Duration::from_secs(u64::from(timeout_s.max(1))),
+        child.wait(),
+    )
+    .await
+    {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(e)) => {
+            if let Some(task) = stop_task.take() {
+                task.abort();
+            }
+            return Err(anyhow!("the command failed to run: {e}"));
+        }
+        Err(_) => {
+            // The deadline kills the group, not just the shell it spawned.
+            if let Some(pgid) = pgid {
+                signal_group(pgid, libc::SIGTERM);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                signal_group(pgid, libc::SIGKILL);
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+            stopped_by_us = true;
+            None
+        }
+    };
+    if let Some(task) = stop_task.take() {
+        task.abort();
+    }
+    if stop_flag
+        .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(false)
+        || killed.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        stopped_by_us = true;
+    }
+    let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
+    Ok((code, String::new(), stopped_by_us))
+}
+
 /// Send a signal to the command's whole process group.
 ///
 /// A negative pid addresses the group; the command was spawned with `process_group(0)`, so
@@ -821,6 +802,151 @@ impl bindings::freeorbit::agent::control::HostWithStore<HostState> for HasSelf<H
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         }
+    }
+}
+
+/// Resolves on SIGINT or SIGTERM, so a run can record that it was interrupted.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => (),
+                _ = term.recv() => (),
+            }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+fn known_pids(state: &HostState) -> std::collections::HashSet<i32> {
+    // Every group in the tree registers as tasks start, so a sibling's command is owned too.
+    let mut known: std::collections::HashSet<i32> =
+        state.inflight.known_tree().into_iter().collect();
+    known.remove(&0);
+    known
+}
+
+/// Kill and reap anything that calls itself our child but belongs to no command.
+async fn sweep_with(known: std::collections::HashSet<i32>) {
+    if std::env::var_os("ORBIT_SWEEP_DEBUG").is_some() {
+        eprintln!(
+            "orbitd: sweep debug mode={} children={} known={:?}",
+            crate::reaper::mode(),
+            crate::reaper::child_count(),
+            known
+        );
+        for line in crate::reaper::describe_children() {
+            eprintln!("orbitd:   child {line}");
+        }
+    }
+    let swept = crate::reaper::sweep(&known).await;
+    // Reaping a zombie is bookkeeping; killing something is news.
+    if swept.killed > 0 {
+        eprintln!(
+            "orbitd: reclaimed {} stray process(es), reaped {}",
+            swept.killed, swept.reaped
+        );
+    }
+}
+
+impl bindings::freeorbit::agent::tasks::Host for HostState {}
+
+impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<HostState> {
+    fn spawn(
+        accessor: &Accessor<HostState, Self>,
+        kind: bindings::freeorbit::agent::tasks::TaskKind,
+        spec: String,
+        timeout_s: Option<u32>,
+        workdir: Option<String>,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::tasks::Task, String>,
+    > + Send {
+        let outcome = accessor.with(|mut access| {
+            let state = access.data_mut();
+            let Some(tasks) = state.tasks.clone() else {
+                return Err("this session has no task table".to_string());
+            };
+            match kind {
+                bindings::freeorbit::agent::tasks::TaskKind::Shell => tasks.spawn_shell(
+                    spec,
+                    timeout_s.unwrap_or(120),
+                    state.session.clone(),
+                    state.workdir.clone(),
+                ),
+                bindings::freeorbit::agent::tasks::TaskKind::Agent => {
+                    if !state.settings.subagents {
+                        return Err(
+                            "sub-agents are disabled for this run (set ORBIT_SUBAGENTS=1 to allow them)"
+                                .to_string(),
+                        );
+                    }
+                    let depth = state.depth;
+                    let parent_workdir = state.workdir.clone();
+                    let session_id = state.session_id.clone();
+                    tasks.spawn_agent(spec, workdir, depth, parent_workdir, session_id)
+                }
+            }
+        });
+        async move { outcome }
+    }
+
+    fn poll(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::tasks::TaskState, String>,
+    > + Send {
+        let outcome = accessor.with(|mut access| match access.data_mut().tasks.clone() {
+            None => Err("this session has no task table".to_string()),
+            Some(tasks) => tasks.state(id),
+        });
+        async move { outcome }
+    }
+
+    fn wait(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+        timeout_s: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::tasks::TaskState, String>,
+    > + Send {
+        let tasks = accessor.with(|mut access| access.data_mut().tasks.clone());
+        async move {
+            match tasks {
+                None => Err("this session has no task table".to_string()),
+                Some(tasks) => tasks.wait(id, timeout_s).await,
+            }
+        }
+    }
+
+    fn cancel(
+        accessor: &Accessor<HostState, Self>,
+        id: u32,
+    ) -> impl std::future::Future<
+        Output = Result<bindings::freeorbit::agent::tasks::TaskState, String>,
+    > + Send {
+        let outcome = accessor.with(|mut access| match access.data_mut().tasks.clone() {
+            None => Err("this session has no task table".to_string()),
+            Some(tasks) => tasks.cancel(id),
+        });
+        async move { outcome }
+    }
+
+    fn all(
+        accessor: &Accessor<HostState, Self>,
+    ) -> impl std::future::Future<Output = Vec<bindings::freeorbit::agent::tasks::Task>> + Send {
+        let tasks = accessor.with(|mut access| match access.data_mut().tasks.clone() {
+            None => Vec::new(),
+            Some(tasks) => tasks.all(),
+        });
+        async move { tasks }
     }
 }
 
@@ -1063,367 +1189,6 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
 
 // ---- run ------------------------------------------------------------------------------
 
-impl bindings::freeorbit::agent::jobs::Host for HostState {}
-
-impl bindings::freeorbit::agent::jobs::HostWithStore<HostState> for HasSelf<HostState> {
-    fn spawn(
-        accessor: &Accessor<HostState, Self>,
-        shell: String,
-        timeout_s: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::jobs::Job, String>,
-    > + Send {
-        let (workdir, session, id, running) = accessor.with(|mut access| {
-            let state = access.data_mut();
-            let id = state.next_job;
-            (
-                state.workdir.clone(),
-                state.session.clone(),
-                id,
-                state.running_jobs,
-            )
-        });
-        async move {
-            if running >= MAX_JOBS {
-                return Err(format!(
-                    "too many background jobs (max {MAX_JOBS}); wait for or cancel one first"
-                ));
-            }
-            let dir = session.join("log/jobs");
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let log_abs = dir.join(format!("{id}.out"));
-            let log_rel = format!("log/jobs/{id}.out");
-            // One append-mode file for both streams: interleaved like a terminal, and it
-            // keeps growing on disk instead of in the transcript.
-            let out = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_abs)
-                .map_err(|e| e.to_string())?;
-            let err = out.try_clone().map_err(|e| e.to_string())?;
-
-            let (transcript, session_dir) = session_env(&session);
-            let mut command = Command::new("bash");
-            command
-                .arg("-lc")
-                .arg(&shell)
-                .current_dir(&workdir)
-                .env("ORBIT_TRANSCRIPT", transcript)
-                .env("ORBIT_SESSION_DIR", session_dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::from(out))
-                .stderr(std::process::Stdio::from(err))
-                .kill_on_drop(true);
-            #[cfg(unix)]
-            command.process_group(0);
-            let mut child = command
-                .spawn()
-                .map_err(|e| format!("spawning the command: {e}"))?;
-            let pgid = child.id().map(|p| p as i32).unwrap_or(0);
-            let child_pid = pgid;
-            let killed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-
-            // The per-job deadline is the model's own choice of how long this deserves.
-            let deadline_killed = killed.clone();
-            let deadline = std::time::Duration::from_secs(timeout_s.max(1) as u64);
-            let deadline_task = tokio::spawn(async move {
-                tokio::time::sleep(deadline).await;
-                // The job may have finished between polls; then there is nothing to cancel
-                // and claiming otherwise would mislabel a completed job as cancelled.
-                if !group_alive(pgid) {
-                    return;
-                }
-                deadline_killed.store(true, std::sync::atomic::Ordering::Relaxed);
-                signal_group(pgid, libc::SIGTERM);
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                signal_group(pgid, libc::SIGKILL);
-            });
-
-            accessor.with(|mut access| {
-                let state = access.data_mut();
-                state.next_job = state.next_job.wrapping_add(1);
-                state.running_jobs += 1;
-                state.jobs.insert(
-                    id,
-                    Job {
-                        pgid,
-                        child_pid,
-                        child,
-                        log_rel: log_rel.clone(),
-                        state: job_state_running(),
-                        killed,
-                        deadline_task: Some(deadline_task),
-                    },
-                );
-            });
-            Ok(bindings::freeorbit::agent::jobs::Job {
-                id,
-                state: job_state_running(),
-                log: log_rel,
-            })
-        }
-    }
-
-    fn poll(
-        accessor: &Accessor<HostState, Self>,
-        id: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::jobs::JobState, String>,
-    > + Send {
-        let state = accessor.with(|mut access| refresh_job(access.data_mut(), id));
-        async move { state.ok_or_else(|| unknown_job(id)) }
-    }
-
-    fn wait(
-        accessor: &Accessor<HostState, Self>,
-        id: u32,
-        timeout_s: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::jobs::JobState, String>,
-    > + Send {
-        async move {
-            let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
-            loop {
-                let state = accessor.with(|mut access| refresh_job(access.data_mut(), id));
-                let Some(state) = state else {
-                    return Err(unknown_job(id));
-                };
-                if !is_running(&state) || Instant::now() >= deadline {
-                    return Ok(state);
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        }
-    }
-
-    fn cancel(
-        accessor: &Accessor<HostState, Self>,
-        id: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::jobs::JobState, String>,
-    > + Send {
-        let known = accessor.with(|mut access| {
-            let state = access.data_mut();
-            let pgid = state.jobs.get(&id).map(|job| job.pgid);
-            if let Some(job) = state.jobs.get_mut(&id) {
-                job.killed
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            pgid
-        });
-        async move {
-            let Some(pgid) = known else {
-                return Err(unknown_job(id));
-            };
-            signal_group(pgid, libc::SIGTERM);
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            signal_group(pgid, libc::SIGKILL);
-            for _ in 0..100 {
-                match accessor.with(|mut access| refresh_job(access.data_mut(), id)) {
-                    Some(state) if !is_running(&state) => {
-                        let known = accessor.with(|mut access| known_pids(access.data_mut()));
-                        sweep_with(known).await;
-                        return Ok(state);
-                    }
-                    Some(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-                    None => return Err(unknown_job(id)),
-                }
-            }
-            Err(format!("job {id} did not stop within 2s"))
-        }
-    }
-
-    fn all(
-        accessor: &Accessor<HostState, Self>,
-    ) -> impl std::future::Future<
-        Output = Vec<bindings::freeorbit::agent::jobs::Job>,
-    > + Send {
-        let jobs = accessor.with(|mut access| {
-            let state = access.data_mut();
-            let mut ids: Vec<u32> = state.jobs.keys().copied().collect();
-            ids.sort_unstable();
-            let mut out = Vec::new();
-            for id in ids {
-                let Some(state_now) = refresh_job(state, id) else {
-                    continue;
-                };
-                let log = state
-                    .jobs
-                    .get(&id)
-                    .map(|job| job.log_rel.clone())
-                    .unwrap_or_default();
-                out.push(bindings::freeorbit::agent::jobs::Job {
-                    id,
-                    state: state_now,
-                    log,
-                });
-            }
-            out
-        });
-        async move { jobs }
-    }
-}
-
-/// Resolves on SIGINT or SIGTERM, so a run can record that it was interrupted.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => (),
-                _ = term.recv() => (),
-            }
-        } else {
-            let _ = tokio::signal::ctrl_c().await;
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
-
-/// Every pid/process group the session is deliberately running: jobs plus in-flight commands.
-fn known_pids(state: &HostState) -> std::collections::HashSet<i32> {
-    let mut known: std::collections::HashSet<i32> = state.inflight.known_tree().into_iter().collect();
-    for job in state.jobs.values() {
-        known.insert(job.child_pid);
-        known.insert(job.pgid);
-    }
-    known.remove(&0);
-    known
-}
-
-/// Kill and reap anything that calls itself our child but belongs to no command.
-async fn sweep_with(known: std::collections::HashSet<i32>) {
-    if std::env::var_os("ORBIT_SWEEP_DEBUG").is_some() {
-        eprintln!(
-            "orbitd: sweep debug mode={} children={} known={:?}",
-            crate::reaper::mode(),
-            crate::reaper::child_count(),
-            known
-        );
-        for line in crate::reaper::describe_children() {
-            eprintln!("orbitd:   child {line}");
-        }
-    }
-    let swept = crate::reaper::sweep(&known).await;
-    // Reaping a zombie is bookkeeping; killing something is news.
-    if swept.killed > 0 {
-        eprintln!(
-            "orbitd: reclaimed {} stray process(es), reaped {}",
-            swept.killed, swept.reaped
-        );
-    }
-}
-
-impl bindings::freeorbit::agent::subagents::Host for HostState {}
-
-impl bindings::freeorbit::agent::subagents::HostWithStore<HostState> for HasSelf<HostState> {
-    fn spawn(
-        accessor: &Accessor<HostState, Self>,
-        task: String,
-        workdir: Option<String>,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::subagents::Agent, String>,
-    > + Send {
-        let outcome = accessor.with(|mut access| {
-            let state = access.data_mut();
-            if !state.settings.subagents {
-                return Err(
-                    "sub-agents are disabled for this run (set ORBIT_SUBAGENTS=1 to allow them)"
-                        .to_string(),
-                );
-            }
-            let driver = match (&state.driver, &state.driver_parts) {
-                (Some(driver), _) => Some(driver.clone()),
-                (None, Some(parts)) => {
-                    let created = crate::subagents::Driver::new(parts.clone());
-                    state.driver = Some(created.clone());
-                    Some(created)
-                }
-                (None, None) => None,
-            };
-            match &driver {
-                None => Err("this session cannot spawn sub-agents".to_string()),
-                Some(driver) => {
-                    // Each sub-agent gets its own session directory inside the parent's.
-                    let id_dir = format!(
-                        "{}/agents/agent-{}",
-                        state.session_id,
-                        driver.peek_next_id()
-                    );
-                    let session = crate::sessions::session_dir(&id_dir)
-                        .to_string_lossy()
-                        .to_string();
-                    let depth = state.depth;
-                    driver.spawn(task.clone(), session, depth, workdir.clone())
-                }
-            }
-        });
-        async move { outcome }
-    }
-
-    fn poll(
-        accessor: &Accessor<HostState, Self>,
-        id: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::subagents::AgentState, String>,
-    > + Send {
-        let outcome = accessor.with(|mut access| match &access.data_mut().driver {
-            None => Err("this session has no sub-agents".to_string()),
-            Some(driver) => driver.state(id),
-        });
-        async move { outcome }
-    }
-
-    fn wait(
-        accessor: &Accessor<HostState, Self>,
-        id: u32,
-        timeout_s: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::subagents::AgentState, String>,
-    > + Send {
-        let driver = accessor.with(|mut access| access.data_mut().driver.clone());
-        async move {
-            match driver {
-                None => Err("this session has no sub-agents".to_string()),
-                Some(driver) => driver.wait(id, timeout_s).await,
-            }
-        }
-    }
-
-    fn cancel(
-        accessor: &Accessor<HostState, Self>,
-        id: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::subagents::AgentState, String>,
-    > + Send {
-        let outcome = accessor.with(|mut access| match &access.data_mut().driver {
-            None => Err("this session has no sub-agents".to_string()),
-            Some(driver) => driver.cancel(id),
-        });
-        async move { outcome }
-    }
-
-    fn all(
-        accessor: &Accessor<HostState, Self>,
-    ) -> impl std::future::Future<
-        Output = Vec<bindings::freeorbit::agent::subagents::Agent>,
-    > + Send {
-        let agents = accessor.with(|mut access| match &access.data_mut().driver {
-            None => Vec::new(),
-            Some(driver) => driver.all(),
-        });
-        async move { agents }
-    }
-}
-
-fn unknown_job(id: u32) -> String {
-    format!("unknown job {id} (background jobs do not survive a process restart)")
-}
-
 fn mock_reply(line: &str) -> String {
     // A mock reply is the model's raw text: JSON escapes inside it stay JSON escapes.
     line.trim_end_matches('\\').to_string()
@@ -1531,15 +1296,11 @@ fn state_for(
             last_input_tokens: 0,
         },
         last_input_tokens: 0,
-        jobs: HashMap::new(),
-        next_job: 1,
-        running_jobs: 0,
+        tasks: None,
         inbox,
         inbox_offset: 0,
         stop_file,
         inflight: Inflight::default(),
-        driver_parts: None,
-        driver: None,
         depth: 0,
         started: Instant::now(),
         carried,
@@ -1557,46 +1318,34 @@ fn engine() -> Result<Engine> {
 /// store's event loop, which wasmtime forbids.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_subagent(
-    driver: std::sync::Arc<crate::subagents::Driver>,
-    engine: &Engine,
-    component: &Component,
-    linker: &Linker<HostState>,
+    parts: std::sync::Arc<crate::tasks::Parts>,
+    tasks: std::sync::Arc<crate::tasks::Tasks>,
     task: String,
     session: String,
     id: u32,
     inflight: Inflight,
     depth: u32,
-    workdir: Option<String>,
+    workdir: Option<PathBuf>,
 ) -> Result<String, String> {
     let dir = PathBuf::from(&session);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let carried = crate::sessions::Meta::load(&session)
         .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
     let mut state = state_for(dir, session.clone(), task.clone(), carried);
+    // The caller resolved the path already (relative paths are relative to the parent's
+    // directory, so "work/a" means the same thing to whichever agent reads it).
     if let Some(dir) = workdir {
-        // Relative paths resolve against the parent's directory, so "work/a" means the same
-        // thing to the model whichever agent reads it.
-        let resolved = if Path::new(&dir).is_absolute() {
-            PathBuf::from(&dir)
-        } else {
-            state.workdir.join(&dir)
-        };
-        if let Err(e) = fs::create_dir_all(&resolved) {
-            return Err(format!("creating the sub-agent workdir {}: {e}", resolved.display()));
-        }
-        state.workdir = resolved;
+        state.workdir = dir;
     }
     state.depth = depth;
-    // One driver thread serves the whole tree; the depth lives on the entry, so a child
-    // knows its own level without getting a thread of its own.
-    state.driver_parts = Some(driver.parts());
-    state.driver = Some(driver);
+    // The child's own tasks table, so its commands and its own sub-agents are accounted for.
+    state.tasks = Some(crate::tasks::Tasks::new(parts.clone()));
     // The tree shares one registry, so the parent's reaper recognises this child's commands.
     state.inflight = inflight;
-    let mut store = Store::new(engine, state);
+    let mut store = Store::new(&parts.engine, state);
     persist_meta(store.data(), "running", None);
 
-    let instance = bindings::OrbitAgent::instantiate_async(&mut store, component, linker)
+    let instance = bindings::OrbitAgent::instantiate_async(&mut store, &parts.component, &parts.linker)
         .await
         .map_err(|e| format!("instantiating sub-agent {id}: {e}"))?;
     let result = store
@@ -1609,7 +1358,9 @@ pub async fn run_subagent(
         .await
         .map_err(|e| format!("driving sub-agent {id}: {e}"))?
         .map_err(|e| format!("sub-agent {id} failed: {e}"))?;
-    stop_all_jobs(store.data_mut());
+    if let Some(t) = store.data().tasks.clone() {
+        t.stop_all();
+    }
     store.data().inflight.kill_own();
     match &result {
         Ok(summary) => persist_meta(store.data(), "done", Some(summary)),
@@ -1694,17 +1445,16 @@ impl Runtime {
             &self.engine,
             state_for(dir.clone(), session_id.clone(), task.clone(), carried),
         );
-        // The parts to build a sub-agent driver with; the driver thread itself is created
-        // only if the model actually spawns one.
+        // One task table per session, and one agent driver thread for its whole tree.
         let tree_inflight = store.data().inflight.clone();
-        store.data_mut().driver_parts = Some(std::sync::Arc::new(
-            crate::subagents::Parts {
+        store.data_mut().tasks = Some(crate::tasks::Tasks::new(std::sync::Arc::new(
+            crate::tasks::Parts {
                 engine: self.engine.clone(),
                 component: self.component.clone(),
                 linker: self.linker.clone(),
                 inflight: tree_inflight,
             },
-        ));
+        )));
         persist_meta(store.data(), "running", None);
         let instance =
             bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
@@ -1718,20 +1468,20 @@ impl Runtime {
             result = work => result??,
             _ = shutdown_signal() => {
                 // A Ctrl-C must not leave the record saying "running", nor anything alive.
-                stop_all_jobs(store.data_mut());
+                if let Some(t) = store.data().tasks.clone() {
+                    t.stop_all();
+                }
                 store.data().inflight.kill_own();
                 sweep_with(known_pids(store.data())).await;
                 persist_meta(store.data(), "interrupted", None);
                 return Err(anyhow!("interrupted by a signal"));
             }
         };
-        // Sub-agents are children of this session: none survives it.
-        if let Some(driver) = store.data().driver.clone() {
-            driver.stop_all();
+        // A session never ends with a live task behind it — command or sub-agent — including
+        // the strays that left their process group.
+        if let Some(t) = store.data().tasks.clone() {
+            t.stop_all();
         }
-        // A session never ends with a live command or job behind it, including the strays
-        // that left their process group.
-        stop_all_jobs(store.data_mut());
         store.data().inflight.kill_own();
         sweep_with(known_pids(store.data())).await;
         match result {

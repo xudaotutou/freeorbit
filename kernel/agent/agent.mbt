@@ -274,36 +274,44 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
     // after the transcript has been re-read: the model may have edited the file with a
     // shell command, and its edit must not be overwritten by our in-memory copy.
     let mut note = ""
-    if kind == "subagent" {
+    if kind == "task" {
       msgs.push(message("assistant", reply))
       let op = match string_field(action, "op") {
         Some(o) => o
         None => ""
       }
       note = if op == "all" {
-        let agents = @subagents.all()
-        if agents.length() == 0 {
-          "[harness] no sub-agents in this session"
+        let items = @tasks.all()
+        if items.length() == 0 {
+          "[harness] no background tasks in this session"
         } else {
           let mut text = ""
-          for agent in agents {
-            text = text + "#" + agent.id.to_string() + " " + agent_state_text(agent.state) + " session " + agent.session + "\n"
+          for item in items {
+            text = text + "#" + item.id.to_string() + " " + task_state_text(item.state) + " at " + item.at + "\n"
           }
           text
         }
       } else if op == "spawn" {
-        let task = match string_field(action, "task") {
-          Some(t) => t
+        let kind_text = match string_field(action, "kind") {
+          Some(k) => k
+          None => "shell"
+        }
+        let spec = match string_field(action, "spec") {
+          Some(v) => v
           None => ""
+        }
+        let timeout_s = match int_field(action, "timeout_s") {
+          Some(t) => Some(t.reinterpret_as_uint())
+          None => None
         }
         let workdir = match string_field(action, "workdir") {
           Some(w) => Some(w)
           None => None
         }
-        match @subagents.spawn(task, workdir) {
-          Ok(agent) =>
-            "[sub-agent " + agent.id.to_string() + "] " + agent_state_text(agent.state) + "; session " + agent.session
-          Err(e) => "[harness] could not spawn a sub-agent: " + e
+        match @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir) {
+          Ok(task) =>
+            "[task " + task.id.to_string() + "] " + task_state_text(task.state) + "; at " + task.at
+          Err(e) => "[harness] could not start the task: " + e
         }
       } else {
         let id = match int_field(action, "id") {
@@ -311,75 +319,28 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           None => -1
         }
         if id < 0 {
-          "[harness] a subagent reply needs an integer id"
+          "[harness] a task reply needs an integer id"
         } else if op == "wait" {
           let timeout_s = match int_field(action, "timeout_s") {
             Some(t) => t
             None => 120
           }
-          match @subagents.wait(id.reinterpret_as_uint(), timeout_s.reinterpret_as_uint()) {
-            Ok(state) => "sub-agent " + id.to_string() + " " + agent_state_text(state)
+          match @tasks.wait(id.reinterpret_as_uint(), timeout_s.reinterpret_as_uint()) {
+            Ok(state) => "task " + id.to_string() + " " + task_state_text(state)
             Err(e) => "[harness] " + e
           }
         } else if op == "poll" {
-          match @subagents.poll(id.reinterpret_as_uint()) {
-            Ok(state) => "sub-agent " + id.to_string() + " " + agent_state_text(state)
+          match @tasks.poll(id.reinterpret_as_uint()) {
+            Ok(state) => "task " + id.to_string() + " " + task_state_text(state)
             Err(e) => "[harness] " + e
           }
         } else if op == "cancel" {
-          match @subagents.cancel(id.reinterpret_as_uint()) {
-            Ok(state) => "sub-agent " + id.to_string() + " " + agent_state_text(state)
+          match @tasks.cancel(id.reinterpret_as_uint()) {
+            Ok(state) => "task " + id.to_string() + " " + task_state_text(state)
             Err(e) => "[harness] " + e
           }
         } else {
-          "[harness] unknown subagent op"
-        }
-      }
-    } else if kind == "job" {
-      msgs.push(message("assistant", reply))
-      let op = match string_field(action, "op") {
-        Some(o) => o
-        None => ""
-      }
-      note = if op == "all" {
-        let jobs = @jobs.all()
-        if jobs.length() == 0 {
-          "[harness] no jobs in this session"
-        } else {
-          let mut text = ""
-          for job in jobs {
-            text = text + "#" + job.id.to_string() + " " + job_state_text(job.state) + " log " + job.log + "\n"
-          }
-          text
-        }
-      } else {
-        let id = match int_field(action, "id") {
-          Some(i) => i
-          None => -1
-        }
-        if id < 0 {
-          "[harness] a job reply needs an integer id"
-        } else if op == "wait" {
-          let timeout_s = match int_field(action, "timeout_s") {
-            Some(t) => t
-            None => 120
-          }
-          match @jobs.wait(id.reinterpret_as_uint(), timeout_s.reinterpret_as_uint()) {
-            Ok(state) => "job " + id.to_string() + " " + job_state_text(state)
-            Err(e) => "[harness] " + e
-          }
-        } else if op == "poll" {
-          match @jobs.poll(id.reinterpret_as_uint()) {
-            Ok(state) => "job " + id.to_string() + " " + job_state_text(state)
-            Err(e) => "[harness] " + e
-          }
-        } else if op == "cancel" {
-          match @jobs.cancel(id.reinterpret_as_uint()) {
-            Ok(state) => "job " + id.to_string() + " " + job_state_text(state)
-            Err(e) => "[harness] " + e
-          }
-        } else {
-          "[harness] unknown job op"
+          "[harness] unknown task op"
         }
       }
     } else if kind == "exec" {
@@ -414,12 +375,16 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
             if any_bg && any_fg {
               note = "[harness] a batch is either all background or all foreground; send two replies instead"
             } else if any_bg {
-              // Every command becomes its own job; the turn ends with the handles.
+              // Every command becomes its own shell task; the turn ends with the handles.
               for i in 0..<commands.length() {
-                let started = match @jobs.spawn(commands[i].shell, commands[i].timeout_s) {
-                  Ok(job) =>
-                    "[job " + job.id.to_string() + "] " + job_state_text(job.state) + "; log " + job.log
-                  Err(e) => "[harness] could not start the job: " + e
+                let started = match @tasks.spawn(
+                  @tasks.TaskKind::Shell,
+                  commands[i].shell,
+                  Some(commands[i].timeout_s),
+                  None,
+                ) {
+                  Ok(task) => "[task " + task.id.to_string() + "] at " + task.at
+                  Err(e) => "[harness] could not start the task: " + e
                 }
                 note = note + "$ " + shells[i] + " &\n" + started + "\n"
               }
@@ -445,18 +410,11 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           Some(t) => t
           None => 120
         }
-        let background = bool_field(action, "background") == Some(true)
         let stop_on = match string_field(action, "stop_on") {
           Some(pattern) => pattern
           None => ""
         }
-        note = if background {
-          match @jobs.spawn(shell, timeout_s.reinterpret_as_uint()) {
-            Ok(job) =>
-              "[job " + job.id.to_string() + "] " + job_state_text(job.state) + "; log " + job.log
-            Err(e) => "[harness] could not start the job: " + e
-          }
-        } else if stop_on.length() > 0 {
+        note = if stop_on.length() > 0 {
           match @executor.execute_until(
             shell,
             timeout_s.reinterpret_as_uint(),
@@ -550,25 +508,29 @@ fn status_line(
   line
 }
 
-/// One line a model can read: what happened to a sub-agent handle.
-fn agent_state_text(state : @subagents.AgentState) -> String {
+/// One line a model can read: what happened to a task handle.
+fn task_state_text(state : @tasks.TaskState) -> String {
   match state {
     Running => "running"
-    Finished(summary) => "finished: " + summary
+    Done(result) =>
+      match result.exit_code {
+        Some(code) => "exited with code " + code.to_string() + "; log " + result.output
+        None => "finished: " + result.output
+      }
     Cancelled => "cancelled"
     Failed(reason) => "failed: " + reason
   }
 }
 
-/// One line a model can read: what happened to a job handle.
-fn job_state_text(state : @jobs.JobState) -> String {
-  match state {
-    Running => "running"
-    Exited(code) => "exited with code " + code.to_string()
-    Cancelled => "cancelled"
-    Failed(reason) => "failed: " + reason
+fn task_kind_of(text : String) -> @tasks.TaskKind {
+  if text == "agent" {
+    @tasks.TaskKind::Agent
+  } else {
+    @tasks.TaskKind::Shell
   }
 }
+
+
 
 /// The model-facing specification, so the host can print it without a second component.
 pub fn system_prompt() -> String {

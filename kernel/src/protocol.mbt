@@ -126,44 +126,33 @@ fn emit_exec(
   emit(m)
 }
 
-/// Canonical form of a `subagent` action.
-fn emit_subagent(
+/// Canonical form of background work: a shell command or a sub-agent, behind one action.
+fn emit_task(
   op : String,
   id : Int?,
-  task : String?,
+  kind : String?,
+  spec : String?,
   timeout_s : Int?,
   workdir : String?,
 ) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
-  m.set("action", Json::string("subagent"))
+  m.set("action", Json::string("task"))
   m.set("op", Json::string(op))
   if id is Some(i) {
     m.set("id", Json::number(i.to_double()))
   }
-  if task is Some(t) {
-    m.set("task", Json::string(t))
+  if kind is Some(k) {
+    m.set("kind", Json::string(k))
+  }
+  if spec is Some(v) {
+    m.set("spec", Json::string(v))
   }
   if timeout_s is Some(t) {
     m.set("timeout_s", Json::number(t.to_double()))
   }
   if workdir is Some(w) {
     m.set("workdir", Json::string(w))
-  }
-  emit(m)
-}
-
-/// Canonical form of a `job` action: one handle the host already owns.
-fn emit_job(op : String, id : Int?, timeout_s : Int?) -> String {
-  let m : Map[String, Json] = Map::Map([])
-  m.set("v", Json::number(1.0))
-  m.set("action", Json::string("job"))
-  m.set("op", Json::string(op))
-  if id is Some(i) {
-    m.set("id", Json::number(i.to_double()))
-  }
-  if timeout_s is Some(t) {
-    m.set("timeout_s", Json::number(t.to_double()))
   }
   emit(m)
 }
@@ -252,91 +241,86 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
     }
     return emit_done(summary)
   }
-  if action == "job" {
+  // Background work: one action, two kinds. `job` and `subagent` are the old names and stay
+  // accepted so nothing written against them breaks; the canonical form is `task`.
+  if action == "task" || action == "job" || action == "subagent" {
     let op = match field_str(env, "op") {
       Some(o) => o
-      None => return emit_error("missing-op", "a job reply needs an op field")
+      None => return emit_error("missing-op", "a task reply needs an op field")
     }
-    match op {
-      "all" => return emit_job("all", None, None)
-      "poll" | "cancel" | "wait" => {
-        let id = match field_int(env, "id") {
-          Some(i) => i
-          None => return emit_error("missing-job-id", "a job reply needs an integer id")
-        }
-        if id < 0 {
-          return emit_error("bad-job-id", "the job id must not be negative")
-        }
-        let timeout = if op == "wait" {
-          Some(clamp_timeout(field_int(env, "timeout_s")))
-        } else {
-          None
-        }
-        return emit_job(op, Some(id), timeout)
+    // `job` only ever meant a shell command; `subagent` only ever meant an agent.
+    let default_kind = if action == "subagent" {
+      "agent"
+    } else {
+      "shell"
+    }
+    if op == "all" {
+      return emit_task("all", None, None, None, None, None)
+    }
+    if op == "spawn" {
+      let kind = match field_str(env, "kind") {
+        Some(k) => k
+        None => default_kind
       }
-      _ =>
-        return emit_error(
-          "bad-op",
-          "job op must be poll, wait, cancel or all, got: " + op,
-        )
-    }
-  }
-  if action == "subagent" {
-    let op = match field_str(env, "op") {
-      Some(o) => o
-      None => return emit_error("missing-op", "a subagent reply needs an op field")
-    }
-    match op {
-      "all" => return emit_subagent("all", None, None, None, None)
-      "spawn" => {
-        let task = match field_str(env, "task") {
-          Some(t) => t
-          None => return emit_error("missing-task", "spawn needs a task field")
-        }
-        if task.length() == 0 {
-          return emit_error("empty-task", "the sub-agent task was empty")
-        }
-        if task.length() > MAX_SHELL {
-          return emit_error("task-too-long", "the sub-agent task is too long")
-        }
-        let workdir = match field_str(env, "workdir") {
-          Some(w) =>
-            if w.length() > MAX_SHELL {
-              return emit_error("workdir-too-long", "the workdir path is too long")
-            } else if w.length() == 0 {
-              None
-            } else {
-              Some(w)
-            }
-          None => None
-        }
-        return emit_subagent("spawn", None, Some(task), None, workdir)
+      if kind != "shell" && kind != "agent" {
+        return emit_error("bad-kind", "kind must be shell or agent, got: " + kind)
       }
-      "poll" | "cancel" | "wait" => {
-        let id = match field_int(env, "id") {
-          Some(i) => i
-          None =>
-            return emit_error(
-              "missing-agent-id",
-              "a subagent reply needs an integer id",
-            )
-        }
-        if id < 0 {
-          return emit_error("bad-agent-id", "the sub-agent id must not be negative")
-        }
-        let timeout = if op == "wait" {
-          Some(clamp_timeout(field_int(env, "timeout_s")))
-        } else {
-          None
-        }
-        return emit_subagent(op, Some(id), None, timeout, None)
+      // The old names called the payload `shell` (job) or `task` (subagent).
+      let spec = match field_str(env, "spec") {
+        Some(v) => v
+        None =>
+          match field_str(env, if kind == "agent" { "task" } else { "shell" }) {
+            Some(v) => v
+            None =>
+              return emit_error(
+                "missing-spec",
+                "a spawn needs the command (shell) or the task text (agent)",
+              )
+          }
       }
-      _ =>
-        return emit_error(
-          "bad-op",
-          "subagent op must be spawn, poll, wait, cancel or all, got: " + op,
-        )
+      if spec.length() == 0 {
+        return emit_error("empty-spec", "the task payload was empty")
+      }
+      if spec.length() > MAX_SHELL {
+        return emit_error("spec-too-long", "the task payload is too long")
+      }
+      let workdir = match field_str(env, "workdir") {
+        Some(w) =>
+          if w.length() > MAX_SHELL {
+            return emit_error("workdir-too-long", "the workdir path is too long")
+          } else if w.length() == 0 {
+            None
+          } else {
+            Some(w)
+          }
+        None => None
+      }
+      let timeout = if kind == "shell" {
+        Some(clamp_timeout(field_int(env, "timeout_s")))
+      } else {
+        None
+      }
+      return emit_task("spawn", None, Some(kind), Some(spec), timeout, workdir)
     }
+    if op == "poll" || op == "wait" || op == "cancel" {
+      let id = match field_int(env, "id") {
+        Some(i) => i
+        None => return emit_error("missing-task-id", "a task reply needs an integer id")
+      }
+      if id < 0 {
+        return emit_error("bad-task-id", "the task id must not be negative")
+      }
+      let timeout = if op == "wait" {
+        Some(clamp_timeout(field_int(env, "timeout_s")))
+      } else {
+        None
+      }
+      return emit_task(op, Some(id), None, None, timeout, None)
+    }
+    return emit_error(
+      "bad-op",
+      "task op must be spawn, poll, wait, cancel or all, got: " + op,
+    )
   }
   if action != "exec" {
     return emit_error(
@@ -381,10 +365,22 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       }
     None => None
   }
+  // `background: true` on a single exec is sugar for a shell task; the guest only ever sees
+  // the one canonical action.
+  if field_bool(env, "background") == Some(true) {
+    return emit_task(
+      "spawn",
+      None,
+      Some("shell"),
+      Some(shell),
+      Some(clamp_timeout(field_int(env, "timeout_s"))),
+      None,
+    )
+  }
   emit_exec(
     shell,
     clamp_timeout(field_int(env, "timeout_s")),
-    field_bool(env, "background") == Some(true),
+    false,
     stop_on,
   )
 }

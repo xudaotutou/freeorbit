@@ -35,68 +35,62 @@ interface executor {
 ///
 /// Every function is async: one async interface keeps a single lowering shape on both sides
 /// (the async trait), instead of mixing sync and async functions in one interface.
-interface jobs {
-    type job-id = u32;
+/// Background work, of one of two kinds: a shell command, or another instance of this same
+/// agent. Both get a handle and the same four follow-up operations, because the lifecycle is
+/// identical — spawn, poll, wait, cancel — and only the payload differs. Keeping one
+/// interface is what stops the models' two copies of that lifecycle from drifting apart.
+interface tasks {
+    type task-id = u32;
 
-    variant job-state {
+    variant task-kind {
+        /// A `bash -lc` command. Cheap: it spends CPU, not tokens. Its output goes to a log
+        /// file the model reads with an ordinary command.
+        shell,
+        /// Another instance of this agent with its own context and session directory.
+        /// Expensive: every turn is a model call.
+        agent,
+    }
+
+    record task-result {
+        /// Present for a shell task, absent for an agent task.
+        exit-code: option<u32>,
+        /// The summary an agent task finished with, or the log path of a shell task.
+        output: string,
+    }
+
+    variant task-state {
         running,
-        exited(u32),
+        done(task-result),
         cancelled,
         failed(string),
     }
 
-    record job {
-        id: job-id,
-        state: job-state,
-        /// Path relative to the session directory, e.g. log/jobs/3.out.
-        log: string,
+    record task {
+        id: task-id,
+        kind: task-kind,
+        state: task-state,
+        /// Log path (shell) or session directory (agent), relative to the session.
+        at: string,
     }
 
-    /// Start the command in the background and return its handle (including the log path,
-    /// so the guest never has to know the host's layout). `timeout-s` is the deadline after
-    /// which the host kills the whole process group on its own.
-    spawn: async func(shell: string, timeout-s: u32) -> result<job, string>;
-    poll: async func(id: job-id) -> result<job-state, string>;
-    /// Wait until the job ends or the caller's timeout expires; a timeout leaves it running.
-    wait: async func(id: job-id, timeout-s: u32) -> result<job-state, string>;
-    cancel: async func(id: job-id) -> result<job-state, string>;
-    all: async func() -> list<job>;
-}
-
-/// Sub-agents: another instance of this same component, run by the host on behalf of the
-/// model. The shape is deliberately the one `jobs` uses — the model gets a handle and decides
-/// when to poll, wait or cancel — because that is the whole point: the harness supplies the
-/// mechanism, the model decides how much parallelism it wants.
-///
-/// All-async, for the same reason `jobs` is: one lowering shape per interface.
-interface subagents {
-    type agent-id = u32;
-
-    variant agent-state {
-        running,
-        finished(string),
-        cancelled,
-        failed(string),
-    }
-
-    record agent {
-        id: agent-id,
-        state: agent-state,
-        /// The sub-agent's own session directory, so its transcript is inspectable.
-        session: string,
-    }
-
-    /// Start a sub-agent on `task` and return its handle immediately.
+    /// Start background work and return its handle immediately.
     ///
-    /// `workdir` is where its commands run: relative to the parent's working directory, or
-    /// absolute. Passing one lets the model keep two sub-agents that touch the same files
-    /// from stepping on each other; omitting it shares the parent's directory.
-    spawn: async func(task: string, workdir: option<string>) -> result<agent, string>;
-    poll: async func(id: agent-id) -> result<agent-state, string>;
-    /// Wait until it finishes or the caller's timeout expires; a timeout leaves it running.
-    wait: async func(id: agent-id, timeout-s: u32) -> result<agent-state, string>;
-    cancel: async func(id: agent-id) -> result<agent-state, string>;
-    all: async func() -> list<agent>;
+    /// `spec` is the shell line for a `shell` task, or the task text for an `agent` task.
+    /// `timeout-s` is the deadline after which the host kills a shell task's process group on
+    /// its own (ignored for agents, which stop by finishing or being cancelled). `workdir`
+    /// applies to an agent task: its commands run there instead of the parent's directory.
+    spawn: async func(
+        kind: task-kind,
+        spec: string,
+        timeout-s: option<u32>,
+        workdir: option<string>,
+    ) -> result<task, string>;
+
+    poll: async func(id: task-id) -> result<task-state, string>;
+    /// Wait until it ends or the caller's timeout expires; a timeout leaves it running.
+    wait: async func(id: task-id, timeout-s: u32) -> result<task-state, string>;
+    cancel: async func(id: task-id) -> result<task-state, string>;
+    all: async func() -> list<task>;
 }
 
 /// The agent's working memory, as the agent wants it. Read, then write back what to keep:
@@ -175,8 +169,7 @@ interface agent {
 world orbit-agent {
     import executor;
     import control;
-    import jobs;
-    import subagents;
+    import tasks;
     import memory;
     import llm;
     import config;

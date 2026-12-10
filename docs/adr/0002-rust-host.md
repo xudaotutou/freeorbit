@@ -381,3 +381,26 @@ host kills that command's process group and returns exit 130 as an ordinary tool
 the run continues and the model can read what happened. A brake for a person is not a
 capability for the model — the same line the paper draws when it refuses to give the model an
 interactive terminal.
+
+## Revision (v0.14): jobs and sub-agents were the same interface, so they are one
+
+`jobs` and `subagents` had the same five operations, the same three terminal states and the
+same handle record; only the success payload differed (`exited(u32)` vs `finished(string)`).
+Two copies of one lifecycle meant two caps, two cleanup paths, and — concretely — the same
+stale-signal bug found and fixed twice.
+
+They are now one `tasks` interface with `kind: shell | agent`. What stayed distinct is what
+actually differs, and it stayed in the payload rather than in the verbs:
+
+- cost: a shell task spends CPU, an agent task spends tokens every turn;
+- output: a shell task's `at` is a log path and its `done` carries an exit code; an agent
+  task's `at` is its session directory and its `done` carries the summary;
+- nesting: only agent tasks have a depth or need the driver thread.
+
+`exec` keeps its `background: true` sugar, but it now compiles to the canonical task spawn,
+so the guest sees one action shape. `{"action":"job",…}` and `{"action":"subagent",…}` remain
+accepted as aliases (the old names implied the kind), which is why the existing suites passed
+unchanged apart from their expected wording.
+
+The model-facing surface went from four action kinds to three: `exec` (run and wait), `task`
+(get a handle), `done`.

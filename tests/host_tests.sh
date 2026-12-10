@@ -213,11 +213,11 @@ MOCK
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$worksub/.orbit/sessions/sub/transcript.json")
 case $notes in
-  *'[sub-agent 1] running; session '*) ok "spawning a sub-agent returns a handle at once" ;;
-  *) bad "no sub-agent handle in the transcript: $notes" ;;
+  *'[task 1] running; at '*) ok "spawning a sub-agent returns a handle at once" ;;
+  *) bad "no task handle in the transcript: $notes" ;;
 esac
 case $notes in
-  *'sub-agent 1 finished:'*) ok "wait reports the sub-agent's result" ;;
+  *'task 1 finished:'*) ok "wait reports the sub-agent's result" ;;
   *) bad "wait did not report the sub-agent's result: $notes" ;;
 esac
 child=$(find "$worksub/.orbit/sessions/sub/agents" -name meta.json 2>/dev/null | head -1)
@@ -251,7 +251,7 @@ MOCK
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workcancel2/.orbit/sessions/subcancel/transcript.json")
 case $notes in
-  *'sub-agent 1 cancelled'*) ok "cancel marks the sub-agent cancelled" ;;
+  *'task 1 cancelled'*) ok "cancel marks the task cancelled" ;;
   *) bad "cancel did not take effect: $notes" ;;
 esac
 # and nothing is left running
@@ -313,8 +313,8 @@ MOCK
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workearly/.orbit/sessions/early/transcript.json")
 case $notes in
-  *'job 1 exited'*|*'job 1 running'*) ok "an early-finishing job is reported as it ended" ;;
-  *'job 1 cancelled'*) bad "an early-finishing job was reported cancelled" ;;
+  *'task 1 exited'*|*'task 1 running'*) ok "an early-finishing job is reported as it ended" ;;
+  *'task 1 cancelled'*) bad "an early-finishing job was reported cancelled" ;;
   *) ok "the job's state was reported: $notes" ;;
 esac
 
@@ -335,7 +335,7 @@ case $notes in
   *) bad "spawn was not refused with a reason: $notes" ;;
 esac
 case $notes in
-  *'[sub-agent 1]'*) bad "a sub-agent ran even though the feature is off" ;;
+  *'[task 1]'*) bad "a sub-agent ran even though the feature is off" ;;
   *) ok "no sub-agent was started while the feature is off" ;;
 esac
 
@@ -412,19 +412,19 @@ jobs_ms=$(( (finished - started) / 1000000 ))
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workjobs/.orbit/sessions/jobs/transcript.json")
 case $notes in
-  *'[job 1] running'*) ok "spawning a background command returns a handle" ;;
+  *'[task 1] running'*) ok "spawning a background command returns a handle" ;;
   *) bad "no job handle in the transcript: $notes" ;;
 esac
 case $notes in
-  *'job 1 running'*) ok "poll reports a running job" ;;
+  *'task 1 running'*) ok "poll reports a running task" ;;
   *) bad "poll did not report the job running: $notes" ;;
 esac
 case $notes in
-  *'job 1 exited with code 0'*) ok "wait reports how the job ended" ;;
+  *'task 1 exited with code 0'*) ok "wait reports how the task ended" ;;
   *) bad "wait did not report the exit: $notes" ;;
 esac
-check "the job's log carries its output" "part 3" \
-  "$(tail -n 1 "$workjobs/.orbit/sessions/jobs/log/jobs/1.out" 2>/dev/null)"
+check "the task's log carries its output" "part 3" \
+  "$(tail -n 1 "$workjobs/.orbit/sessions/jobs/log/tasks/1.out" 2>/dev/null)"
 check "the background command did not block the turn" "yes" \
   "$([ "$jobs_ms" -lt 6000 ] && echo yes || echo no)"
 
@@ -461,7 +461,7 @@ MOCK
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session dead "job deadline" > "$TMP/dead.out" 2>&1)
 check "a job deadline cancels it on its own" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-     "$workdead/.orbit/sessions/dead/transcript.json" | grep -q 'job 1 cancelled' && echo yes || echo no)"
+     "$workdead/.orbit/sessions/dead/transcript.json" | grep -q 'task 1 cancelled' && echo yes || echo no)"
 
 # a session never leaves a live job behind
 workleak=$TMP/workleak && mkdir -p "$workleak"
@@ -484,9 +484,9 @@ cat > "$TMP/mockunknown.txt" <<'MOCK'
 MOCK
 (cd "$workunknown" && ORBIT_MOCK="$TMP/mockunknown.txt" ORBIT_HOME="$workunknown/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session unknown "poll nothing" > /dev/null 2>&1)
-check "an unknown job id is a typed error" "yes" \
+check "an unknown task id is a typed error" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-     "$workunknown/.orbit/sessions/unknown/transcript.json" | grep -q 'unknown job 99' && echo yes || echo no)"
+     "$workunknown/.orbit/sessions/unknown/transcript.json" | grep -q 'unknown task 99' && echo yes || echo no)"
 
 # the concurrent-job cap holds
 workcap=$TMP/workcap && mkdir -p "$workcap"
@@ -501,7 +501,7 @@ printf '{"action":"done","summary":"cap tested"}\n' >> "$TMP/mockcap.txt"
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cap "too many jobs" > /dev/null 2>&1)
 check "the ninth concurrent job is refused" "2" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-     "$workcap/.orbit/sessions/cap/transcript.json" | grep -c 'too many background jobs')"
+     "$workcap/.orbit/sessions/cap/transcript.json" | grep -c 'too many running tasks')"
 
 # ---- a resumed session keeps its record: start time, total turns, total spend --------
 workresume=$TMP/workresume && mkdir -p "$workresume"
@@ -672,7 +672,7 @@ MOCK
   > "$TMP/safe.out" 2>&1)
 check "a running background job is not swept" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-     "$worksafe/.orbit/sessions/safe/transcript.json" | grep -q 'job 1 exited with code 0' && echo yes || echo no)"
+     "$worksafe/.orbit/sessions/safe/transcript.json" | grep -q 'task 1 exited with code 0' && echo yes || echo no)"
 
 # killing a stray hands its children to the host, so the sweep must cascade
 workcas=$TMP/workcas && mkdir -p "$workcas"

@@ -8,4 +8,4 @@ pub mod kernel_host;
 pub mod llm;
 pub mod reaper;
 pub mod sessions;
-pub mod subagents;
+pub mod tasks;

@@ -121,8 +121,9 @@ world orbit-agent {
     import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
                        // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
                        // execute-many(list<command>) -> list<result<exec-result, string>>
-    import jobs;       // spawn/poll/wait/cancel/all over background commands
-    import subagents;  // spawn/poll/wait/cancel/all over another instance of this agent
+    import tasks;      // spawn/poll/wait/cancel/all over background work:
+                       //   kind=shell  -> a command, output to a log file
+                       //   kind=agent  -> another instance of this agent
     import memory;     // read() -> string / write(transcript) -> result<_, string>
     import llm;        // complete(messages) -> result<string, string>
     import config;     // settings { max-turns, context-limit, max-cost-micros }
@@ -148,12 +149,17 @@ Six of those signatures are deliberate choices, not conveniences:
   runs, killing the process group the moment it appears. A build that fails in the first two
   seconds then ends in the first two seconds instead of running to its deadline. Measured:
   a 10 s loop stopped at 0.6 s.
-- **`jobs` gives the model a handle, not a scheduler.** A command can be started in the
-  background; the model decides when to poll, wait or cancel. The host owns the process —
-  `cancel` and a job's own deadline kill its whole process group, and a session never ends
-  with a live job behind it. Output goes to `log/jobs/<id>.out`, not into the reply, so
-  polling does not grow the transcript: the model reads the log with an ordinary command.
-- **`subagents` is opt-in (`ORBIT_SUBAGENTS=1`), and off by default.** A sub-agent is a second
+- **`tasks` gives the model a handle, not a scheduler.** Background work is started, polled,
+  waited on and cancelled — the model decides when. The host owns the process: `cancel` and a
+  task's own deadline kill its whole process group, and a session never ends with a live task
+  behind it. A command's output goes to `log/tasks/<id>.out` rather than into the reply, so
+  polling does not grow the transcript.
+- **One lifecycle, two kinds.** `kind: "shell"` is a command (spends CPU); `kind: "agent"` is
+  another instance of this agent with its own context and session directory (spends tokens on
+  every turn). They share spawn/poll/wait/cancel/all because the lifecycle is identical —
+  keeping two copies of it duplicated every cap, every cleanup path and every bug. `kind`
+  is what tells the model which cost it is buying.
+- **Agent tasks are opt-in (`ORBIT_SUBAGENTS=1`), and off by default.** A sub-agent is a second
   model loop; discovering it should be a decision, not a surprise. With the flag off the
   prompt does not mention sub-agents at all (374 words instead of 490) and `spawn` is refused
   with a reason. It is the same shape as `jobs`, over a different object: A sub-agent is
@@ -347,7 +353,7 @@ session and a background job all run offline inside the container.
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 194 offline checks: 57 protocol+loop, 85 host, 22 cli, 9 http, 21 llm
+make check        # 196 offline checks: 59 protocol+loop, 85 host, 22 cli, 9 http, 21 llm
 ```
 
 | what | when | cost |
@@ -494,7 +500,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 194 checks, no key, no network, no container
+make check   # 196 checks, no key, no network, no container
 ```
 
 - **57 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
