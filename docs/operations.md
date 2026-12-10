@@ -9,7 +9,8 @@ For a deployment — Compose, Kubernetes, or podman without a cluster — see
 
 Every `v*` tag is built by [release.yml](../.github/workflows/release.yml), smoke-tested, and
 pushed to GitHub Container Registry with `:<version>`, `:<major.minor>`, `:latest` and
-`:sha-<12>`; a manual run publishes `:edge`. The workflow attests provenance for the push, so
+`:sha-<short>`; a manual run publishes `:edge`. A pre-release tag gets only its own version,
+so `latest` and the `major.minor` alias always point at a stable release. The workflow attests provenance for the push, so
 the digest can be verified rather than trusted:
 
 ```bash
@@ -23,6 +24,18 @@ cosign verify-attestation --type slsaprovenance \
 The image is amd64 only: the host is a musl cross-build and the gateway is a MoonBit native
 build through the system C compiler, so an arm64 image needs a separate toolchain job rather
 than a matrix.
+
+**How publishing works.** The workflow follows the official GitHub pattern: `build-push-action`
+builds and pushes, `metadata-action` derives the tags and labels from the ref, `login-action`
+authenticates. The image carries `org.opencontainers.image.source`, and that label is what
+GHCR uses to link the package to this repository — a package pushed without it is not linked,
+and `GITHUB_TOKEN` may only write a package that is linked. That is the whole reason the first
+publish of a tag can be refused with `denied` while the token itself is fine.
+
+If a package with this name already exists and belongs somewhere else, the label cannot
+re-link it. Either delete it (the next publish recreates it, linked) or add a repository
+secret `GHCR_TOKEN` holding a PAT with `write:packages`, which the workflow prefers over
+`GITHUB_TOKEN`.
 
 In a rootless container, with the credential outside the sandbox:
 

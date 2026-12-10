@@ -72,8 +72,40 @@ jobs:
       - name: Run the offline suite
         run: make check
 
-      - name: Build the image
-        run: docker build -f container/Containerfile -t freeorbit:release .
+      # The official path, and the reason it is the official path: a package pushed from the
+      # command line is not linked to a repository, and GITHUB_TOKEN may only write a linked
+      # one. `build-push-action` passes the labels from `metadata-action` — including
+      # org.opencontainers.image.source — so the push creates or links the package as part of
+      # publishing it, instead of being refused after every layer has been uploaded.
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Tags and labels from the ref, so a tag push, a manual run and a pre-release each get
+      # the right set without hand-written shell. `latest` and the major.minor alias follow
+      # stable releases only: moving them to a pre-release is how people run one by accident.
+      - name: Image metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,format=short,prefix=sha-
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      # Build once into the local daemon so the smoke test runs the image that will ship.
+      - name: Build the image for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: container/Containerfile
+          load: true
+          tags: freeorbit:release
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Smoke-test the image before publishing anything
         run: |
@@ -86,63 +118,45 @@ jobs:
           if docker run --rm --entrypoint /usr/local/bin/orbit-llm-gateway freeorbit:release; then
             echo "the gateway started with no credential" >&2; exit 1
           fi
-
-      - name: Work out the tags
-        id: tags
-        run: |
-          set -eu
-          short="$(git rev-parse --short=12 HEAD)"
-          tags="$IMAGE:sha-$short"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            version="${GITHUB_REF_NAME#v}"
-            tags="$tags $IMAGE:$version"
-            # 1.2.3 also gets :1.2 and :latest; 1.2.3-rc1 gets neither, because moving
-            # `latest` to a pre-release is how people accidentally run one.
-            if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-              tags="$tags $IMAGE:${version%.*} $IMAGE:latest"
-            fi
-          else
-            tags="$tags $IMAGE:edge"
-          fi
-          echo "list<<EOF" >> "$GITHUB_OUTPUT"
-          for t in $tags; do echo "$t" >> "$GITHUB_OUTPUT"; done
-          echo "EOF" >> "$GITHUB_OUTPUT"
-          echo "digest_ref=ghcr.io/${{ github.repository }}:sha-$short" >> "$GITHUB_OUTPUT"
+          # the source label is what links the package to this repository on GHCR
+          label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' freeorbit:release)
+          echo "org.opencontainers.image.source=$label"
+          case "$label" in
+            "https://github.com/${GITHUB_REPOSITORY}"|"https://github.com/${GITHUB_REPOSITORY}/") ;;
+            *) echo "::error title=missing image source label::expected https://github.com/${GITHUB_REPOSITORY}, got '$label'; GHCR links the package by this label and refuses the push without it" >&2
+               exit 1 ;;
+          esac
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' || inputs.push
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          # A PAT with write:packages when the repository defines one (a package that exists
+          # but belongs to something else can only be written by such a token);
+          # GITHUB_TOKEN otherwise, which is enough now that the source label links the package.
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
-      - name: Publish
-        id: publish
+      - name: Publish to GHCR
+        id: push
         if: github.event_name == 'push' || inputs.push
-        run: |
-          set -eu
-          ran=0
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            docker tag freeorbit:release "$tag"
-            if ! docker push "$tag"; then
-              # The one failure that is not the workflow's fault: GHCR answers "denied"
-              # when GITHUB_TOKEN cannot write packages, which is a repository setting.
-              echo "::error title=GHCR denied the push::Set Settings -> Actions -> General -> Workflow permissions to 'Read and write permissions' (the workflow's packages: write cannot exceed the repository default), then re-run this job. See docs/operations.md#publishing."
-              exit 1
-            fi
-            ran=$((ran + 1))
-          done <<EOF
-          ${{ steps.tags.outputs.list }}
-          EOF
-          echo "pushed $ran tag(s)"
-          ref="${{ steps.tags.outputs.digest_ref }}"
-          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$ref" | cut -d@ -f2)"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: container/Containerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Attest what was published
-        if: (github.event_name == 'push' || inputs.push) && steps.publish.outputs.digest != ''
+        if: (github.event_name == 'push' || inputs.push) && steps.push.outputs.digest != ''
         uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.publish.outputs.digest }}
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
       - name: Summary
@@ -151,14 +165,14 @@ jobs:
             echo "### Image"
             echo ""
             echo '```'
-            printf '%s\n' ${{ steps.tags.outputs.list }}
+            printf '%s\n' ${{ steps.meta.outputs.tags }}
             echo '```'
             echo ""
-            if [ "${{ steps.publish.outputs.digest }}" != "" ]; then
-              echo "digest: \`${{ steps.publish.outputs.digest }}\`"
+            if [ "${{ steps.push.outputs.digest }}" != "" ]; then
+              echo "digest: \`${{ steps.push.outputs.digest }}\`"
               echo ""
               echo "verify with:"
-              echo '`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/${GITHUB_REPOSITORY}@${{ steps.publish.outputs.digest }}`'
+              echo '`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" --certificate-oidc-issuer https://token.actions.githubusercontent.com ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}`'
             else
               echo "not published (push disabled)"
             fi

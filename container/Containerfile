@@ -13,6 +13,13 @@
 # several containers. The image therefore needs no curl, jq or wasmtime CLI — the host
 # embeds the engine, and the kernel component is a test fixture that never ships.
 FROM alpine:3.20
+# The source label is not cosmetic: GitHub Container Registry links a package to the
+# repository named here, and `GITHUB_TOKEN` cannot push to a package in its own namespace
+# that is not linked. Without it the first workflow publish is refused ("denied") even though
+# the token carries `packages: write`.
+LABEL org.opencontainers.image.source="https://github.com/xudaotutou/freeorbit"
+LABEL org.opencontainers.image.description="A minimal agent runtime: Freehand's philosophy, a MoonBit WebAssembly component, and the container as the trust boundary"
+LABEL org.opencontainers.image.licenses=Apache-2.0
 # bash is a runtime dependency: the host executes model commands with `bash -lc`.
 # curl and jq are not needed (the host has ureq and serde_json).
 RUN apk add --no-cache bash ca-certificates \
