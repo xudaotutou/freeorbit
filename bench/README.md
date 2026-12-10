@@ -25,6 +25,13 @@ Two configurations, same tasks, same model:
 The `long-wait` task is the one that isolates the polling tax: a build script that takes 45
 seconds. Under the default policy the model can wait once; under a 30 s cap it must poll.
 
+## Compare harnesses
+
+`bench/compare.sh` runs the same tasks through FreeOrbit, Pi, OpenCode and the Command Code
+CLI on one model (any OpenAI-compatible endpoint), and `bench/compare_report.py` aggregates
+the result. Requires a Command Code Provider API key (`CMD_API_KEY`) and the three CLIs
+installed. Results and method: [COMPARE.md](COMPARE.md).
+
 ## Run it
 
 ```bash

@@ -137,6 +137,7 @@ fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
         turns: carried.turns + state.turns,
         in_tokens: carried.in_tokens + state.usage.input_tokens,
         out_tokens: carried.out_tokens + state.usage.output_tokens,
+        cached_tokens: carried.cached_tokens + state.usage.cached_tokens,
         cost_usd: carried.cost_usd + state.usage.cost_micros as f64 / 1_000_000.0,
         status: status.to_string(),
         summary: summary.map(|s| s.to_string()),

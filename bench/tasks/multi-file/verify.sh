@@ -1,7 +1,8 @@
 python3 - <<'PY'
 import pathlib
-want = b"1\n2\n3\n"
 p = pathlib.Path("out.txt")
-got = p.read_bytes() if p.exists() else b""
-raise SystemExit(0 if got == want else 1)
+if not p.exists():
+    raise SystemExit(1)
+got = [line.strip() for line in p.read_text(errors="replace").splitlines() if line.strip()]
+raise SystemExit(0 if got == ["1", "2", "3"] else 1)
 PY

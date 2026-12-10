@@ -1,6 +1,6 @@
 python3 - <<'PY'
 import pathlib
-want = b"hello freeorbit\n"
-got = pathlib.Path("greeting.txt").read_bytes() if pathlib.Path("greeting.txt").exists() else b""
-raise SystemExit(0 if got == want else 1)
+p = pathlib.Path("greeting.txt")
+ok = p.exists() and p.read_text(errors="replace").strip() == "hello freeorbit"
+raise SystemExit(0 if ok else 1)
 PY

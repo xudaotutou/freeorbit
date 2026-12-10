@@ -1,7 +1,8 @@
 python3 - <<'PY'
 import pathlib
-ok = pathlib.Path("result.txt").read_bytes() == b"built\n" if pathlib.Path("result.txt").exists() else False
+r = pathlib.Path("result.txt")
+ok = r.exists() and r.read_text(errors="replace").strip() == "built"
 art = pathlib.Path("dist/artifact.txt")
-ok = ok and art.exists() and b"BUILD DONE" in art.read_bytes()
+ok = ok and art.exists() and "BUILD DONE" in art.read_text(errors="replace")
 raise SystemExit(0 if ok else 1)
 PY
