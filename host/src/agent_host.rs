@@ -113,11 +113,11 @@ fn messages_path(session: &Path) -> PathBuf {
 
 /// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, so the
 /// meter stays integer-only.
-/// Sub-agents are opt-in: a second model loop should be a decision, not a discovery.
-pub fn subagents_enabled() -> bool {
-    std::env::var("ORBIT_SUBAGENTS")
-        .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false)
+/// True when the environment still carries the old switch. It no longer enables anything:
+/// enabling a second model loop must be an explicit per-run argument, so that inheriting an
+/// environment can never turn it on by accident.
+pub fn stale_subagents_env() -> bool {
+    std::env::var_os("ORBIT_SUBAGENTS").is_some()
 }
 
 fn price(name: &str, default: f64) -> f64 {
@@ -1256,6 +1256,7 @@ fn state_for(
     session_id: String,
     task: String,
     carried: crate::sessions::Meta,
+    allow_subagents: bool,
 ) -> HostState {
     let inbox = session_inbox(&session);
     let stop_file = session_stop(&session);
@@ -1281,7 +1282,7 @@ fn state_for(
                 .unwrap_or(40),
             // Prefer the model's own window, so a 32k model is not budgeted as 128k.
             context_limit: crate::llm::resolve_context_limit() as u32,
-            subagents: subagents_enabled(),
+            subagents: allow_subagents,
             max_cost_micros: std::env::var("ORBIT_MAX_COST")
                 .ok()
                 .and_then(|v| v.parse::<f64>().ok())
@@ -1332,7 +1333,13 @@ pub async fn run_subagent(
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let carried = crate::sessions::Meta::load(&session)
         .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
-    let mut state = state_for(dir, session.clone(), task.clone(), carried);
+    let mut state = state_for(
+        dir,
+        session.clone(),
+        task.clone(),
+        carried,
+        parts.allow_subagents,
+    );
     // The caller resolved the path already (relative paths are relative to the parent's
     // directory, so "work/a" means the same thing to whichever agent reads it).
     if let Some(dir) = workdir {
@@ -1374,10 +1381,12 @@ pub struct Runtime {
     engine: Engine,
     component: Component,
     linker: Linker<HostState>,
+    /// Whether this process may start sub-agents. Per run, never from the environment.
+    allow_subagents: bool,
 }
 
 impl Runtime {
-    pub fn new(component_path: &Path) -> Result<Self> {
+    pub fn new(component_path: &Path, allow_subagents: bool) -> Result<Self> {
         // Own the whole descendant tree: orphans come to us, and a sweep can find strays.
         crate::reaper::become_subreaper();
         let engine = engine()?;
@@ -1386,7 +1395,12 @@ impl Runtime {
         })?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
         bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
-        Ok(Self { engine, component, linker })
+        Ok(Self {
+            engine,
+            component,
+            linker,
+            allow_subagents,
+        })
     }
 
     /// The model-facing prompt, from the component (no second artifact needed).
@@ -1398,6 +1412,7 @@ impl Runtime {
                 "prompt".into(),
                 "prompt".into(),
                 crate::sessions::Meta::new("prompt", "prompt"),
+                self.allow_subagents,
             ),
         );
         let instance =
@@ -1419,6 +1434,7 @@ impl Runtime {
                 "version".into(),
                 "version".into(),
                 crate::sessions::Meta::new("version", "version"),
+                self.allow_subagents,
             ),
         );
         let instance =
@@ -1444,7 +1460,13 @@ impl Runtime {
         carried.finished = None;
         let mut store = Store::new(
             &self.engine,
-            state_for(dir.clone(), session_id.clone(), task.clone(), carried),
+            state_for(
+                dir.clone(),
+                session_id.clone(),
+                task.clone(),
+                carried,
+                self.allow_subagents,
+            ),
         );
         // One task table per session, and one agent driver thread for its whole tree.
         let tree_inflight = store.data().inflight.clone();
@@ -1454,6 +1476,7 @@ impl Runtime {
                 component: self.component.clone(),
                 linker: self.linker.clone(),
                 inflight: tree_inflight,
+                allow_subagents: self.allow_subagents,
             },
         )));
         persist_meta(store.data(), "running", None);

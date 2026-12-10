@@ -159,13 +159,15 @@ Six of those signatures are deliberate choices, not conveniences:
   every turn). They share spawn/poll/wait/cancel/all because the lifecycle is identical —
   keeping two copies of it duplicated every cap, every cleanup path and every bug. `kind`
   is what tells the model which cost it is buying.
-- **Agent tasks are opt-in (`ORBIT_SUBAGENTS=1`), and off by default.** A sub-agent is a second
+- **Agent tasks are opt-in per run (`orbitd run --allow-subagents`), and off otherwise.** A sub-agent is a second
   model loop; discovering it should be a decision, not a surprise. With the flag off the
   prompt does not mention sub-agents at all (374 words instead of 490), the guest refuses an
   `agent` spawn locally *before* calling the host, and the host refuses it again if anything
   bypasses that — the refusal says only "not available in this session", never the switch's
-  name, because the model cannot set it and should not be taught to ask. `orbitd doctor`
-  reports which mode a process is in. It is the same shape as `jobs`, over a different object: A sub-agent is
+  name, because the model cannot set it and should not be taught to ask. The old
+  `ORBIT_SUBAGENTS` environment variable is deliberately **ignored**: an inherited
+  environment must not start a second model loop, so enabling it is an argument on the
+  command line. `orbitd doctor` says so when the variable is set. It is the same shape as `jobs`, over a different object: A sub-agent is
   another instance of the same component with its own context and its own session
   directory; the model gets a handle and decides how much parallelism is worth its cost.
   The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
@@ -444,7 +446,8 @@ and that is stated plainly rather than implied.
 ## Commands
 
 ```
-orbitd run [--session <id>] [--task-file <f>] <task>   run one session
+orbitd run [--session <id>] [--task-file <f>] [--allow-subagents] <task>
+                                                        run one session
 orbitd sessions [--json]                                list sessions
 orbitd show <id>                                        a session's record and result
 orbitd ship <id> [file]                                 bundle a session for another node
@@ -468,7 +471,7 @@ Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_
 `ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
 `ORBIT_LLM_RETRIES`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
 `ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
-`ORBIT_KERNEL`, `ORBIT_SUBAGENTS`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
+`ORBIT_KERNEL`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
 
 `ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without

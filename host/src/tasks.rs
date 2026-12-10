@@ -52,6 +52,9 @@ pub struct Parts {
     /// One in-flight registry for the whole tree: a sub-agent's command must not look like a
     /// stray to its parent's reaper, which would kill it mid-run.
     pub inflight: Inflight,
+    /// A sub-agent may start its own sub-agents only if the run allowed them; depth caps
+    /// bound it further.
+    pub allow_subagents: bool,
 }
 
 struct Entry {

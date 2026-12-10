@@ -207,9 +207,9 @@ cat > "$TMP/mocksub.txt" <<'MOCK'
 @key=child work {"action":"subagent","op":"spawn","task":"grandchild"}
 @key=child work {"action":"done","summary":"the child did its work"}
 MOCK
-(cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$worksub/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session sub "spawn a child" > "$TMP/sub.out" 2>&1)
+  "$ORBITD" run --allow-subagents --session sub "spawn a child" > "$TMP/sub.out" 2>&1)
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$worksub/.orbit/sessions/sub/transcript.json")
 case $notes in
@@ -245,9 +245,9 @@ cat > "$TMP/mocksubcancel.txt" <<'MOCK'
 @key=slow child {"action":"exec","shell":"sleep 5","timeout_s":30}
 @key=slow child {"action":"done","summary":"never"}
 MOCK
-(cd "$workcancel2" && ORBIT_MOCK="$TMP/mocksubcancel.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$workcancel2" && ORBIT_MOCK="$TMP/mocksubcancel.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$workcancel2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session subcancel "cancel a child" > /dev/null 2>&1)
+  "$ORBITD" run --allow-subagents --session subcancel "cancel a child" > /dev/null 2>&1)
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workcancel2/.orbit/sessions/subcancel/transcript.json")
 case $notes in
@@ -270,9 +270,9 @@ cat > "$TMP/mocksubleak.txt" <<'MOCK'
 @key=lingering child {"action":"exec","shell":"sleep 5","timeout_s":30}
 @key=lingering child {"action":"done","summary":"never"}
 MOCK
-(cd "$workleak2" && ORBIT_MOCK="$TMP/mocksubleak.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$workleak2" && ORBIT_MOCK="$TMP/mocksubleak.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$workleak2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session subleak "leave a child" > /dev/null 2>&1)
+  "$ORBITD" run --allow-subagents --session subleak "leave a child" > /dev/null 2>&1)
 leaked=0
 for m in $(find "$workleak2/.orbit/sessions/subleak/agents" -name meta.json 2>/dev/null); do
   [ "$(jq -r .status "$m")" = "running" ] && leaked=$((leaked + 1))
@@ -319,8 +319,9 @@ case $notes in
 esac
 
 # ---- sub-agents are opt-in ----------------------------------------------------------
-# A second model loop should be a decision, not a discovery: without ORBIT_SUBAGENTS the
-# prompt does not mention them and spawn is refused with a reason.
+# A second model loop should be a decision, not a discovery: without --allow-subagents the
+# prompt does not mention them and spawn is refused with a reason. The old environment
+# variable is ignored on purpose — an inherited environment must not start a model loop.
 workoff=$TMP/workoff && mkdir -p "$workoff"
 cat > "$TMP/mockoff.txt" <<'MOCK'
 {"action":"subagent","op":"spawn","task":"child work"}
@@ -351,19 +352,19 @@ cat > "$TMP/mockoff2.txt" <<'MOCK'
 {"action":"task","op":"spawn","kind":"agent","spec":"child work"}
 {"action":"done","summary":"tried the new shape"}
 MOCK
-(cd "$workoff2" && ORBIT_MOCK="$TMP/mockoff2.txt" ORBIT_HOME="$workoff2/.orbit" ORBIT_SUBAGENTS=0 \
+(cd "$workoff2" && ORBIT_MOCK="$TMP/mockoff2.txt" ORBIT_HOME="$workoff2/.orbit" ORBIT_SUBAGENTS=1 \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session off2 "try again" > /dev/null 2>&1)
 notes2=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workoff2/.orbit/sessions/off2/transcript.json")
 case $notes2 in
-  *'sub-agents are not available'*) ok "an explicit ORBIT_SUBAGENTS=0 also refuses" ;;
-  *) bad "the agent task was not refused with 0: $notes2" ;;
+  *'sub-agents are not available'*) ok "ORBIT_SUBAGENTS in the environment no longer enables it" ;;
+  *) bad "the environment variable still enabled a sub-agent: $notes2" ;;
 esac
-check "an explicitly disabled run created no sub-agent session" "no" \
+check "an environment-enabled run still created no sub-agent session" "no" \
   "$([ -d "$workoff2/.orbit/sessions/off2/agents" ] && echo yes || echo no)"
 
 # and the prompt must not teach the capability at all
-prompt_off=$(cd "$workoff2" && env -u ORBIT_SUBAGENTS "$ORBITD" prompt 2>/dev/null)
+prompt_off=$(cd "$workoff2" && ORBIT_SUBAGENTS=1 "$ORBITD" prompt 2>/dev/null)
 case $prompt_off in
   *'"kind":"agent"'*) bad "the model-facing prompt still mentions agent tasks when they are off" ;;
   *) ok "the prompt does not mention agent tasks when they are off" ;;
@@ -384,9 +385,9 @@ cat > "$TMP/mockiso.txt" <<'MOCK'
 @key=increment b {"action":"exec","shell":"echo 0 > counter.txt; for i in $(seq 1 50); do n=$(cat counter.txt); echo $((n+1)) > counter.txt; done","timeout_s":60}
 @key=increment b {"action":"done","summary":"b done"}
 MOCK
-(cd "$workiso" && ORBIT_MOCK="$TMP/mockiso.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$workiso" && ORBIT_MOCK="$TMP/mockiso.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$workiso/.orbit" ORBIT_WORKDIR="$workiso" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session iso "two isolated workers" > /dev/null 2>&1)
+  "$ORBITD" run --allow-subagents --session iso "two isolated workers" > /dev/null 2>&1)
 check "a sub-agent works in the directory it was given (a)" "50" \
   "$(cat "$workiso/work/a/counter.txt" 2>/dev/null)"
 check "a sub-agent works in the directory it was given (b)" "50" \

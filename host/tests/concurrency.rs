@@ -48,7 +48,7 @@ async fn two_sessions_overlap_instead_of_queueing() {
     std::env::set_var("ORBIT_WORKDIR", &work);
     std::env::remove_var("ORBIT_MAX_COST");
 
-    let runtime = orbitd::agent_host::Runtime::new(&component()).expect("load the component");
+    let runtime = orbitd::agent_host::Runtime::new(&component(), false).expect("load the component");
 
     let started = Instant::now();
     let (a, b) = tokio::join!(
@@ -135,7 +135,7 @@ async fn many_sessions_share_one_bounded_thread_pool() {
     std::env::remove_var("ORBIT_MAX_COST");
 
     let runtime =
-        std::sync::Arc::new(orbitd::agent_host::Runtime::new(&component()).expect("load the component"));
+        std::sync::Arc::new(orbitd::agent_host::Runtime::new(&component(), false).expect("load the component"));
 
     // Control: one instance parked on its command.
     let one = {

@@ -24,20 +24,22 @@ pub fn component_path() -> PathBuf {
         })
 }
 
-fn runtime() -> Result<Runtime> {
-    Runtime::new(&component_path())
+fn runtime(allow_subagents: bool) -> Result<Runtime> {
+    Runtime::new(&component_path(), allow_subagents)
 }
 
 pub fn usage() -> &'static str {
     "usage: orbitd <command> [args]
 
-  run [--session <id>] [--task-file <f>] <task>   run one session (one task)
+  run [--session <id>] [--task-file <f>] [--allow-subagents] <task>
+                                                   run one session (one task);
+                                                   sub-agents are off unless allowed here
   sessions [--json]                                list sessions under $ORBIT_HOME
   show <id>                                        a session's record and result
   ship <id> [file]                                 bundle a session for another node
   adopt <file>                                     unpack a session bundle here
   models                                           what the endpoint offers (context, price)
-  prompt                                           the model-facing prompt
+  prompt [--allow-subagents]                       the model-facing prompt
   version                                          driver and component versions
   doctor                                           what this process can do
 
@@ -51,6 +53,9 @@ environment:
   ORBIT_MODEL, ORBIT_API_BASE, ORBIT_API_KEY
   ORBIT_CTX_LIMIT, ORBIT_MAX_TURNS, ORBIT_PRICE_IN/OUT/CACHED, ORBIT_MAX_COST
   ORBIT_MOCK, ORBIT_MOCK_USAGE
+
+sub-agents: off for every run unless --allow-subagents is given. ORBIT_SUBAGENTS is
+deliberately ignored: an inherited environment must not start a second model loop.
 "
 }
 
@@ -68,12 +73,13 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
         "ship" => ship(&rest),
         "adopt" => adopt(&rest),
         "prompt" => {
-            println!("{}", runtime()?.prompt().await?);
+            let allow = rest.iter().any(|a| a == "--allow-subagents");
+            println!("{}", runtime(allow)?.prompt().await?);
             Ok(())
         }
         "version" => {
             println!("orbitd {}", env!("CARGO_PKG_VERSION"));
-            let rt = runtime()?;
+            let rt = runtime(false)?;
             println!("protocol {}", rt.version().await?);
             Ok(())
         }
@@ -92,6 +98,7 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
 async fn run(args: &[String]) -> Result<()> {
     let mut session = None;
     let mut task_file = None;
+    let mut allow_subagents = false;
     let mut task_parts: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -103,6 +110,10 @@ async fn run(args: &[String]) -> Result<()> {
                         .clone(),
                 );
                 i += 2;
+            }
+            "--allow-subagents" => {
+                allow_subagents = true;
+                i += 1;
             }
             "--task-file" => {
                 task_file = Some(
@@ -138,7 +149,7 @@ async fn run(args: &[String]) -> Result<()> {
     }
 
     let id = session.unwrap_or_else(sessions::new_session_id);
-    let summary = runtime()?.run(task, id.clone()).await?;
+    let summary = runtime(allow_subagents)?.run(task, id.clone()).await?;
     println!("{summary}");
     Ok(())
 }
@@ -351,16 +362,14 @@ async fn doctor() -> Result<()> {
     }
     println!("sessions:  {}", sessions::sessions_root().display());
     println!("processes: {} reaping ({})", crate::reaper::mode(), crate::reaper::child_count());
-    println!(
-        "sub-agents: {}",
-        if crate::agent_host::subagents_enabled() {
-            "on (ORBIT_SUBAGENTS is set)"
-        } else {
-            "off (default; a second model loop is opt-in)"
-        }
-    );
+    println!("sub-agents: off (default; enable a run with --allow-subagents)");
+    if crate::agent_host::stale_subagents_env() {
+        println!(
+            "  warning:  ORBIT_SUBAGENTS is set but ignored; use the --allow-subagents flag"
+        );
+    }
     println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
-    let rt = runtime()?;
+    let rt = runtime(false)?;
     println!("protocol:  {}", rt.version().await?);
     if let Ok(client) = crate::llm::Client::from_env() {
         println!(
