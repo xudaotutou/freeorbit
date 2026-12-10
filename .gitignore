@@ -7,3 +7,5 @@ kernel/.mooncakes/
 kernel/_build/
 tui/target/
 gateway/target/
+gateway/_build/
+gateway/orbit-llm-gateway

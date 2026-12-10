@@ -9,7 +9,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-GATEWAY=${GATEWAY:-$ROOT/gateway/target/release/orbit-llm-gateway}
+GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
 AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
 TMP=$(mktemp -d)
 # The mock provider records what it received next to where it runs; keep that in TMP.

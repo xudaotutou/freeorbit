@@ -1,0 +1,3 @@
+#!/bin/sh
+# MoonBit derives the archiver from the compiler path, so the wrapper directory needs one.
+exec /usr/bin/ar "$@"

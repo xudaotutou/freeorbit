@@ -1,0 +1,324 @@
+---
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+}
+---
+
+/// The credential gateway, in MoonBit (native).
+///
+/// The sandbox runs the model's commands, so anything inside it is reachable by those
+/// commands: environment, memory, files. The provider key therefore lives here, in a
+/// process that shares only the network namespace with the agent. The agent talks to
+/// `127.0.0.1:PORT/v1/...`; this process adds the credential and forwards the request.
+///
+/// It is deliberately not in the action path: it never runs commands, never decides what
+/// a command may do, and never inspects the transcript. It forwards HTTP and nothing else.
+///
+/// Configuration (all from the environment of this process):
+///   ORBIT_API_KEY or ORBIT_GATEWAY_KEY_FILE   the credential, required
+///   ORBIT_API_BASE                            provider base, e.g. https://api.openai.com/v1
+///   ORBIT_API_STYLE                           openai (default) or anthropic
+///   ORBIT_API_TAGS                            comma separated; injected into the body
+///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
+///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
+///
+/// Contract:
+///   POST /v1/chat/completions, POST /v1/messages, GET /v1/models  -> forwarded
+///   GET  /health                                                 -> {"ok":true,...}
+///   anything else                                                -> 404 / 405
+/// Upstream status and body are passed through unchanged, including 429: retrying is the
+/// agent's business, and doing it in two places would double the wait.
+
+///|
+struct Cfg {
+  key : String
+  base : String
+  style : String
+  tags : Array[String]
+  version : String
+}
+
+///|
+fn env_or(name : String, fallback : String) -> String {
+  match @env.get_env_var(name) {
+    Some(v) =>
+      if v.trim().length() > 0 {
+        v
+      } else {
+        fallback
+      }
+    None => fallback
+  }
+}
+
+///|
+/// The provider base may be given with or without the `/v1` suffix; requests arrive with
+/// it, so strip it once here and forward the path untouched (query string included).
+fn strip_v1(base : String) -> String {
+  let mut b = base
+  if b.has_suffix("/") {
+    b = b[:b.length() - 1].to_owned()
+  }
+  if b.has_suffix("/v1") {
+    b = b[:b.length() - 3].to_owned()
+  }
+  b
+}
+
+///|
+async fn load_config() -> Result[Cfg, String] {
+  let style = match @env.get_env_var("ORBIT_API_STYLE") {
+    Some(s) => if s == "anthropic" { "anthropic" } else { "openai" }
+    None => "openai"
+  }
+  let base_default = if style == "anthropic" {
+    "https://api.anthropic.com/v1"
+  } else {
+    "https://api.openai.com/v1"
+  }
+  let base = strip_v1(env_or("ORBIT_API_BASE", base_default))
+  let key = match @env.get_env_var("ORBIT_API_KEY") {
+    Some(k) => k.trim().to_owned()
+    None =>
+      match @env.get_env_var("ORBIT_GATEWAY_KEY_FILE") {
+        Some(p) => {
+          let read = try {
+            @fs.read_text(p)
+          } catch {
+            _ => return Err("reading ORBIT_GATEWAY_KEY_FILE \{p} failed")
+          }
+          read.trim().to_owned()
+        }
+        None =>
+          return Err(
+            "no credential: set ORBIT_API_KEY (or ORBIT_GATEWAY_KEY_FILE) for the gateway",
+          )
+      }
+  }
+  if key.length() == 0 {
+    return Err("the credential is empty")
+  }
+  let tags : Array[String] = []
+  match @env.get_env_var("ORBIT_API_TAGS") {
+    Some(t) =>
+      for part in t.split(",") {
+        let item = part.to_owned().trim().to_owned()
+        if item.length() > 0 {
+          tags.push(item)
+        }
+      }
+    None => ()
+  }
+  Ok({
+    key,
+    base,
+    style,
+    tags,
+    version: env_or("ORBIT_ANTHROPIC_VERSION", "2023-06-01"),
+  })
+}
+
+///|
+fn json_error(message : String) -> String {
+  @json.Json::object({
+    "error": @json.Json::object({ "message": @json.Json::string(message) }),
+  }).stringify()
+}
+
+///|
+fn auth_headers(
+  cfg : Cfg,
+  want_content_type : Bool,
+) -> Map[@http.CaseInsensitiveString, String] {
+  let headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  if want_content_type {
+    headers["content-type"] = "application/json"
+  }
+  if cfg.style == "anthropic" {
+    headers["x-api-key"] = cfg.key
+    headers["anthropic-version"] = cfg.version
+  } else {
+    headers["authorization"] = "Bearer \{cfg.key}"
+  }
+  headers
+}
+
+///|
+/// Add the tags to an OpenAI body that does not already carry them. A body that is not
+/// JSON, or that already has tags, is forwarded verbatim: this never guesses.
+fn with_tags(cfg : Cfg, body : String) -> String {
+  if cfg.style != "openai" || cfg.tags.length() == 0 {
+    return body
+  }
+  let parsed = try {
+    @json.parse(body)
+  } catch {
+    _ => return body
+  }
+  match parsed {
+    @json.Json::Object(m) =>
+      if m.contains("tags") {
+        body
+      } else {
+        let arr = cfg.tags.map(fn(t) { @json.Json::string(t) })
+        m["tags"] = @json.Json::array(arr)
+        @json.Json::object(m).stringify()
+      }
+    _ => body
+  }
+}
+
+///|
+async fn respond(
+  conn : @http.ServerConnection,
+  code : Int32,
+  content_type : String,
+  body : String,
+) -> Unit {
+  conn.send_response(
+    code,
+    "OK",
+    extra_headers={ "content-type": content_type },
+  )
+  conn.write(@utf8.encode(body))
+  conn.end_response()
+}
+
+///|
+async fn forward(
+  cfg : Cfg,
+  meth : String,
+  path : String,
+  body : String,
+  conn : @http.ServerConnection,
+) -> Unit {
+  let url = cfg.base + path
+  let headers = auth_headers(cfg, meth == "POST")
+  let result = try {
+    if meth == "POST" {
+      Some(@http.post_text(url, with_tags(cfg, body), headers=headers))
+    } else {
+      Some(@http.get(url, headers=headers))
+    }
+  } catch {
+    _ => None
+  }
+  match result {
+    Some((head, msg)) => {
+      let content_type = head.headers.get("content-type").unwrap_or("application/json")
+      conn.send_response(
+        head.code,
+        head.reason,
+        extra_headers={ "content-type": content_type },
+      )
+      conn.write(msg.binary())
+      conn.end_response()
+    }
+    None =>
+      respond(
+        conn,
+        502,
+        "application/json",
+        json_error("gateway: the upstream provider is unreachable"),
+      )
+  }
+}
+
+///|
+async fn handle(cfg : Cfg, req : @http.RequestHeader, conn : @http.ServerConnection) -> Unit {
+  let meth = @debug.to_string(req.meth).to_upper()
+  let path = req.path
+  let bare = match path.find("?") {
+    Some(i) => path[:i].to_owned()
+    None => path
+  }
+  if meth == "GET" && bare == "/health" {
+    respond(conn, 200, "application/json", "{\"ok\":true,\"style\":\"\{cfg.style}\"}")
+    return
+  }
+  let known = bare == "/health" ||
+    bare == "/v1/chat/completions" ||
+    bare == "/v1/messages" ||
+    bare == "/v1/models"
+  if !known {
+    respond(conn, 404, "application/json", json_error("gateway: no such path"))
+    return
+  }
+  let wanted = (meth == "POST" &&
+    (bare == "/v1/chat/completions" || bare == "/v1/messages")) ||
+    (meth == "GET" && bare == "/v1/models")
+  if !wanted {
+    respond(conn, 405, "application/json", json_error("gateway: method not allowed"))
+    return
+  }
+  let body = if meth == "POST" {
+    try {
+      conn.text.read_all()
+    } catch {
+      _ => ""
+    }
+  } else {
+    ""
+  }
+  forward(cfg, meth, path, body, conn)
+}
+
+///|
+async fn main {
+  let cfg = match load_config() {
+    Ok(c) => c
+    Err(e) => {
+      eprintln("orbit-llm-gateway: \{e}")
+      @env.exit(2)
+    }
+  }
+  let listen = env_or("ORBIT_GATEWAY_LISTEN", "127.0.0.1:18990")
+  let addr = try {
+    @socket.Addr::parse(listen)
+  } catch {
+    _ => {
+      eprintln("orbit-llm-gateway: cannot parse ORBIT_GATEWAY_LISTEN \{listen}")
+      @env.exit(1)
+    }
+  }
+  let server = @http.Server(addr)
+  // The key is never printed, at any verbosity.
+  // stderr is unbuffered, so this is visible in `podman logs` even when detached.
+  eprintln("orbit-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
+  // A one-shot deployment must be able to finish: the agent writes its done file when the
+  // session ends, and the gateway leaves right after it.
+  let exit_file = @env.get_env_var("ORBIT_GATEWAY_EXIT_FILE")
+  @async.with_task_group(fn(group) {
+    match exit_file {
+      Some(path) =>
+        if path.length() > 0 {
+          group.spawn_bg(fn() {
+            while true {
+              @async.sleep(200)
+              let done = try {
+                @fs.exists(path)
+              } catch {
+                _ => false
+              }
+              if done {
+                eprintln("orbit-llm-gateway: the session ended, exiting")
+                @env.exit(0)
+              }
+            }
+          })
+        }
+      None => ()
+    }
+    server.run_forever() <| (req, conn) => {
+      handle(cfg, req, conn)
+    }
+  })
+}

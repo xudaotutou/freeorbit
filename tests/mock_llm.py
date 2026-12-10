@@ -55,6 +55,29 @@ for line in raw:
 state = {"next": {}, "requests": 0, "key": "default"}
 
 
+def read_body(handler):
+    """Read the request body, whether it arrived with Content-Length or chunked.
+
+    The MoonBit gateway forwards non-empty bodies with `Transfer-Encoding: chunked`, so a
+    mock that only honours Content-Length would see an empty body and answer 400.
+    """
+    if handler.headers.get("transfer-encoding", "").lower() == "chunked":
+        chunks = []
+        while True:
+            line = handler.rfile.readline().strip()
+            if not line:
+                continue
+            size = int(line.split(b";")[0], 16)
+            if size == 0:
+                handler.rfile.readline()
+                break
+            chunks.append(handler.rfile.read(size))
+            handler.rfile.read(2)
+        return b"".join(chunks)
+    length = int(handler.headers.get("content-length") or 0)
+    return handler.rfile.read(length) if length > 0 else b""
+
+
 class Handler(BaseHTTPRequestHandler):
     state = state
 
@@ -74,8 +97,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
-        length = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(length)
+        body = read_body(self)
         state["requests"] += 1
         try:
             request = json.loads(body)

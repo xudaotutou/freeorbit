@@ -21,7 +21,7 @@ RUN apk add --no-cache bash ca-certificates \
 
 # Static binaries: no glibc, no OpenSSL, no curl dependency for the model call.
 COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
-COPY gateway/target/x86_64-unknown-linux-musl/release/orbit-llm-gateway /usr/local/bin/orbit-llm-gateway
+COPY gateway/orbit-llm-gateway /usr/local/bin/orbit-llm-gateway
 COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
 COPY container/entry.sh /usr/local/bin/orbit-entrypoint
 RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/bin/orbit-entrypoint

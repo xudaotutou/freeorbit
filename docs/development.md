@@ -28,7 +28,7 @@ make kernel       # MoonBit -> core wasm -> component (dist/ + tests/fixtures/)
 make host         # orbitd for local work (glibc, fast iteration)
 make host-musl    # the static musl binary that ships
 make gateway      # the credential gateway (small, no wasmtime)
-make gateway-musl # static gateway for the image
+make gateway      # static MoonBit gateway for the image (needs gcc + ar)
 make bindings     # regenerate kernel/gen + kernel/gen-agent after editing the WIT
 make image        # Alpine image: static orbitd + gateway + the component (25.8 MB)
 make tui          # the terminal UI (separate crate, not in the image)

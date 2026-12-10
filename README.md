@@ -46,7 +46,7 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
         │         imports 7 typed capabilities, exports run/prompt/version
         │
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential
-            orbit-llm-gateway (Rust, static musl, 1.9 MB)
+            orbit-llm-gateway (MoonBit, native, static, 2.6 MB)
             holds the provider key, forwards model calls, runs no commands
 ```
 

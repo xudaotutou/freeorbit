@@ -27,12 +27,37 @@ def record_path():
     return os.path.join(record_dir, f"{port}.last_request")
 
 
+def read_request_body(handler):
+    """Read the body whether the client used Content-Length or chunked encoding.
+
+    MoonBit's HTTP client sends non-empty bodies with `Transfer-Encoding: chunked`
+    (there is no Content-Length to read), so a mock that only honours Content-Length
+    would see an empty body and silently pass. This decodes both.
+    """
+    if handler.headers.get("transfer-encoding", "").lower() == "chunked":
+        chunks = []
+        while True:
+            line = handler.rfile.readline().strip()
+            if not line:
+                continue
+            size = int(line.split(b";")[0], 16)
+            if size == 0:
+                handler.rfile.readline()  # trailing CRLF after the last chunk
+                break
+            chunks.append(handler.rfile.read(size))
+            handler.rfile.read(2)  # CRLF after each chunk
+        return b"".join(chunks).decode("utf-8")
+    length = int(handler.headers.get("content-length") or 0)
+    if length <= 0:
+        return ""
+    return handler.rfile.read(length).decode("utf-8")
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def _echo(self, status=200):
-        length = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(length).decode("utf-8") if length else ""
+        body = read_request_body(self)
         record = {
             "method": self.command,
             "path": self.path,

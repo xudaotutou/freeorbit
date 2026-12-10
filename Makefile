@@ -18,7 +18,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model tui tui-test gateway gateway-musl gateway-test run-hardened
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model tui tui-test gateway gateway-test run-hardened
 
 all: kernel
 
@@ -103,24 +103,23 @@ host-test: kernel host
 	cd host && cargo test --release --test concurrency
 
 # The credential gateway: it holds the provider key so the sandbox does not have to.
-# Small and dependency-light on purpose -- it forwards HTTP and decides nothing.
-gateway:
-	cd gateway && cargo build --release
-	@printf 'built gateway/target/release/orbit-llm-gateway (%s bytes)\n' \
-		"$$(wc -c < gateway/target/release/orbit-llm-gateway | tr -d ' ')"
+# Written in MoonBit and built natively with -static, so the image gains one self-contained
+# file (~1.6 MB) and no runtime. It forwards HTTP and decides nothing.
+MOONCC := $(CURDIR)/scripts/mooncc
+GATEWAY := gateway/orbit-llm-gateway
 
-gateway-musl:
-	rustup target add $(MUSL_TARGET) >/dev/null
-	cd gateway && CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
-		cargo build --release --target $(MUSL_TARGET)
-	@printf 'built gateway/target/$(MUSL_TARGET)/release/orbit-llm-gateway (%s bytes, static)\n' \
-		"$$(wc -c < gateway/target/$(MUSL_TARGET)/release/orbit-llm-gateway | tr -d ' ')"
+gateway:
+	cd gateway && MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar \
+		$(MOON) build gateway.mbtx --target native --release
+	cp gateway/_build/gateway.mbtx/native/release/build/single/single.exe $(GATEWAY)
+	chmod 755 $(GATEWAY)
+	@printf 'built %s (%s bytes, static)\n' "$(GATEWAY)" "$$(wc -c < $(GATEWAY) | tr -d ' ')"
 
 gateway-test: gateway host
 	@sh tests/gateway_tests.sh
 
 # One session, credential outside the sandbox, hardened container. TASK=... WORKDIR=...
-run-hardened: host-musl gateway-musl
+run-hardened: host-musl gateway
 	@IMAGE=$(IMAGE) WORKDIR=$(WORKDIR) TASK="$(TASK)" SESSION="$(SESSION)" \
 		sh container/run.sh "$(TASK)"
 
@@ -130,7 +129,7 @@ host-agent: host
 	@ORBIT_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) ORBIT_WORKDIR=$(WORKDIR) \
 		host/target/release/orbitd run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
-image: kernel host-musl gateway-musl
+image: kernel host-musl gateway
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .
 
 clean:

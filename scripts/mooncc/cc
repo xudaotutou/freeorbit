@@ -1,0 +1,5 @@
+#!/bin/sh
+# MoonBit native builds through the system C compiler. Adding -static here is what makes
+# the gateway a single self-contained file (no libc, no libssl at runtime), which is what
+# the image and the sidecar container need.
+exec /usr/bin/gcc -static "$@"

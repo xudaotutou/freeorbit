@@ -27,7 +27,7 @@
         │           ↑ the whole agent loop lives in this layer
         │
         └── gateway container, same network namespace as the agent ← boundary 4: credential
-              orbit-llm-gateway (Rust, static musl, 1.9 MB)
+              orbit-llm-gateway (MoonBit, native, static, 2.6 MB)
               holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
               never runs a command, never mounts a file, never reads the transcript
 ```

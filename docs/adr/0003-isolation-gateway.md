@@ -93,16 +93,42 @@ agent container (uid 1000, cap-drop ALL)     gateway sidecar (--network=containe
   need either the loopback-only sidecar pattern with a per-command netns (unavailable) or a
   microVM platform that supplies egress control. This is documented as a limitation, not
   hidden.
-- **The image grows by the gateway binary** (a static musl build, 1.9 MB) and one entry
-  script: 23.6 MB → 25.8 MB, measured. The image stays Alpine; the gateway holds no libc assumptions.
+- **The image grows by the gateway binary** (a static build from MoonBit native, 2.6 MB)
+  and one entry script: 23.6 MB → ~26 MB. The binary links OpenSSL statically because
+  that is how MoonBit's native TLS works; there is no libc or libssl dependency at runtime.
 - **The old mode still works** (key in the environment) and is marked discouraged; the
   container recipe uses the gateway and the hardened flags by default.
+
+## Implementation note: the gateway is MoonBit
+
+The first implementation was a 1.9 MB Rust binary (ureq + rustls). It was rewritten in
+MoonBit and built with the native backend, statically, because the project already carries a
+MoonBit toolchain and a single language for brain and edge is worth more than 0.7 MB.
+
+| | Rust (first) | MoonBit native (now) |
+|---|---|---|
+| binary | 1,958,824 B | 2,631,320 B, static |
+| TLS | rustls (in-process, memory safe) | OpenSSL, statically linked |
+| body upload | `Content-Length` | `Transfer-Encoding: chunked` |
+| build | cargo + musl-gcc | `moon build --target native` + a `gcc -static` wrapper |
+| cold build | ~59 s | ~14 s |
+
+Two consequences worth knowing:
+
+- **Requests are forwarded chunked.** MoonBit's HTTP client sends a non-empty body with
+  `Transfer-Encoding: chunked` rather than a `Content-Length`. Every HTTP/1.1 server must
+  accept that, and the three providers we use do; but a strict proxy in front of them might
+  not, so it is recorded here rather than discovered later. The two mock providers in
+  `tests/` decode both encodings.
+- **TLS is OpenSSL inside the binary.** It is static, so the image still needs no libssl,
+  but the gateway's TCB is no longer "all memory-safe Rust". That is the price of the
+  language choice, and it is why the gateway is kept as small and as dumb as it is.
 
 ## Measurements
 
 | item | value |
 |---|---|
-| gateway binary (static musl) | 1,958,824 bytes |
+| gateway binary (MoonBit native, static) | 2,631,320 bytes |
 | added latency per model call | one loopback hop + one header set; below the run-to-run noise of a provider call |
 | `podman exec` per command (rejected path) | 164 ms vs 68 ms for a local `bash -lc` |
 | key visible to a model command, before | yes (`env`, `/proc`) |

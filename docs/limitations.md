@@ -26,7 +26,8 @@
   the next sweep takes it. That is deliberate — the `task` action is the managed way to keep
   work running, with a handle, a log and a deadline — but it means a model that backgrounds
   work with `&` will find it gone.
-- **`orbitd` is 12.8 MB of Rust** (static musl), the gateway is 1.9 MB, and the component is 195 KB because it
+- **`orbitd` is 12.8 MB of Rust** (static musl), the gateway is 2.6 MB of MoonBit (static, linking
+  OpenSSL for TLS), and the component is 195 KB because it
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
   session would want a log-structured format.

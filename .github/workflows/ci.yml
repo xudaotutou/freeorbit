@@ -39,15 +39,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            host
-            gateway
+          workspaces: host
 
       - name: Regenerate the typed bindings from the WIT
         run: make bindings
 
       - name: Build the component, the kernel fixture, the host and the gateway
         run: make kernel && make host && make gateway
+
+      - name: Check the gateway source
+        run: cd gateway && moon check gateway.mbtx --target native
 
       - name: Run every offline check
         run: make check
@@ -58,8 +59,6 @@ jobs:
       - name: Rust integration tests (concurrency, session ownership)
         run: cd host && cargo test --release --test concurrency
 
-      - name: Gateway unit tests (URL mapping, tag injection)
-        run: cd gateway && cargo test --release
 
   image:
     # Building the image means a musl Rust build plus a container build — minutes, not
@@ -85,15 +84,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            host
-            gateway
+          workspaces: host
 
       - name: Install the musl linker
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build the component and the static binaries
-        run: make kernel && make host-musl && make gateway-musl
+        run: make kernel && make host-musl && make gateway
 
       - name: Build the rootless image and smoke-test it
         run: |
