@@ -12,7 +12,9 @@
 //! end up as an ordinary `JoinHandle`, which is what lets cancel be a single code path.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -43,6 +45,9 @@ fn max_agents() -> usize {
 fn max_depth() -> u32 {
     env_usize("ORBIT_MAX_SUBAGENT_DEPTH", 2) as u32
 }
+
+/// How many finished records stay addressable: in the live table, and after a resume.
+const KEEP: usize = 16;
 
 /// Where agent tasks are instantiated from.
 pub struct Parts {
@@ -98,21 +103,154 @@ pub struct Tasks {
     /// The receiver until the driver thread takes it. A session that never spawns an agent
     /// task must not pay for a thread: the bounded-pool property depends on that.
     agent_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentJob>>>,
+    /// Wakes `wait`ers when a task ends, so waiting is an event rather than a 20 ms poll.
+    notify: Arc<tokio::sync::Notify>,
+    /// Append-only record of what each task did: `log/tasks/index.jsonl` in the session.
+    /// This is what makes a task's outcome a fact after a restart, not a lost handle.
+    ledger: PathBuf,
 }
 
 impl Tasks {
-    pub fn new(parts: Arc<Parts>) -> Arc<Self> {
-        let (agent_tx, mut agent_rx) = tokio::sync::mpsc::unbounded_channel::<AgentJob>();
+    /// A fresh table for one session, seeded with the records of its earlier runs.
+    pub fn new(parts: Arc<Parts>, session: PathBuf) -> Arc<Self> {
+        let (agent_tx, agent_rx) = tokio::sync::mpsc::unbounded_channel::<AgentJob>();
         let table = Arc::new(Table {
             next: AtomicU32::new(1),
             entries: Mutex::new(HashMap::new()),
         });
-        Arc::new(Self {
+        let tasks = Arc::new(Self {
             table,
             parts,
             agent_tx,
             agent_rx: Mutex::new(Some(agent_rx)),
-        })
+            notify: Arc::new(tokio::sync::Notify::new()),
+            ledger: session.join("log/tasks/index.jsonl"),
+        });
+        tasks.replay();
+        tasks
+    }
+
+    /// Rebuild the terminal records an earlier run of this session left behind.
+    ///
+    /// A record whose start has no end means the process stopped while that task was still
+    /// running — the honest answer is "unfinished", not "unknown", because the model did ask
+    /// for it and the log file may still hold its output.
+    fn replay(&self) {
+        let Ok(text) = std::fs::read_to_string(&self.ledger) else {
+            return;
+        };
+        let mut entries: HashMap<u32, Entry> = HashMap::new();
+        let mut highest = 0u32;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue; // a torn last line from a crash is not a reason to lose the rest
+            };
+            let Some(id) = value["id"].as_u64().map(|v| v as u32) else {
+                continue;
+            };
+            highest = highest.max(id);
+            match value["event"].as_str() {
+                Some("start") => {
+                    entries.insert(
+                        id,
+                        Entry {
+                            kind: kind_from_str(value["kind"].as_str().unwrap_or("shell")),
+                            state: abi::TaskState::Running,
+                            at: value["at"].as_str().unwrap_or("").to_string(),
+                            session: None,
+                            handle: None,
+                            killed: Arc::new(AtomicBool::new(true)),
+                            inflight: self.parts.inflight.child_of(),
+                            depth: 0,
+                        },
+                    );
+                }
+                Some("end") => {
+                    let state = state_from_json(&value);
+                    match entries.get_mut(&id) {
+                        Some(entry) => entry.state = state,
+                        None => {
+                            entries.insert(
+                                id,
+                                Entry {
+                                    kind: kind_from_str(value["kind"].as_str().unwrap_or("shell")),
+                                    state,
+                                    at: value["at"].as_str().unwrap_or("").to_string(),
+                                    session: None,
+                                    handle: None,
+                                    killed: Arc::new(AtomicBool::new(true)),
+                                    inflight: self.parts.inflight.child_of(),
+                                    depth: 0,
+                                },
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Anything still mid-flight was cut off by the process ending.
+        for entry in entries.values_mut() {
+            if !is_terminal(&entry.state) {
+                entry.state = abi::TaskState::Failed(
+                    "the session process stopped before this task finished".to_string(),
+                );
+            }
+        }
+        // Keep the most recent records only, exactly like the live table does.
+        if entries.len() > KEEP {
+            let mut ids: Vec<u32> = entries.keys().copied().collect();
+            ids.sort_unstable();
+            for id in ids.into_iter().take(entries.len() - KEEP) {
+                entries.remove(&id);
+            }
+        }
+        if let Ok(mut guard) = self.table.entries.lock() {
+            for (id, entry) in entries {
+                guard.insert(id, entry);
+            }
+        }
+        self.table.next.store(highest.saturating_add(1).max(1), Ordering::Relaxed);
+    }
+
+    /// Append one ledger line. Best effort: a task's result must not be lost because the
+    /// disk is full, but it must also not fail the task because of it.
+    fn record(&self, value: serde_json::Value) {
+        if let Some(dir) = self.ledger.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.ledger)
+        else {
+            return;
+        };
+        let _ = writeln!(file, "{value}");
+    }
+
+    fn record_start(&self, id: u32, kind: &abi::TaskKind, at: &str) {
+        self.record(serde_json::json!({
+            "id": id,
+            "event": "start",
+            "kind": kind_str(kind),
+            "at": at,
+        }));
+    }
+
+    fn record_end(&self, id: u32, kind: &abi::TaskKind, at: &str, state: &abi::TaskState) {
+        let mut value = serde_json::json!({
+            "id": id,
+            "event": "end",
+            "kind": kind_str(kind),
+            "at": at,
+        });
+        if let serde_json::Value::Object(fields) = state_json(state) {
+            for (k, v) in fields {
+                value[k] = v;
+            }
+        }
+        self.record(value);
     }
 
     /// Start the driver thread on first use.
@@ -189,7 +327,34 @@ impl Tasks {
         let killed_for_run = killed.clone();
         let shell_for_run = shell.clone();
         let at_for_run = at.clone();
+
+        // The entry exists before the runner does. A command that finishes in a millisecond
+        // cannot then finish into a table that has no entry for it, which would leave it
+        // "running" forever and permanently consume a slot.
+        let task = abi::Task {
+            id,
+            kind: abi::TaskKind::Shell,
+            state: abi::TaskState::Running,
+            at: at.clone(),
+        };
+        self.lock().insert(
+            id,
+            Entry {
+                kind: abi::TaskKind::Shell,
+                state: abi::TaskState::Running,
+                at: at.clone(),
+                session: None,
+                handle: None,
+                killed: killed.clone(),
+                inflight,
+                depth: 0,
+            },
+        );
+        self.record_start(id, &abi::TaskKind::Shell, &at);
+
+        let guard = FinishGuard::new(tasks, id, killed, None);
         let runner = tokio::spawn(async move {
+            let guard = guard;
             let state = match run_shell_report(
                 &workdir,
                 &shell_for_run,
@@ -213,29 +378,9 @@ impl Tasks {
                 }
                 Err(e) => abi::TaskState::Failed(e.to_string()),
             };
-            tasks.finish(id, state);
+            guard.complete(state);
         });
-        let handle = runner.abort_handle();
-
-        let task = abi::Task {
-            id,
-            kind: abi::TaskKind::Shell,
-            state: abi::TaskState::Running,
-            at: at.clone(),
-        };
-        self.lock().insert(
-            id,
-            Entry {
-                kind: abi::TaskKind::Shell,
-                state: abi::TaskState::Running,
-                at,
-                session: None,
-                handle: Some(handle),
-                killed,
-                inflight,
-                depth: 0,
-            },
-        );
+        self.set_handle(id, runner.abort_handle());
         Ok(task)
     }
 
@@ -282,6 +427,7 @@ impl Tasks {
                 depth,
             },
         );
+        self.record_start(id, &abi::TaskKind::Agent, &at);
 
         let job = AgentJob {
             id,
@@ -331,11 +477,17 @@ impl Tasks {
             .get(&job.id)
             .map(|e| e.killed.clone())
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        // The sub-agent's own session directory, so a panic or an abort still leaves a record
+        // there instead of a meta.json that says "running" forever.
+        let session_dir = self.lock().get(&job.id).and_then(|e| e.session.clone());
         let parts = self.parts.clone();
         let tasks = self.clone();
         let id = job.id;
+        let guard = FinishGuard::new(self.clone(), id, killed.clone(), session_dir);
+        let killed_for_run = killed.clone();
         let runner = tokio::spawn(async move {
-            run_subagent(
+            let guard = guard;
+            let outcome = run_subagent(
                 parts,
                 tasks,
                 job.task,
@@ -345,32 +497,45 @@ impl Tasks {
                 job.depth,
                 resolved,
             )
-            .await
+            .await;
+            let state = if killed_for_run.load(Ordering::Relaxed) {
+                abi::TaskState::Cancelled
+            } else {
+                match outcome {
+                    Ok(summary) => abi::TaskState::Done(abi::TaskResult {
+                        exit_code: None,
+                        output: summary,
+                    }),
+                    Err(e) if e.starts_with("cancelled") => abi::TaskState::Cancelled,
+                    Err(e) => abi::TaskState::Failed(e),
+                }
+            };
+            guard.complete(state);
         });
         self.set_handle(id, runner.abort_handle());
-        let outcome = match runner.await {
-            Ok(result) => result,
-            Err(_) => return, // aborted: cancel has already written the record
-        };
-        if killed.load(Ordering::Relaxed) {
-            self.finish(job.id, abi::TaskState::Cancelled);
-            return;
-        }
-        let state = match outcome {
-            Ok(summary) => abi::TaskState::Done(abi::TaskResult {
-                exit_code: None,
-                output: summary,
-            }),
-            Err(e) if e.starts_with("cancelled") => abi::TaskState::Cancelled,
-            Err(e) => abi::TaskState::Failed(e),
-        };
-        self.finish(job.id, state);
+        // An abort is not an error here: whoever aborted has already recorded the outcome,
+        // and the guard covers the case where the runner died for another reason.
+        let _ = runner.await;
     }
 
     /// Called by the driver once a runner task exists, so cancel can abort it.
+    ///
+    /// The handle is installed later than the entry, so a cancel that arrives in between finds
+    /// nothing to abort. In that case the task is already terminal (or marked killed) and the
+    /// runner must be stopped now, not left to finish a sub-agent's whole model loop.
     pub fn set_handle(&self, id: u32, handle: tokio::task::AbortHandle) {
-        if let Some(entry) = self.lock().get_mut(&id) {
-            entry.handle = Some(handle);
+        let stop_now = {
+            let mut guard = self.lock();
+            match guard.get_mut(&id) {
+                Some(entry) if !is_terminal(&entry.state) && !entry.killed.load(Ordering::Relaxed) => {
+                    entry.handle = Some(handle.clone());
+                    false
+                }
+                _ => true,
+            }
+        };
+        if stop_now {
+            handle.abort();
         }
     }
 
@@ -392,17 +557,34 @@ impl Tasks {
     }
 
     fn finish(&self, id: u32, state: abi::TaskState) {
-        {
+        let recorded = {
             let mut guard = self.lock();
-            let Some(entry) = guard.get_mut(&id) else {
-                return;
-            };
-            if is_terminal(&entry.state) {
-                return;
+            match guard.get_mut(&id) {
+                Some(entry) if !is_terminal(&entry.state) => {
+                    entry.state = state.clone();
+                    Some((entry.kind.clone(), entry.at.clone()))
+                }
+                // Already terminal: the first record wins. Cancelling something that finished
+                // a moment ago must not rewrite what it actually did.
+                _ => None,
             }
-            entry.state = state;
-        }
+        };
+        let Some((kind, at)) = recorded else {
+            return;
+        };
+        self.record_end(id, &kind, &at, &state);
+        self.notify.notify_waiters();
         self.trim();
+    }
+
+    /// Whether a cancel already asked this task to stop. A runner checks this before it
+    /// writes its own "running" record, so it cannot overwrite the cancellation that was
+    /// written a moment earlier.
+    pub fn was_killed(&self, id: u32) -> bool {
+        self.lock()
+            .get(&id)
+            .map(|e| e.killed.load(Ordering::Relaxed))
+            .unwrap_or(false)
     }
 
     pub fn state(&self, id: u32) -> Result<abi::TaskState, String> {
@@ -414,18 +596,31 @@ impl Tasks {
     }
 
     /// Wait until the task stops or the timeout expires; a timeout leaves it running.
+    ///
+    /// Waking on a notification instead of polling keeps a 10-minute wait from costing 30,000
+    /// wakeups, and it answers as soon as the task ends rather than up to 20 ms later.
     pub async fn wait(&self, id: u32, timeout_s: u32) -> Result<abi::TaskState, String> {
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(u64::from(timeout_s.max(1)));
         loop {
+            // Register interest before reading the state, so an end between the two is not
+            // missed.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             let state = self.state(id)?;
             if is_terminal(&state) {
                 return Ok(state);
             }
-            if tokio::time::Instant::now() >= deadline {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
                 return Ok(state);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(deadline) => return self.state(id),
+            }
         }
     }
 
@@ -460,18 +655,13 @@ impl Tasks {
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                if let Some(mut meta) = crate::sessions::Meta::load(&dir.to_string_lossy()) {
-                    if meta.status == "cancelled" {
-                        continue;
-                    }
-                    meta.status = "cancelled".to_string();
-                    meta.finished = Some(crate::sessions::now_iso());
-                    let _ = meta.write(&dir);
-                }
+                record_agent_meta(&dir, &abi::TaskState::Cancelled);
             }
         }
         self.finish(id, abi::TaskState::Cancelled);
-        Ok(abi::TaskState::Cancelled)
+        // The state after cancelling, not a guess: the runner may have finished a moment
+        // before the abort landed, and then its result is the true one.
+        self.state(id)
     }
 
     pub fn all(&self) -> Vec<abi::Task> {
@@ -506,11 +696,11 @@ impl Tasks {
             .filter(|(_, e)| is_terminal(&e.state))
             .map(|(id, _)| *id)
             .collect();
-        if finished.len() <= 16 {
+        if finished.len() <= KEEP {
             return;
         }
         finished.sort_unstable();
-        let excess = finished.len() - 16;
+        let excess = finished.len() - KEEP;
         for id in finished.into_iter().take(excess) {
             guard.remove(&id);
         }
@@ -521,6 +711,124 @@ fn is_terminal(state: &abi::TaskState) -> bool {
     !matches!(state, abi::TaskState::Running)
 }
 
+fn kind_str(kind: &abi::TaskKind) -> &'static str {
+    match kind {
+        abi::TaskKind::Shell => "shell",
+        abi::TaskKind::Agent => "agent",
+    }
+}
+
+fn kind_from_str(text: &str) -> abi::TaskKind {
+    if text == "agent" {
+        abi::TaskKind::Agent
+    } else {
+        abi::TaskKind::Shell
+    }
+}
+
+/// One task state as a flat JSON object, for the ledger and back again.
+fn state_json(state: &abi::TaskState) -> serde_json::Value {
+    match state {
+        abi::TaskState::Running => serde_json::json!({ "state": "running" }),
+        abi::TaskState::Cancelled => serde_json::json!({ "state": "cancelled" }),
+        abi::TaskState::Done(result) => serde_json::json!({
+            "state": "done",
+            "exit": result.exit_code,
+            "output": result.output,
+        }),
+        abi::TaskState::Failed(error) => serde_json::json!({
+            "state": "failed",
+            "error": error,
+        }),
+    }
+}
+
+fn state_from_json(value: &serde_json::Value) -> abi::TaskState {
+    match value["state"].as_str() {
+        Some("done") => abi::TaskState::Done(abi::TaskResult {
+            exit_code: value["exit"].as_u64().map(|v| v as u32),
+            output: value["output"].as_str().unwrap_or("").to_string(),
+        }),
+        Some("cancelled") => abi::TaskState::Cancelled,
+        Some("failed") => abi::TaskState::Failed(
+            value["error"].as_str().unwrap_or("the task failed").to_string(),
+        ),
+        _ => abi::TaskState::Running,
+    }
+}
+
+/// Write a sub-agent session's `meta.json` from its task state.
+///
+/// A sub-agent that is cancelled or dies must not leave its own record saying "running": that
+/// is the file a person reads when they ask what this agent was doing.
+fn record_agent_meta(dir: &Path, state: &abi::TaskState) {
+    let status = match state {
+        abi::TaskState::Cancelled => "cancelled",
+        abi::TaskState::Failed(_) => "failed",
+        abi::TaskState::Done(_) => "done",
+        abi::TaskState::Running => return,
+    };
+    let Some(mut meta) = crate::sessions::Meta::load(&dir.to_string_lossy()) else {
+        return;
+    };
+    if meta.status == status {
+        return;
+    }
+    meta.status = status.to_string();
+    meta.finished = Some(crate::sessions::now_iso());
+    let _ = meta.write(dir);
+}
+
+/// The one exit every runner takes.
+///
+/// Returned normally, it records the state it computed. Dropped early — a panic, or the abort
+/// a cancel performs — it records what that means instead, so the table can never keep saying
+/// `running` after the only thing that was running is gone.
+struct FinishGuard {
+    tasks: Arc<Tasks>,
+    id: u32,
+    killed: Arc<AtomicBool>,
+    session: Option<PathBuf>,
+    done: bool,
+}
+
+impl FinishGuard {
+    fn new(tasks: Arc<Tasks>, id: u32, killed: Arc<AtomicBool>, session: Option<PathBuf>) -> Self {
+        Self {
+            tasks,
+            id,
+            killed,
+            session,
+            done: false,
+        }
+    }
+
+    fn complete(mut self, state: abi::TaskState) {
+        self.done = true;
+        self.tasks.finish(self.id, state);
+    }
+}
+
+impl Drop for FinishGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let state = if self.killed.load(Ordering::Relaxed) {
+            abi::TaskState::Cancelled
+        } else {
+            abi::TaskState::Failed("the task runner stopped before it recorded a result".to_string())
+        };
+        if let Some(dir) = &self.session {
+            record_agent_meta(dir, &state);
+        }
+        self.tasks.finish(self.id, state);
+    }
+}
+
 fn unknown(id: u32) -> String {
-    format!("unknown task {id} (background tasks do not survive a process restart)")
+    format!(
+        "unknown task {id} (no record of it in this session: it was never started here, or \
+         its record was trimmed)"
+    )
 }

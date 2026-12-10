@@ -1366,10 +1366,17 @@ pub async fn run_subagent(
     }
     state.depth = depth;
     // The child's own tasks table, so its commands and its own sub-agents are accounted for.
-    state.tasks = Some(crate::tasks::Tasks::new(parts.clone()));
+    state.tasks = Some(crate::tasks::Tasks::new(parts.clone(), state.session.clone()));
     // The tree shares one registry, so the parent's reaper recognises this child's commands.
     state.inflight = inflight;
     let mut store = Store::new(&parts.engine, state);
+    // A cancel can arrive before this runner takes its first step. Writing "running" then
+    // would overwrite the cancellation that was just recorded and leave the child's own
+    // meta.json claiming work that is over.
+    if tasks.was_killed(id) {
+        persist_meta(store.data(), "cancelled", None);
+        return Err("cancelled before the sub-agent started".to_string());
+    }
     persist_meta(store.data(), "running", None);
 
     let instance = bindings::OrbitAgent::instantiate_async(&mut store, &parts.component, &parts.linker)
@@ -1489,15 +1496,16 @@ impl Runtime {
         );
         // One task table per session, and one agent driver thread for its whole tree.
         let tree_inflight = store.data().inflight.clone();
-        store.data_mut().tasks = Some(crate::tasks::Tasks::new(std::sync::Arc::new(
-            crate::tasks::Parts {
+        store.data_mut().tasks = Some(crate::tasks::Tasks::new(
+            std::sync::Arc::new(crate::tasks::Parts {
                 engine: self.engine.clone(),
                 component: self.component.clone(),
                 linker: self.linker.clone(),
                 inflight: tree_inflight,
                 allow_subagents: self.allow_subagents,
-            },
-        )));
+            }),
+            dir.clone(),
+        ));
         persist_meta(store.data(), "running", None);
         let instance =
             bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;

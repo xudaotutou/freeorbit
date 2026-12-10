@@ -433,7 +433,7 @@ the decisions, measurements and rejected alternatives are in
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 226 offline checks: 59 protocol+loop, 90 host, 22 cli, 9 http,
+make check        # 230 offline checks: 59 protocol+loop, 94 host, 22 cli, 9 http,
                   # 21 llm, 25 gateway
 ```
 
@@ -504,7 +504,8 @@ $ORBIT_HOME/sessions/<id>/transcript.json   the messages sent to the model
                                              the model may rewrite it — edits stick)
 $ORBIT_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
                                             started, finished
-$ORBIT_HOME/sessions/<id>/log/              tool output, last command, tasks/<id>.out
+$ORBIT_HOME/sessions/<id>/log/              tool output, last command, tasks/<id>.out,
+                                            tasks/index.jsonl (what each task did)
 $ORBIT_HOME/sessions/<id>/.lock             flock: one owner at a time
 ```
 
@@ -598,7 +599,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 226 checks: 201 runtime + 25 credential gateway
+make check   # 230 checks: 205 runtime + 25 credential gateway
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -606,14 +607,16 @@ make check   # 226 checks: 201 runtime + 25 credential gateway
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **90 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **94 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
   command's whole process group is killed, and background tasks behave: handle returned
   without blocking, poll/wait report the real state, the log carries output, `cancel` and the
   per-task deadline kill the group, a session reclaims its tasks, an unknown id is an error,
-  and the concurrency cap holds. A resumed session keeps its start time and accumulates
+  and the concurrency cap holds. A resumed session still reports how a finished task ended,
+  a task the process died in the middle of is reported as unfinished rather than unknown, and
+  a sub-agent cancelled the moment it was spawned ends as cancelled instead of running on. A resumed session keeps its start time and accumulates
   its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
   in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
   sweep without touching a running job, the escapee is reclaimed right after its deadline
@@ -774,12 +777,13 @@ The raw rows are in [bench/results.jsonl](bench/results.jsonl) and the generated
 - **The credential gateway is not in the action path, and must stay that way.** It was
   rejected as a place to enforce command policy: that would put a decider between the model
   and its machine, which is the one thing this design refuses to do.
-- **Background tasks are process-local.** A task handle belongs to the process that spawned
-  it: after a restart or a `ship`/`adopt` the old id is a typed "unknown task", not a claim
-  that something is still running. Carry the work forward with `wait`/`cancel` before moving
-  a session.
-- **Task logs grow with the session.** They are files under `log/tasks/`, not bounded in
-  memory; the model decides how much to read. Only the last 16 task records are kept.
+- **A task handle is process-local; its record is not.** After a restart the handle is gone
+  (there is nothing left to wait on or cancel), but `log/tasks/index.jsonl` keeps what each
+  task did, and a resumed session replays it: `poll` answers with the recorded exit code,
+  summary or cancellation instead of "unknown task". A task the process died in the middle of
+  is recorded as *unfinished*, not as never having existed — that distinction is the whole
+  point, because the model asked for the work and its log file may still hold the output.
+  Only the most recent 16 records are replayed.
 - **The budget is per session.** Two processes have two ceilings; a shared fleet ceiling
   would need an external counter and was deliberately dropped with the shell runtime.
 
@@ -807,6 +811,11 @@ Done since the first release, and why it changed the shape of the project:
 - **background tasks** — a command can be started in the background; the model gets a handle
   and decides when to poll, wait or cancel, while the host owns the process and reclaims it
   at session end.
+- **task records that outlive the process** — a task's outcome is appended to
+  `log/tasks/index.jsonl` as it happens and replayed on resume, so a restart turns "unknown
+  task" into "exited 0 at log/tasks/3.out", and a task the process died inside of into
+  "unfinished". Every runner also exits through one guard, so a panic or an abort can no
+  longer leave a task marked `running` with nothing running it.
 - **the credential outside the sandbox** — a measurement showed the model could read
   `ORBIT_API_KEY` from its own environment (`env`), and also from `/proc` after the variable
   was dropped. The key moved to a gateway sidecar that shares only the network namespace, so

@@ -519,6 +519,86 @@ check "an unknown task id is a typed error" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
      "$workunknown/.orbit/sessions/unknown/transcript.json" | grep -q 'unknown task 99' && echo yes || echo no)"
 
+# ---- what a task ended as survives the process -------------------------------------
+# The handle is process-local; the record is not. A resumed session must be able to read how
+# its background work ended instead of being told the id never existed.
+workdur=$TMP/workdur && mkdir -p "$workdur"
+cat > "$TMP/mockdur1.txt" <<'MOCK'
+{"action":"task","op":"spawn","kind":"shell","spec":"echo done-work","timeout_s":10}
+{"action":"task","op":"wait","id":1,"timeout_s":10}
+{"action":"done","summary":"first run"}
+MOCK
+cat > "$TMP/mockdur2.txt" <<'MOCK'
+{"action":"task","op":"poll","id":1}
+{"action":"done","summary":"second run"}
+MOCK
+(cd "$workdur" && ORBIT_MOCK="$TMP/mockdur1.txt" ORBIT_HOME="$workdur/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session dur "start the work" > /dev/null 2>&1)
+(cd "$workdur" && ORBIT_MOCK="$TMP/mockdur2.txt" ORBIT_HOME="$workdur/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session dur "ask again" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workdur/.orbit/sessions/dur/transcript.json")
+case $notes in
+  *'task 1 exited with code 0'*) ok "a resumed session still knows how its task ended" ;;
+  *) bad "the task's outcome was lost across the restart: $(printf '%s' "$notes" | tail -2)" ;;
+esac
+
+# ---- a task cut off by a crash is "unfinished", not "unknown" -----------------------
+# The record says the process died mid-task; saying "never existed" would be a lie about work
+# the model asked for, and the log file may still hold its output.
+workcrash=$TMP/workcrash && mkdir -p "$workcrash"
+cat > "$TMP/mockcrash1.txt" <<'MOCK'
+{"action":"task","op":"spawn","kind":"shell","spec":"echo $$ > t.pid; exec sleep 60","timeout_s":120}
+{"action":"exec","shell":"echo $$ > f.pid; exec sleep 47","timeout_s":60}
+{"action":"done","summary":"never reached"}
+MOCK
+cat > "$TMP/mockcrash2.txt" <<'MOCK'
+{"action":"task","op":"poll","id":1}
+{"action":"done","summary":"asked after the crash"}
+MOCK
+(cd "$workcrash" && ORBIT_MOCK="$TMP/mockcrash1.txt" ORBIT_HOME="$workcrash/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session crash "start long work" > /dev/null 2>&1) &
+crash_pid=$!
+i=0
+while [ $i -lt 200 ] && [ ! -f "$workcrash/t.pid" ]; do i=$((i + 1)); sleep 0.05; done
+sleep 0.3
+kill -9 "$crash_pid" 2>/dev/null || true
+wait "$crash_pid" 2>/dev/null || true
+kill -9 "$(cat "$workcrash/t.pid" 2>/dev/null || echo 0)" 2>/dev/null || true
+kill -9 "$(cat "$workcrash/f.pid" 2>/dev/null || echo 0)" 2>/dev/null || true
+(cd "$workcrash" && ORBIT_MOCK="$TMP/mockcrash2.txt" ORBIT_HOME="$workcrash/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session crash "ask again" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workcrash/.orbit/sessions/crash/transcript.json")
+case $notes in
+  *'the session process stopped before this task finished'*)
+    ok "a task cut off by a crash is reported as unfinished" ;;
+  *'unknown task 1'*)
+    bad "a crashed task was reported as never existing" ;;
+  *) bad "a crashed task reported nothing useful: $(printf '%s' "$notes" | tail -2)" ;;
+esac
+
+# ---- cancelling a task the moment it is spawned ends it, not the table --------------
+# The runner's abort handle is installed after the entry exists, so a cancel in that window
+# has to stop the runner itself; otherwise a sub-agent keeps a whole model loop alive after
+# being cancelled.
+workc2=$TMP/workc2 && mkdir -p "$workc2"
+cat > "$TMP/mockc2.txt" <<'MOCK'
+@key=kid {"action":"exec","shell":"sleep 2; echo child-step","timeout_s":10}
+@key=kid {"action":"done","summary":"child done"}
+@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":null}
+@key=parent {"action":"task","op":"cancel","id":1}
+@key=parent {"action":"task","op":"wait","id":1,"timeout_s":3}
+@key=parent {"action":"done","summary":"cancelled immediately"}
+MOCK
+(cd "$workc2" && ORBIT_MOCK="$TMP/mockc2.txt" ORBIT_HOME="$workc2/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --allow-subagents --session c2 parent > /dev/null 2>&1)
+check "cancelling a just-spawned sub-agent reports the cancel" "yes" \
+  "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+     "$workc2/.orbit/sessions/c2/transcript.json" | grep -q 'task 1 cancelled' && echo yes || echo no)"
+check "the cancelled sub-agent records that it was cancelled" "cancelled" \
+  "$(jq -r '.status' "$workc2/.orbit/sessions/c2/agents/agent-1/meta.json" 2>/dev/null || echo missing)"
+
 # the concurrent-job cap holds
 workcap=$TMP/workcap && mkdir -p "$workcap"
 i=1
