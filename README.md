@@ -587,6 +587,7 @@ tui/                              ratatui terminal UI (separate crate, not in th
 bench/                            deterministic tasks, two harness arms, a four-harness
                                   comparison, and the generated reports
 docs/adr/0003-isolation-gateway.md  why the key is outside the sandbox, and what was rejected
+docs/adr/0004-execution-boundary.md  why commands stay in-process, and the triggers to move them
 docs/adr/                         the measurements and the decisions behind them
 docs/async-wasi.md                async WIT: what works, measured
 docs/async-architecture.md        what async changes, with measurements and stages
@@ -812,7 +813,14 @@ Done since the first release, and why it changed the shape of the project:
   the container is a trust boundary again. 25 offline checks; see
   [ADR 0003](docs/adr/0003-isolation-gateway.md).
 
-What is next, in order:
+Settled, so it stops being re-litigated: **the model's commands run in the agent's own
+container** ([ADR 0004](docs/adr/0004-execution-boundary.md)). Moving them into a second
+sandbox costs +1–3 ms per command at best (or +96 ms through `podman exec`, measured, with
+timeouts that do not kill the far side) and buys command egress control and per-sub-agent
+isolation. The ADR records the four triggers that would reopen the decision — an actual
+requirement for `--network=none`, per-sub-agent sandboxes, a microVM platform, or an
+incident from the shared PID namespace — and the phase plan if one fires. What is actually
+next, in order:
 
 1. **Streaming, if it ever earns its keep.** The capability it was meant to deliver — reacting
    to output *while* a command runs — is now `stop_on`: the host watches the output and kills
