@@ -47,6 +47,8 @@ pub struct Entry {
     pub session: String,
     /// How deep this sub-agent sits, so its own spawns know their limit.
     pub depth: u32,
+    /// Where its commands run; None means the parent's directory.
+    pub workdir: Option<String>,
     pub state: Arc<Mutex<abi::AgentState>>,
     /// Every process group this sub-agent owns, so cancelling it stops them.
     pub inflight: Inflight,
@@ -122,6 +124,7 @@ impl Driver {
                         let done = view.done.clone();
                         let task = view.task.clone();
                         let session = view.session.clone();
+                        let workdir = view.workdir.clone();
                         let driver = driver_for_thread.clone();
                         let engine = engine.clone();
                         let component = component.clone();
@@ -137,6 +140,7 @@ impl Driver {
                                 id,
                                 inflight,
                                 entry_depth,
+                                workdir,
                             )
                             .await;
                             let next = match outcome {
@@ -173,6 +177,7 @@ impl Driver {
             task: entry.task.clone(),
             session: entry.session.clone(),
             depth: entry.depth,
+            workdir: entry.workdir.clone(),
             state: entry.state.clone(),
             inflight: entry.inflight.clone(),
             done: entry.done.clone(),
@@ -193,6 +198,7 @@ impl Driver {
         task: String,
         session: String,
         parent_depth: u32,
+        workdir: Option<String>,
     ) -> Result<abi::Agent, String> {
         let max_depth = max_depth();
         if parent_depth + 1 > max_depth {
@@ -229,8 +235,11 @@ impl Driver {
             task: task.clone(),
             session: session.clone(),
             depth: parent_depth + 1,
+            workdir,
             state: state.clone(),
-            inflight: self.parts.inflight.clone(),
+            // The child's own registry (plus the tree's, for stray detection): cancelling
+            // this child must not touch a sibling's command.
+            inflight: self.parts.inflight.child_of(),
             done,
             handle: None,
         };
@@ -383,7 +392,7 @@ impl Driver {
             };
             // Its commands must stop before its future is dropped, or the group kill has
             // nothing left to address.
-            entry.inflight.kill_all();
+            entry.inflight.kill_own();
             entry.handle.as_ref().map(|h| h.abort());
             if let Ok(mut state) = entry.state.lock() {
                 *state = abi::AgentState::Cancelled;
@@ -431,6 +440,7 @@ struct EntryView {
     task: String,
     session: String,
     depth: u32,
+    workdir: Option<String>,
     state: Arc<Mutex<abi::AgentState>>,
     inflight: Inflight,
     done: Arc<tokio::sync::Notify>,

@@ -153,11 +153,18 @@ Six of those signatures are deliberate choices, not conveniences:
   `cancel` and a job's own deadline kill its whole process group, and a session never ends
   with a live job behind it. Output goes to `log/jobs/<id>.out`, not into the reply, so
   polling does not grow the transcript: the model reads the log with an ordinary command.
-- **`subagents` is the same shape as `jobs`, over a different object.** A sub-agent is
+- **`subagents` is opt-in (`ORBIT_SUBAGENTS=1`), and off by default.** A sub-agent is a second
+  model loop; discovering it should be a decision, not a surprise. With the flag off the
+  prompt does not mention sub-agents at all (374 words instead of 490) and `spawn` is refused
+  with a reason. It is the same shape as `jobs`, over a different object: A sub-agent is
   another instance of the same component with its own context and its own session
   directory; the model gets a handle and decides how much parallelism is worth its cost.
   The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
   parent run on **10 threads** — one driver thread for the whole tree, not one per agent.
+  `spawn` also takes an optional `workdir`, because sub-agents share the parent's directory by
+  default and two agents doing read-modify-write on the same file lose updates silently
+  (measured: a 200-increment counter ended at 101, and two `git commit`s collided on
+  `.git/index.lock`).
 - **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves
   as one value, so nothing in the interface suggests when or what to forget. And the model
   reaches the same file directly: every command runs with `ORBIT_TRANSCRIPT` pointing at it,
@@ -412,7 +419,7 @@ Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_
 `ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
 `ORBIT_LLM_RETRIES`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
 `ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
-`ORBIT_KERNEL`.
+`ORBIT_KERNEL`, `ORBIT_SUBAGENTS`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
 
 `ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without

@@ -154,6 +154,13 @@ fn messages_path(session: &Path) -> PathBuf {
 
 /// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, so the
 /// meter stays integer-only.
+/// Sub-agents are opt-in: a second model loop should be a decision, not a discovery.
+fn subagents_enabled() -> bool {
+    std::env::var("ORBIT_SUBAGENTS")
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
 fn price(name: &str, default: f64) -> f64 {
     std::env::var(name)
         .ok()
@@ -224,39 +231,103 @@ fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
 /// Jobs have a table of their own, but a *foreground* command's group would otherwise be
 /// invisible: dropping the future kills only the child we spawned, so a `make` tree would
 /// survive a Ctrl-C. Registering the group makes "stop everything" mean everything.
+/// Process groups that currently have a host-side command in flight.
+///
+/// Two levels, because both questions get asked:
+///
+/// - "is this process a stray?" is asked about the **whole session tree**, so a sub-agent's
+///   command must look owned to its siblings' reaper;
+/// - "stop what I own" is asked about **one session**, so a sub-agent finishing must not kill
+///   its sibling's command. (It did, before this split: the shared registry made a finished
+///   child reap a running sibling, which showed up as a command dying with exit 124.)
 #[derive(Clone, Default)]
 pub struct Inflight {
-    groups: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    /// Groups this session started.
+    own: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    /// Groups started anywhere in the tree. Also `own` for the session that owns the tree.
+    shared: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
 }
 
 pub struct InflightGuard {
-    groups: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    own: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    shared: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
     pgid: i32,
 }
 
-impl Inflight {
-    pub fn add(&self, pgid: i32) -> InflightGuard {
-        if let Ok(mut groups) = self.groups.lock() {
+fn push_unique(list: &std::sync::Arc<std::sync::Mutex<Vec<i32>>>, pgid: i32) {
+    if let Ok(mut groups) = list.lock() {
+        if !groups.contains(&pgid) {
             groups.push(pgid);
         }
+    }
+}
+
+fn drop_group(list: &std::sync::Arc<std::sync::Mutex<Vec<i32>>>, pgid: i32) {
+    if let Ok(mut groups) = list.lock() {
+        groups.retain(|g| *g != pgid);
+    }
+}
+
+fn snapshot(list: &std::sync::Arc<std::sync::Mutex<Vec<i32>>>) -> Vec<i32> {
+    list.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+impl Inflight {
+    /// The registry for a session that owns its tree. `own` stays separate from `shared` even
+    /// here, or "stop what I own" would stop the whole tree — which killed a sibling's command
+    /// mid-run the first time this was written.
+    pub fn new() -> Self {
+        Self {
+            own: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            shared: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    /// A registry for a sub-agent: its own groups plus the tree's.
+    pub fn child_of(&self) -> Self {
+        Self {
+            own: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            shared: self.shared.clone(),
+        }
+    }
+
+    pub fn add(&self, pgid: i32) -> InflightGuard {
+        push_unique(&self.own, pgid);
+        push_unique(&self.shared, pgid);
         InflightGuard {
-            groups: self.groups.clone(),
+            own: self.own.clone(),
+            shared: self.shared.clone(),
             pgid,
         }
     }
 
-    /// Pids/process groups the host is deliberately running right now.
-    fn known(&self) -> Vec<i32> {
-        self.groups.lock().map(|g| g.clone()).unwrap_or_default()
+    /// Groups this session is running.
+    pub fn known(&self) -> Vec<i32> {
+        snapshot(&self.own)
     }
 
+    /// Groups anywhere in the tree, for stray detection.
+    pub fn known_tree(&self) -> Vec<i32> {
+        let mut all = snapshot(&self.shared);
+        for pgid in snapshot(&self.own) {
+            if !all.contains(&pgid) {
+                all.push(pgid);
+            }
+        }
+        all
+    }
+
+    /// Stop what **this** session started.
+    pub fn kill_own(&self) {
+        for pgid in snapshot(&self.own) {
+            signal_group(pgid, libc::SIGTERM);
+            signal_group(pgid, libc::SIGKILL);
+        }
+    }
+
+    /// Stop everything in the tree: only the session that owns it should do this.
     pub fn kill_all(&self) {
-        let groups = self
-            .groups
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        for pgid in groups {
+        for pgid in self.known_tree() {
             signal_group(pgid, libc::SIGTERM);
             signal_group(pgid, libc::SIGKILL);
         }
@@ -265,9 +336,9 @@ impl Inflight {
 
 impl Drop for InflightGuard {
     fn drop(&mut self) {
-        if let Ok(mut groups) = self.groups.lock() {
-            groups.retain(|pgid| *pgid != self.pgid);
-        }
+        // A sibling may still own the same group id, so only drop what we recorded here.
+        drop_group(&self.own, self.pgid);
+        drop_group(&self.shared, self.pgid);
     }
 }
 
@@ -997,7 +1068,7 @@ async fn shutdown_signal() {
 
 /// Every pid/process group the session is deliberately running: jobs plus in-flight commands.
 fn known_pids(state: &HostState) -> std::collections::HashSet<i32> {
-    let mut known: std::collections::HashSet<i32> = state.inflight.known().into_iter().collect();
+    let mut known: std::collections::HashSet<i32> = state.inflight.known_tree().into_iter().collect();
     for job in state.jobs.values() {
         known.insert(job.child_pid);
         known.insert(job.pgid);
@@ -1035,11 +1106,18 @@ impl bindings::freeorbit::agent::subagents::HostWithStore<HostState> for HasSelf
     fn spawn(
         accessor: &Accessor<HostState, Self>,
         task: String,
+        workdir: Option<String>,
     ) -> impl std::future::Future<
         Output = Result<bindings::freeorbit::agent::subagents::Agent, String>,
     > + Send {
         let outcome = accessor.with(|mut access| {
             let state = access.data_mut();
+            if !state.settings.subagents {
+                return Err(
+                    "sub-agents are disabled for this run (set ORBIT_SUBAGENTS=1 to allow them)"
+                        .to_string(),
+                );
+            }
             let driver = match (&state.driver, &state.driver_parts) {
                 (Some(driver), _) => Some(driver.clone()),
                 (None, Some(parts)) => {
@@ -1062,7 +1140,7 @@ impl bindings::freeorbit::agent::subagents::HostWithStore<HostState> for HasSelf
                         .to_string_lossy()
                         .to_string();
                     let depth = state.depth;
-                    driver.spawn(task.clone(), session, depth)
+                    driver.spawn(task.clone(), session, depth, workdir.clone())
                 }
             }
         });
@@ -1217,6 +1295,7 @@ fn state_for(
                 .unwrap_or(40),
             // Prefer the model's own window, so a 32k model is not budgeted as 128k.
             context_limit: crate::llm::resolve_context_limit() as u32,
+            subagents: subagents_enabled(),
             max_cost_micros: std::env::var("ORBIT_MAX_COST")
                 .ok()
                 .and_then(|v| v.parse::<f64>().ok())
@@ -1262,12 +1341,26 @@ pub async fn run_subagent(
     id: u32,
     inflight: Inflight,
     depth: u32,
+    workdir: Option<String>,
 ) -> Result<String, String> {
     let dir = PathBuf::from(&session);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let carried = crate::sessions::Meta::load(&session)
         .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
     let mut state = state_for(dir, session.clone(), task.clone(), carried);
+    if let Some(dir) = workdir {
+        // Relative paths resolve against the parent's directory, so "work/a" means the same
+        // thing to the model whichever agent reads it.
+        let resolved = if Path::new(&dir).is_absolute() {
+            PathBuf::from(&dir)
+        } else {
+            state.workdir.join(&dir)
+        };
+        if let Err(e) = fs::create_dir_all(&resolved) {
+            return Err(format!("creating the sub-agent workdir {}: {e}", resolved.display()));
+        }
+        state.workdir = resolved;
+    }
     state.depth = depth;
     // One driver thread serves the whole tree; the depth lives on the entry, so a child
     // knows its own level without getting a thread of its own.
@@ -1292,7 +1385,7 @@ pub async fn run_subagent(
         .map_err(|e| format!("driving sub-agent {id}: {e}"))?
         .map_err(|e| format!("sub-agent {id} failed: {e}"))?;
     stop_all_jobs(store.data_mut());
-    store.data().inflight.kill_all();
+    store.data().inflight.kill_own();
     match &result {
         Ok(summary) => persist_meta(store.data(), "done", Some(summary)),
         Err(reason) => persist_meta(store.data(), "failed", Some(reason)),
@@ -1401,7 +1494,7 @@ impl Runtime {
             _ = shutdown_signal() => {
                 // A Ctrl-C must not leave the record saying "running", nor anything alive.
                 stop_all_jobs(store.data_mut());
-                store.data().inflight.kill_all();
+                store.data().inflight.kill_own();
                 sweep_with(known_pids(store.data())).await;
                 persist_meta(store.data(), "interrupted", None);
                 return Err(anyhow!("interrupted by a signal"));
@@ -1414,7 +1507,7 @@ impl Runtime {
         // A session never ends with a live command or job behind it, including the strays
         // that left their process group.
         stop_all_jobs(store.data_mut());
-        store.data().inflight.kill_all();
+        store.data().inflight.kill_own();
         sweep_with(known_pids(store.data())).await;
         match result {
             Ok(summary) => {

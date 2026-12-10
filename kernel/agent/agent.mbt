@@ -108,7 +108,7 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
   let max_cost_micros = cfg.max_cost_micros.to_int64()
   let mut msgs = parse_messages(@memory.read())
   if msgs.length() == 0 {
-    msgs.push(message("system", @protocol.system_prompt()))
+    msgs.push(message("system", @protocol.system_prompt(@config.current().subagents)))
   }
   msgs.push(message("user", task))
 
@@ -220,7 +220,11 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
           Some(t) => t
           None => ""
         }
-        match @subagents.spawn(task) {
+        let workdir = match string_field(action, "workdir") {
+          Some(w) => Some(w)
+          None => None
+        }
+        match @subagents.spawn(task, workdir) {
           Ok(agent) =>
             "[sub-agent " + agent.id.to_string() + "] " + agent_state_text(agent.state) + "; session " + agent.session
           Err(e) => "[harness] could not spawn a sub-agent: " + e
@@ -491,7 +495,7 @@ fn job_state_text(state : @jobs.JobState) -> String {
 
 /// The model-facing specification, so the host can print it without a second component.
 pub fn system_prompt() -> String {
-  @protocol.system_prompt()
+  @protocol.system_prompt(@config.current().subagents)
 }
 
 ///|

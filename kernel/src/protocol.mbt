@@ -127,7 +127,13 @@ fn emit_exec(
 }
 
 /// Canonical form of a `subagent` action.
-fn emit_subagent(op : String, id : Int?, task : String?, timeout_s : Int?) -> String {
+fn emit_subagent(
+  op : String,
+  id : Int?,
+  task : String?,
+  timeout_s : Int?,
+  workdir : String?,
+) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
   m.set("action", Json::string("subagent"))
@@ -140,6 +146,9 @@ fn emit_subagent(op : String, id : Int?, task : String?, timeout_s : Int?) -> St
   }
   if timeout_s is Some(t) {
     m.set("timeout_s", Json::number(t.to_double()))
+  }
+  if workdir is Some(w) {
+    m.set("workdir", Json::string(w))
   }
   emit(m)
 }
@@ -278,7 +287,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       None => return emit_error("missing-op", "a subagent reply needs an op field")
     }
     match op {
-      "all" => return emit_subagent("all", None, None, None)
+      "all" => return emit_subagent("all", None, None, None, None)
       "spawn" => {
         let task = match field_str(env, "task") {
           Some(t) => t
@@ -290,7 +299,18 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
         if task.length() > MAX_SHELL {
           return emit_error("task-too-long", "the sub-agent task is too long")
         }
-        return emit_subagent("spawn", None, Some(task), None)
+        let workdir = match field_str(env, "workdir") {
+          Some(w) =>
+            if w.length() > MAX_SHELL {
+              return emit_error("workdir-too-long", "the workdir path is too long")
+            } else if w.length() == 0 {
+              None
+            } else {
+              Some(w)
+            }
+          None => None
+        }
+        return emit_subagent("spawn", None, Some(task), None, workdir)
       }
       "poll" | "cancel" | "wait" => {
         let id = match field_int(env, "id") {
@@ -309,7 +329,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
         } else {
           None
         }
-        return emit_subagent(op, Some(id), None, timeout)
+        return emit_subagent(op, Some(id), None, timeout, None)
       }
       _ =>
         return emit_error(

@@ -12,25 +12,67 @@ pub(all) struct Agent {
 }
 ///|
 /// Start a sub-agent on `task` and return its handle immediately.
-pub async fn spawn(task : String) -> Result[Agent, String] {
+///
+/// `workdir` is where its commands run: relative to the parent's working directory, or
+/// absolute. Passing one lets the model keep two sub-agents that touch the same files
+/// from stepping on each other; omitting it shares the parent's directory.
+pub async fn spawn(task : String, workdir : String?) -> Result[Agent, String] {
+
+      let lower_ptr : Int = mbt_ffi_malloc(20)
+      defer mbt_ffi_free(lower_ptr)
 
       let ptr = mbt_ffi_str2ptr(task)
+      mbt_ffi_store32((lower_ptr + 0) + 4, task.length())
+      mbt_ffi_store32((lower_ptr + 0) + 0, ptr)
 
-      let lower_arg = ptr
-      let lower_arg0 = task.length()
+      match (workdir) {
+            None => {
+                  mbt_ffi_store8((lower_ptr + 8) + 0, (0))
+
+                  ()
+            }
+            Some(payload0) => {
+                  mbt_ffi_store8((lower_ptr + 8) + 0, (1))
+
+                  let ptr = mbt_ffi_str2ptr(payload0)
+                  mbt_ffi_store32((lower_ptr + 8) + 8, payload0.length())
+                  mbt_ffi_store32((lower_ptr + 8) + 4, ptr)
+
+                  ()
+            }
+      }
+
       let result_ptr = mbt_ffi_malloc(28 * 1)
       defer mbt_ffi_free(result_ptr)
 
-      let subtask_code = wasmImportSpawn(lower_arg, lower_arg0, result_ptr)
+      let subtask_code = wasmImportSpawn(lower_ptr, result_ptr)
       @async-core.suspend_for_subtask(
       subtask_code,
 
       fn(before_started) {
             if before_started {
-                  mbt_ffi_free(lower_arg)
+                  mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 0))
+
+                  match (mbt_ffi_load8_u((lower_ptr) + 8)) {
+                        0 => ()
+                        1 => {
+                              mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 12))
+
+                        }
+                        _ => panic()
+                  }
 
             } else {
-                  mbt_ffi_free(lower_arg)
+                  mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 0))
+
+                  match (mbt_ffi_load8_u((lower_ptr) + 8)) {
+                        0 => ()
+                        1 => {
+                              mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 12))
+
+                        }
+                        _ => panic()
+                  }
 
             }
       }

@@ -87,7 +87,11 @@ interface subagents {
     }
 
     /// Start a sub-agent on `task` and return its handle immediately.
-    spawn: async func(task: string) -> result<agent, string>;
+    ///
+    /// `workdir` is where its commands run: relative to the parent's working directory, or
+    /// absolute. Passing one lets the model keep two sub-agents that touch the same files
+    /// from stepping on each other; omitting it shares the parent's directory.
+    spawn: async func(task: string, workdir: option<string>) -> result<agent, string>;
     poll: async func(id: agent-id) -> result<agent-state, string>;
     /// Wait until it finishes or the caller's timeout expires; a timeout leaves it running.
     wait: async func(id: agent-id, timeout-s: u32) -> result<agent-state, string>;
@@ -117,6 +121,10 @@ interface config {
         context-limit: u32,
         /// 0 means unlimited.
         max-cost-micros: u64,
+        /// Whether this run may spawn sub-agents. Off by default: a sub-agent is a second
+        /// model loop, and that should be a deliberate choice, not something a session
+        /// discovers it has.
+        subagents: bool,
     }
 
     current: func() -> settings;

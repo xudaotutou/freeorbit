@@ -9,7 +9,8 @@ pub fn step(turn : UInt, ctx_tokens : UInt, ctx_limit : UInt, reply : String) ->
 
 ///|
 pub fn prompt() -> String {
-  @protocol.system_prompt()
+  // The fixture always describes the full surface: it exists to exercise the protocol.
+  @protocol.system_prompt(true)
 }
 
 ///|

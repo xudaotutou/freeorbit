@@ -207,7 +207,7 @@ cat > "$TMP/mocksub.txt" <<'MOCK'
 @key=child work {"action":"subagent","op":"spawn","task":"grandchild"}
 @key=child work {"action":"done","summary":"the child did its work"}
 MOCK
-(cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$worksub/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
   "$ORBITD" run --session sub "spawn a child" > "$TMP/sub.out" 2>&1)
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
@@ -245,7 +245,7 @@ cat > "$TMP/mocksubcancel.txt" <<'MOCK'
 @key=slow child {"action":"exec","shell":"sleep 5","timeout_s":30}
 @key=slow child {"action":"done","summary":"never"}
 MOCK
-(cd "$workcancel2" && ORBIT_MOCK="$TMP/mocksubcancel.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$workcancel2" && ORBIT_MOCK="$TMP/mocksubcancel.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$workcancel2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
   "$ORBITD" run --session subcancel "cancel a child" > /dev/null 2>&1)
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
@@ -270,7 +270,7 @@ cat > "$TMP/mocksubleak.txt" <<'MOCK'
 @key=lingering child {"action":"exec","shell":"sleep 5","timeout_s":30}
 @key=lingering child {"action":"done","summary":"never"}
 MOCK
-(cd "$workleak2" && ORBIT_MOCK="$TMP/mocksubleak.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
+(cd "$workleak2" && ORBIT_MOCK="$TMP/mocksubleak.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$workleak2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
   "$ORBITD" run --session subleak "leave a child" > /dev/null 2>&1)
 leaked=0
@@ -278,6 +278,51 @@ for m in $(find "$workleak2/.orbit/sessions/subleak/agents" -name meta.json 2>/d
   [ "$(jq -r .status "$m")" = "running" ] && leaked=$((leaked + 1))
 done
 check "a session stops its sub-agents when it ends" "0" "$leaked"
+
+# ---- sub-agents are opt-in ----------------------------------------------------------
+# A second model loop should be a decision, not a discovery: without ORBIT_SUBAGENTS the
+# prompt does not mention them and spawn is refused with a reason.
+workoff=$TMP/workoff && mkdir -p "$workoff"
+cat > "$TMP/mockoff.txt" <<'MOCK'
+{"action":"subagent","op":"spawn","task":"child work"}
+{"action":"done","summary":"tried to spawn"}
+MOCK
+(cd "$workoff" && ORBIT_MOCK="$TMP/mockoff.txt" ORBIT_HOME="$workoff/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session off "try a child" > /dev/null 2>&1)
+notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workoff/.orbit/sessions/off/transcript.json")
+case $notes in
+  *'sub-agents are disabled'*) ok "spawning is refused when sub-agents are off" ;;
+  *) bad "spawn was not refused with a reason: $notes" ;;
+esac
+case $notes in
+  *'[sub-agent 1]'*) bad "a sub-agent ran even though the feature is off" ;;
+  *) ok "no sub-agent was started while the feature is off" ;;
+esac
+
+# ---- a sub-agent can be given its own working directory ----------------------------
+# Two agents doing read-modify-write in one directory lose updates silently (measured: a
+# 200-increment counter ended at 101). `workdir` is the lever that prevents it.
+workiso=$TMP/workiso && mkdir -p "$workiso" && echo 0 > "$workiso/counter.txt"
+cat > "$TMP/mockiso.txt" <<'MOCK'
+{"action":"subagent","op":"spawn","task":"increment a","workdir":"work/a"}
+{"action":"subagent","op":"spawn","task":"increment b","workdir":"work/b"}
+{"action":"subagent","op":"wait","id":1,"timeout_s":60}
+{"action":"subagent","op":"wait","id":2,"timeout_s":60}
+{"action":"done","summary":"isolated workers done"}
+@key=increment a {"action":"exec","shell":"echo 0 > counter.txt; for i in $(seq 1 50); do n=$(cat counter.txt); echo $((n+1)) > counter.txt; done","timeout_s":60}
+@key=increment a {"action":"done","summary":"a done"}
+@key=increment b {"action":"exec","shell":"echo 0 > counter.txt; for i in $(seq 1 50); do n=$(cat counter.txt); echo $((n+1)) > counter.txt; done","timeout_s":60}
+@key=increment b {"action":"done","summary":"b done"}
+MOCK
+(cd "$workiso" && ORBIT_MOCK="$TMP/mockiso.txt" ORBIT_SUBAGENTS=1 ORBIT_MAX_SUBAGENT_DEPTH=1 \
+  ORBIT_HOME="$workiso/.orbit" ORBIT_WORKDIR="$workiso" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session iso "two isolated workers" > /dev/null 2>&1)
+check "a sub-agent works in the directory it was given (a)" "50" \
+  "$(cat "$workiso/work/a/counter.txt" 2>/dev/null)"
+check "a sub-agent works in the directory it was given (b)" "50" \
+  "$(cat "$workiso/work/b/counter.txt" 2>/dev/null)"
+check "the parent's own directory is untouched" "0" "$(cat "$workiso/counter.txt")"
 
 # ---- a timed-out command takes its process tree with it -----------------------------
 # The deadline kills the command's whole process group, not just the shell it spawned:
