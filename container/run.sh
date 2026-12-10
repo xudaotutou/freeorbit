@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Run one session with the credential outside the sandbox, behind a hardened container.
+#
+# Two containers, one network namespace:
+#   freeorbit-<id>          the agent: uid 1000, no capabilities, no key, read-only root
+#   freeorbit-<id>-gateway  the credential: same netns, forwards model calls to the provider
+#
+# The command path is untouched: the model still runs `bash -lc` inside its own container,
+# synchronously, with the same filesystem. The gateway is not in that path -- it only sits
+# where `llm.complete` always sat, and the key it holds is the only thing the sandbox lacks.
+#
+#   ./container/run.sh "build the project and fix the failing test"
+#   WORKDIR=/srv/project SESSION=nightly ./container/run.sh "..."
+#
+# Requires: podman, a built image (make image), ORBIT_API_KEY in the environment.
+set -euo pipefail
+
+IMAGE=${IMAGE:-freeorbit:dev}
+WORKDIR=${WORKDIR:-$PWD}
+TASK=${TASK:-${1:-}}
+SESSION=${SESSION:-}
+MEMORY=${MEMORY:-1g}
+CPUS=${CPUS:-1}
+PIDS=${PIDS:-256}
+GATEWAY_PORT=${GATEWAY_PORT:-18990}
+NAME=${NAME:-freeorbit-$(date +%s)-$$}
+
+if [ -z "$TASK" ]; then
+  echo "usage: $0 \"<task>\"   (or set TASK=...)" >&2
+  exit 2
+fi
+if [ -z "${ORBIT_API_KEY:-}" ] && [ -z "${ORBIT_GATEWAY_KEY_FILE:-}" ]; then
+  echo "run.sh needs ORBIT_API_KEY (or ORBIT_GATEWAY_KEY_FILE) for the gateway" >&2
+  exit 2
+fi
+if [ ! -d "$WORKDIR" ]; then
+  echo "WORKDIR is not a directory: $WORKDIR" >&2
+  exit 2
+fi
+
+# The same hardening for both containers: they differ only in what they hold.
+HARDEN=(
+  --userns=keep-id
+  --cap-drop=ALL
+  --security-opt no-new-privileges
+  --pids-limit="$PIDS"
+  --memory="$MEMORY"
+  --cpus="$CPUS"
+  --read-only
+  --tmpfs /tmp:rw,size=64m
+)
+
+# Model settings belong to the agent; the credential belongs to the gateway.
+AGENT_ENV=(
+  -e ORBIT_LLM_PROXY=1
+  -e ORBIT_API_BASE="http://127.0.0.1:$GATEWAY_PORT/v1"
+  -e ORBIT_HOME=/work/.orbit
+  -e ORBIT_WORKDIR=/work
+)
+for var in ORBIT_MODEL ORBIT_API_STYLE ORBIT_MAX_TOKENS ORBIT_TEMPERATURE \
+           ORBIT_RESPONSE_FORMAT ORBIT_LLM_RETRIES ORBIT_LLM_MIN_INTERVAL_MS \
+           ORBIT_CTX_LIMIT ORBIT_MAX_COST; do
+  if [ -n "${!var:-}" ]; then AGENT_ENV+=(-e "$var=${!var}"); fi
+done
+
+GATEWAY_ENV=(
+  -e ORBIT_GATEWAY_LISTEN="127.0.0.1:$GATEWAY_PORT"
+  -e ORBIT_API_BASE="${ORBIT_PROVIDER_BASE:-${ORBIT_API_BASE:-}}"
+)
+for var in ORBIT_API_STYLE ORBIT_API_TAGS ORBIT_ANTHROPIC_VERSION; do
+  if [ -n "${!var:-}" ]; then GATEWAY_ENV+=(-e "$var=${!var}"); fi
+done
+
+cleanup() {
+  podman rm -f "$NAME-gateway" >/dev/null 2>&1 || true
+  podman rm -f "$NAME" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+
+SESSION_ARGS=()
+if [ -n "$SESSION" ]; then SESSION_ARGS=(--session "$SESSION"); fi
+
+# The agent waits for the gateway's port before it execs orbitd (container/entry.sh), so the
+# start order below is not a race.
+podman run -d --name "$NAME" \
+  "${HARDEN[@]}" \
+  -v "$WORKDIR":/work:z \
+  "${AGENT_ENV[@]}" \
+  "$IMAGE" run "${SESSION_ARGS[@]}" "$TASK" >/dev/null
+
+if [ -n "${ORBIT_GATEWAY_KEY_FILE:-}" ]; then
+  podman run -d --name "$NAME-gateway" \
+    "${HARDEN[@]}" \
+    --network="container:$NAME" \
+    -v "$ORBIT_GATEWAY_KEY_FILE":/run/orbit-key:ro,z \
+    -e ORBIT_GATEWAY_KEY_FILE=/run/orbit-key \
+    "${GATEWAY_ENV[@]}" \
+    --entrypoint /usr/local/bin/orbit-llm-gateway "$IMAGE" >/dev/null
+else
+  podman run -d --name "$NAME-gateway" \
+    "${HARDEN[@]}" \
+    --network="container:$NAME" \
+    -e ORBIT_API_KEY="${ORBIT_API_KEY}" \
+    "${GATEWAY_ENV[@]}" \
+    --entrypoint /usr/local/bin/orbit-llm-gateway "$IMAGE" >/dev/null
+fi
+
+# Wait for the session, then show what it said. The exit code is the session's: podman
+# prints it on stdout and may also exit with it, so accept either shape.
+set +e
+code=$(podman wait "$NAME")
+waited=$?
+set -e
+if [ -z "$code" ]; then code=$waited; fi
+podman logs "$NAME" 2>&1 || true
+if [ "$code" != "0" ]; then
+  echo "--- gateway ---" >&2
+  podman logs "$NAME-gateway" 2>&1 | tail -5 >&2 || true
+fi
+exit "$code"

@@ -1,8 +1,13 @@
 # FreeOrbit container: one runtime, no daemon, no libc coupling.
 # Rootless Podman supplies the OS boundary around all of it.
 #
-#   orbitd   — static musl binary embedding wasmtime; the guest owns the loop
-#   component — the MoonBit agent, with six typed imports and no WASI at all
+#   orbitd                — static musl binary embedding wasmtime; the guest owns the loop
+#   orbit-llm-gateway     — holds the provider key, forwards model calls; never runs commands
+#   component             — the MoonBit agent, with seven typed imports and no WASI at all
+#
+# One image, two roles: the agent starts `orbitd`, the credential sidecar starts the gateway
+# with `--entrypoint /usr/local/bin/orbit-llm-gateway`. They share a network namespace and
+# nothing else, which is what keeps the key out of reach of the model's commands.
 #
 # There is no second driver: one process runs one session, and several sessions are
 # several containers. The image therefore needs no curl, jq or wasmtime CLI — the host
@@ -14,10 +19,12 @@ RUN apk add --no-cache bash ca-certificates \
     && adduser -D -u 1000 orbit \
     && mkdir -p /work /opt/freeorbit && chown orbit /work
 
-# A static binary: no glibc, no OpenSSL, no curl dependency for the model call.
+# Static binaries: no glibc, no OpenSSL, no curl dependency for the model call.
 COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
+COPY gateway/target/x86_64-unknown-linux-musl/release/orbit-llm-gateway /usr/local/bin/orbit-llm-gateway
 COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
-RUN chmod +x /usr/local/bin/orbitd
+COPY container/entry.sh /usr/local/bin/orbit-entrypoint
+RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/bin/orbit-entrypoint
 
 ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
     ORBIT_HOME=/work/.orbit \
@@ -25,5 +32,5 @@ ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
 
 USER 1000
 WORKDIR /work
-ENTRYPOINT ["orbitd"]
+ENTRYPOINT ["/usr/local/bin/orbit-entrypoint"]
 CMD ["version"]

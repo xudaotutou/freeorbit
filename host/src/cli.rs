@@ -372,15 +372,21 @@ async fn doctor() -> Result<()> {
     let rt = runtime(false)?;
     println!("protocol:  {}", rt.version().await?);
     if let Ok(client) = crate::llm::Client::from_env() {
+        let credential = if client.keyless {
+            "no key here (credential gateway)"
+        } else {
+            "key in this process"
+        };
         println!(
             "model:     {} via {} ({})",
             client.model,
             client.style.as_str(),
             client.base
         );
+        println!("credential: {credential}");
         println!("context:   {} tokens", crate::llm::resolve_context_limit());
     } else {
-        println!("model:     (no ORBIT_API_KEY; mock runs only)");
+        println!("model:     (no ORBIT_API_KEY and no gateway; mock runs only)");
     }
     let _ = std::io::stdout().flush();
     Ok(())

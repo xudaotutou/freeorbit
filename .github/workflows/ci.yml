@@ -39,13 +39,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: host
+          workspaces: |
+            host
+            gateway
 
       - name: Regenerate the typed bindings from the WIT
         run: make bindings
 
-      - name: Build the component, the kernel fixture and the host
-        run: make kernel && make host
+      - name: Build the component, the kernel fixture, the host and the gateway
+        run: make kernel && make host && make gateway
 
       - name: Run every offline check
         run: make check
@@ -55,6 +57,9 @@ jobs:
 
       - name: Rust integration tests (concurrency, session ownership)
         run: cd host && cargo test --release --test concurrency
+
+      - name: Gateway unit tests (URL mapping, tag injection)
+        run: cd gateway && cargo test --release
 
   image:
     # Building the image means a musl Rust build plus a container build — minutes, not
@@ -80,13 +85,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: host
+          workspaces: |
+            host
+            gateway
 
       - name: Install the musl linker
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Build the component and the static host
-        run: make kernel && make host-musl
+      - name: Build the component and the static binaries
+        run: make kernel && make host-musl && make gateway-musl
 
       - name: Build the rootless image and smoke-test it
         run: |
@@ -98,3 +105,7 @@ jobs:
           docker run --rm -v "$PWD/tests:/tests:ro" \
             -e ORBIT_MOCK=/tests/orbit-image-mock.txt \
             freeorbit:ci run "write a file in the container"
+          # the credential sidecar refuses to start without a credential, loudly
+          if docker run --rm --entrypoint /usr/local/bin/orbit-llm-gateway freeorbit:ci; then
+            echo "the gateway started with no credential" >&2; exit 1
+          fi

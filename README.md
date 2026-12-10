@@ -17,24 +17,32 @@ is the model's business, and the runtime gives it a primitive for that.
 
 ```
 [ host machine ]
-  └── Podman rootless container (uid 1000, no daemon)      ← boundary 1: OS isolation
-        │   namespaces / cgroups / filesystem / network
+  └── Podman rootless, hardened (uid 1000, no daemon, cap-drop ALL)  ← boundary 1: OS
+        │   namespaces / cgroups / read-only rootfs / filesystem / network
         │
-        ├── orbitd (Rust, static musl, ~12 MB)            ← boundary 2: system host
-        │     embeds wasmtime 48; supplies capabilities, makes no decisions
-        │     one session per process; several sessions are several processes
-        │     only this layer holds: processes, disk, sockets, sockets, budget
+        ├── agent container ────────────────────────────────────────────────────────
+        │     │
+        │     ├── orbitd (Rust, static musl, 12.8 MB)          ← boundary 2: system host
+        │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
+        │     │     one session per process; several sessions are several containers
+        │     │     holds: processes, disk, sockets, budget — and no credential
+        │     │
+        │     └── orbit-agent.component.wasm (MoonBit, 195 KB) ← boundary 3: logic host
+        │           one warm instance per session, the agent brain
+        │           import  executor  (execute, execute-many, execute-until: async)
+        │                   control   (recv: async, the human's channel)
+        │                   tasks     (spawn, poll, wait, cancel, all: async)
+        │                   memory    (read, write: sync)
+        │                   llm       (complete: async)
+        │                   config    (settings: sync)
+        │                   meter     (usage: sync)
+        │           export  run(task), prompt, version          (all async)
+        │           ↑ the whole agent loop lives in this layer
         │
-        └── orbit-agent.component.wasm (MoonBit, ~145 KB)   ← boundary 3: logic host
-              one warm instance per session, the agent brain
-              import  executor  (execute, execute-many: async)
-                      jobs      (spawn, poll, wait, cancel, all: async)
-                      memory    (read, write: sync)
-                      llm       (complete: async)
-                      config    (settings: sync)
-                      meter     (usage: sync)
-              export  run(task), prompt, version        (all async)
-              ↑ the whole agent loop lives in this layer
+        └── gateway container, same network namespace as the agent ← boundary 4: credential
+              orbit-llm-gateway (Rust, static musl, 1.9 MB)
+              holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
+              never runs a command, never mounts a file, never reads the transcript
 ```
 
 Each layer does only what the others cannot:
@@ -42,8 +50,9 @@ Each layer does only what the others cannot:
 | layer | only job | does not |
 |---|---|---|
 | container | keep damage inside | reason, schedule, decide |
-| `orbitd` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet |
+| `orbitd` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet, hold the credential |
 | MoonBit component | loop, decide, remember, choose deadlines, fan commands out | spawn processes, open sockets, touch the disk |
+| gateway | hold the key, add the auth header, forward one HTTP request | run a command, read a file, decide what a command may do, retry |
 
 Everything a component cannot do is a typed import; everything the model should decide is
 inside the component. That is the whole design in one sentence.
@@ -167,7 +176,7 @@ Six of those signatures are deliberate choices, not conveniences:
   name, because the model cannot set it and should not be taught to ask. The old
   `ORBIT_SUBAGENTS` environment variable is deliberately **ignored**: an inherited
   environment must not start a second model loop, so enabling it is an argument on the
-  command line. `orbitd doctor` says so when the variable is set. It is the same shape as `jobs`, over a different object: A sub-agent is
+  command line. `orbitd doctor` says so when the variable is set. It is the same shape as a background task, over a different object: a sub-agent is
   another instance of the same component with its own context and its own session
   directory; the model gets a handle and decides how much parallelism is worth its cost.
   The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
@@ -230,9 +239,10 @@ orbitd run "task"                      ← one process, one session, one Store
               exec, a batch      → executor.execute-many(commands)          (async)
               exec, stop_on      → executor.execute-until(shell, timeout, pat)   (async)
                                      host watches output; the match kills the group
-              exec, background   → jobs.spawn(shell, timeout_s)             (async)
-                                     handle returned; output to log/jobs/<id>.out
-              job poll/wait/cancel/all → jobs.*                            (async)
+              exec, background   → tasks.spawn("shell", shell, timeout)     (async)
+                                     handle returned; output to log/tasks/<id>.out
+              a sub-agent        → tasks.spawn("agent", task, timeout)       (async)
+              task poll/wait/cancel/all → tasks.*                           (async)
                  host: bash -lc in its own process group; the deadline kills the group
                        (SIGTERM, 250 ms grace, SIGKILL), results in input order
               retry → the typed reason goes back as a `[harness]` message
@@ -337,28 +347,94 @@ orbitd ship <id> [bundle]        # bundle it (manifest + sha256 per file)
 orbitd adopt <bundle>            # land it on another node, verifying the hashes
 ```
 
-In a rootless container:
+In a rootless container, with the credential outside the sandbox:
 
 ```bash
 make image
-podman run --rm -it --userns=keep-id \
-  -v "$PWD:/work:z" -e ORBIT_API_KEY -e ORBIT_MODEL \
-  freeorbit:dev run "inspect this repository"
+ORBIT_API_KEY=... ./container/run.sh "inspect this repository"
+# WORKDIR=/srv/project SESSION=nightly ORBIT_MODEL=... ./container/run.sh "..."
 ```
 
-The image is Alpine + a **statically linked** `orbitd` + the component: **23.6 MB**, and it
-runs as UID 1000 with no daemon inside. `orbitd` embeds wasmtime, so there is no `wasmtime`
-CLI in the image (it existed for the removed shell driver); `curl` and `jq` are gone too,
-because the host uses `ureq` and `serde_json`. `bash` stays — that is how model commands
-run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a scripted
-session and a background job all run offline inside the container.
+`container/run.sh` starts two containers that share a network namespace and nothing else:
+the agent (`uid 1000`, `--cap-drop=ALL`, `--security-opt no-new-privileges`,
+`--pids-limit`, `--memory`, `--cpus`, read-only root filesystem with a 64 MB `/tmp`) and the
+gateway holding the key. The agent gets `ORBIT_LLM_PROXY=1` and no key at all; the gateway
+answers on `127.0.0.1:18990` and forwards to the provider. Both are the same image, started
+with different entry points.
+
+The manual equivalent, if you would rather see the flags:
+
+```bash
+podman run --rm -it --userns=keep-id \
+  --cap-drop=ALL --security-opt no-new-privileges \
+  --pids-limit=256 --memory=1g --cpus=1 \
+  --read-only --tmpfs /tmp:rw,size=64m \
+  -v "$PWD:/work:z" \
+  -e ORBIT_LLM_PROXY=1 -e ORBIT_API_BASE=http://127.0.0.1:18990/v1 \
+  freeorbit:dev run "inspect this repository"          # note: no ORBIT_API_KEY here
+```
+
+Passing `-e ORBIT_API_KEY` to the agent container still works and is **discouraged**: the
+model's own commands can read that variable, and one command that prints its environment
+publishes the key. See [ADR 0003](docs/adr/0003-isolation-gateway.md) for the measurement
+and for the alternatives that were rejected. Where the key is must be verifiable, not
+assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` or
+`credential: key in this process`.
+
+The image is Alpine + two **statically linked** Rust binaries + the component: **25.8 MB** (was 23.6 MB before the gateway),
+and it runs as UID 1000 with no daemon inside. `orbitd` embeds wasmtime, so there is no
+`wasmtime` CLI in the image (it existed for the removed shell driver); `curl` and `jq` are
+gone too, because the host uses `ureq` and `serde_json`. `bash` stays — that is how model
+commands run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
+scripted session, a background job, a keyless session through the gateway, and the hardened
+flag set all run inside the container.
+
+## The credential gateway
+
+The model runs `bash -lc` in the sandbox, so anything that process can reach, the model can
+reach. That includes its environment: with `ORBIT_API_KEY` in it, one command —
+`env | grep ORBIT_API_KEY` — reads the key and, because the sandbox has network access,
+could send it anywhere. Dropping the variable is not a fix either: a process can read the
+environment of another process with the same uid through `/proc`, so the key has to leave
+the sandbox, not just its argv.
+
+So it does. `orbit-llm-gateway` is a second, small process that holds the key and shares
+only the agent's network namespace:
+
+| | agent container | gateway container |
+|---|---|---|
+| runs | `orbitd` (the loop, commands, sessions) | `orbit-llm-gateway` (HTTP forwarding) |
+| holds | processes, disk, budget | the provider key |
+| credentials | none (`ORBIT_LLM_PROXY=1`) | `ORBIT_API_KEY` or `ORBIT_GATEWAY_KEY_FILE` |
+| talks to the model | `POST 127.0.0.1:18990/v1/...` | the provider |
+
+The gateway is not in the action path. It adds `Authorization` (or `x-api-key` and
+`anthropic-version`), optionally injects `ORBIT_API_TAGS` into an OpenAI body, forwards the
+request, and returns the provider's status and body unchanged — a 429 stays a 429, because
+retrying is the agent's job and retrying in two places would double the wait. It has no
+allowlist, no rewriting and no approval step, and it never runs a command or reads a file.
+
+Settings live where they belong: model, base, retries and context limit are the agent's
+(`ORBIT_MODEL`, `ORBIT_LLM_PROXY`, `ORBIT_API_BASE`); the credential, style and tags are the
+gateway's.
+
+**What this does not fix.** The gateway shares the network namespace, so the same transport
+that reaches the provider also reaches the internet: command egress is still open. Closing
+it needs either a per-command network namespace (`unshare -n` is denied inside the container,
+measured) or a microVM platform that supplies egress control. It is listed as a limitation
+rather than implied to be solved.
+
+The gateway is also 25 offline checks of its own — see [Verification](#verification) — and
+the decisions, measurements and rejected alternatives are in
+[ADR 0003](docs/adr/0003-isolation-gateway.md).
 
 ## Development loop
 
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 196 offline checks: 59 protocol+loop, 85 host, 22 cli, 9 http, 21 llm
+make check        # 226 offline checks: 59 protocol+loop, 90 host, 22 cli, 9 http,
+                  # 21 llm, 25 gateway
 ```
 
 | what | when | cost |
@@ -428,7 +504,7 @@ $ORBIT_HOME/sessions/<id>/transcript.json   the messages sent to the model
                                              the model may rewrite it — edits stick)
 $ORBIT_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
                                             started, finished
-$ORBIT_HOME/sessions/<id>/log/              tool output, last command, jobs/<id>.out
+$ORBIT_HOME/sessions/<id>/log/              tool output, last command, tasks/<id>.out
 $ORBIT_HOME/sessions/<id>/.lock             flock: one owner at a time
 ```
 
@@ -493,17 +569,24 @@ kernel/src/protocol.mbt           typed action compilation and validation
 kernel/src/prompt.mbt             everything the model sees, ~450 words
 kernel/gen-agent/, kernel/gen/    wit-bindgen output (committed; make bindings re-applies)
 host/src/main.rs                  the CLI entry point
-host/src/cli.rs                   run / sessions / show / ship / adopt / doctor
-host/src/agent_host.rs            the five imports: process, batch process, disk, HTTP, meter
+host/src/cli.rs                   run / sessions / show / ship / adopt / models / doctor
+host/src/agent_host.rs            the imports: process, batch, stop_on, disk, HTTP, meter
+host/src/tasks.rs                 background tasks and sub-agents, one driver thread per tree
+host/src/llm.rs                   provider shapes, retries, error codes, context discovery
+host/src/reaper.rs                subreaper: adopt, sweep and reap what a command left behind
 host/src/kernel_host.rs           drives the kernel test fixture
 host/src/sessions.rs              session layout, meta.json, the per-session flock
 host/tests/concurrency.rs         regression: sessions overlap, one owner per session
+gateway/src/main.rs               the credential gateway: forwards model calls, holds the key
 tests/fixtures/                   the kernel component, built but never shipped
-tests/                            offline checks + the local mock OpenAI endpoint
+tests/                            offline checks + mock OpenAI endpoint and mock provider
+container/Containerfile           Alpine + static orbitd + gateway + the component
+container/entry.sh                waits for the gateway when keyless, then execs orbitd
+container/run.sh                  hardened two-container run: agent + credential sidecar
 tui/                              ratatui terminal UI (separate crate, not in the image)
 bench/                            deterministic tasks, two harness arms, a four-harness
                                   comparison, and the generated reports
-container/Containerfile           Alpine + static orbitd + the component (no wasmtime CLI)
+docs/adr/0003-isolation-gateway.md  why the key is outside the sandbox, and what was rejected
 docs/adr/                         the measurements and the decisions behind them
 docs/async-wasi.md                async WIT: what works, measured
 docs/async-architecture.md        what async changes, with measurements and stages
@@ -514,7 +597,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 201 checks, no key, no network, no container
+make check   # 226 checks: 201 runtime + 25 credential gateway
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -526,9 +609,9 @@ make check   # 201 checks, no key, no network, no container
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
-  command's whole process group is killed, and background jobs behave: handle returned
+  command's whole process group is killed, and background tasks behave: handle returned
   without blocking, poll/wait report the real state, the log carries output, `cancel` and the
-  per-job deadline kill the group, a session reclaims its jobs, an unknown id is an error,
+  per-task deadline kill the group, a session reclaims its tasks, an unknown id is an error,
   and the concurrency cap holds. A resumed session keeps its start time and accumulates
   its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
   in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
@@ -551,6 +634,14 @@ make check   # 201 checks, no key, no network, no container
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
   the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
   endpoint's context windows.
+- **25 credential-gateway checks**: the key is added by the gateway and absent from the
+  agent, an OpenAI body carries the injected tags, the Anthropic shape gets `x-api-key` and
+  a version header, a 429 is passed through rather than retried twice, an unreachable
+  provider is a 502 with no credential in the body, `/v1/models` is forwarded with the
+  credential, `/health` answers, an unknown path is a 404, a gateway with no key refuses to
+  start, a run with no key and no gateway fails with a message naming the alternative, the
+  same run completes through the gateway, and `doctor` says where the key lives without
+  printing it.
 - Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
@@ -665,21 +756,29 @@ The raw rows are in [bench/results.jsonl](bench/results.jsonl) and the generated
   per-session PID namespace would close this; it is not worth the plumbing yet, but it is a
   real containment gap rather than a hypothetical one.
 - **Shell backgrounding is not a lifecycle.** `nohup cmd &` inside a command has no owner, so
-  the next sweep takes it. That is deliberate — `jobs` is the managed way to keep work
-  running, with a handle, a log and a deadline — but it means a model that backgrounds work
-  with `&` will find it gone.
-- **`orbitd` is ~12 MB of Rust** (static musl), and the component is ~145 KB because it
+  the next sweep takes it. That is deliberate — the `task` action is the managed way to keep
+  work running, with a handle, a log and a deadline — but it means a model that backgrounds
+  work with `&` will find it gone.
+- **`orbitd` is 12.8 MB of Rust** (static musl), the gateway is 1.9 MB, and the component is 195 KB because it
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
   session would want a log-structured format.
-- **No retry budget for the model call itself.** A transient 5xx ends the run; the session
-  can be resumed, but the harness does not retry behind the model's back.
-- **Background jobs are process-local.** A job handle belongs to the process that spawned
-  it: after a restart or a `ship`/`adopt` the old id is a typed "unknown job", not a claim
+- **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with
+  backoff, honouring `Retry-After` and capped at 60 s (`ORBIT_LLM_RETRIES`, default 3), but
+  each process keeps its own count and its own ceiling: sub-agents do not share a budget.
+- **The sandbox has no egress policy.** The credential is outside it (see
+  [the gateway](#the-credential-gateway)), but the network is not: a command can still reach
+  the internet. `unshare -n` is denied inside the container, so closing this needs a
+  per-command namespace we cannot create or a microVM platform that provides one.
+- **The credential gateway is not in the action path, and must stay that way.** It was
+  rejected as a place to enforce command policy: that would put a decider between the model
+  and its machine, which is the one thing this design refuses to do.
+- **Background tasks are process-local.** A task handle belongs to the process that spawned
+  it: after a restart or a `ship`/`adopt` the old id is a typed "unknown task", not a claim
   that something is still running. Carry the work forward with `wait`/`cancel` before moving
   a session.
-- **Job logs grow with the session.** They are files under `log/jobs/`, not bounded in
-  memory; the model decides how much to read. Only the last 16 job records are kept.
+- **Task logs grow with the session.** They are files under `log/tasks/`, not bounded in
+  memory; the model decides how much to read. Only the last 16 task records are kept.
 - **The budget is per session.** Two processes have two ceilings; a shared fleet ceiling
   would need an external counter and was deliberately dropped with the shell runtime.
 
@@ -704,9 +803,14 @@ Done since the first release, and why it changed the shape of the project:
   when to wait or cancel; one driver thread serves the whole tree.
 - **a real-model smoke test** — `make smoke-model` runs one self-checking task against a
   real endpoint (skipped without a key); verified on a free model at the Nous Portal.
-- **background jobs** — a command can be started in the background; the model gets a handle
+- **background tasks** — a command can be started in the background; the model gets a handle
   and decides when to poll, wait or cancel, while the host owns the process and reclaims it
   at session end.
+- **the credential outside the sandbox** — a measurement showed the model could read
+  `ORBIT_API_KEY` from its own environment (`env`), and also from `/proc` after the variable
+  was dropped. The key moved to a gateway sidecar that shares only the network namespace, so
+  the container is a trust boundary again. 25 offline checks; see
+  [ADR 0003](docs/adr/0003-isolation-gateway.md).
 
 What is next, in order:
 
@@ -725,6 +829,13 @@ What is next, in order:
    "run four tasks" is four containers, plus an opt-in shared budget (an external counter)
    for the case where independent processes must respect one ceiling. The runtime does not
    grow a scheduler back for it.
-4. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
+4. **Command egress control.** The credential is out of the sandbox but the network is not,
+   and `unshare -n` is denied inside the container (measured). The two honest options are a
+   second, network-less executor container — which costs ~100 ms per command as an RPC
+   (measured) and puts a layer between the model and its machine — or a microVM platform
+   that supplies per-sandbox egress. Neither is taken yet; the gateway is where agent traffic
+   already converges, so it is the natural place to add a policy when one is chosen.
+5. **Verify the image on a tag**: the image job is manual/`v*`-only by design. It is now
    verified by hand (podman 5.8.2 on AlmaLinux 9: version, doctor, a scripted session, a
-   background job, 23.6 MB); a tag should exercise the same path in CI so it cannot rot.
+   background task, a keyless session through the gateway, and the hardened flag set); a tag
+   should exercise the same path in CI so it cannot rot.

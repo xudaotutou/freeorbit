@@ -1,3 +1,8 @@
+# The toolchains live in the user's home on a dev box and in an image elsewhere. Putting
+# the usual places on PATH here is what makes `make check` work from a plain shell; a
+# missing tool still fails loudly on the first recipe line that needs it.
+export PATH := $(HOME)/.moon/bin:$(HOME)/.local/bin:$(HOME)/.cargo/bin:$(PATH)
+
 MOON ?= moon
 WASMTOOLS ?= wasm-tools
 WITBINDGEN ?= wit-bindgen
@@ -13,7 +18,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model tui tui-test
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model tui tui-test gateway gateway-musl gateway-test run-hardened
 
 all: kernel
 
@@ -40,13 +45,14 @@ bindings:
 
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
-check: kernel
+check: kernel gateway
 	@if [ ! -x host/target/release/orbitd ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
 	@sh tests/run_tests.sh
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh
 	@sh tests/http_tests.sh
 	@sh tests/llm_tests.sh
+	@sh tests/gateway_tests.sh
 	@sh scripts/check_imports.sh
 
 test: kernel
@@ -94,13 +100,35 @@ host-test: kernel host
 	@sh tests/llm_tests.sh
 	cd host && cargo test --release --test concurrency
 
+# The credential gateway: it holds the provider key so the sandbox does not have to.
+# Small and dependency-light on purpose -- it forwards HTTP and decides nothing.
+gateway:
+	cd gateway && cargo build --release
+	@printf 'built gateway/target/release/orbit-llm-gateway (%s bytes)\n' \
+		"$$(wc -c < gateway/target/release/orbit-llm-gateway | tr -d ' ')"
+
+gateway-musl:
+	rustup target add $(MUSL_TARGET) >/dev/null
+	cd gateway && CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
+		cargo build --release --target $(MUSL_TARGET)
+	@printf 'built gateway/target/$(MUSL_TARGET)/release/orbit-llm-gateway (%s bytes, static)\n' \
+		"$$(wc -c < gateway/target/$(MUSL_TARGET)/release/orbit-llm-gateway | tr -d ' ')"
+
+gateway-test: gateway host
+	@sh tests/gateway_tests.sh
+
+# One session, credential outside the sandbox, hardened container. TASK=... WORKDIR=...
+run-hardened: host-musl gateway-musl
+	@IMAGE=$(IMAGE) WORKDIR=$(WORKDIR) TASK="$(TASK)" SESSION="$(SESSION)" \
+		sh container/run.sh "$(TASK)"
+
 # Run one task with the embedded runtime. WORKDIR is where the agent's commands run.
 WORKDIR ?= $(CURDIR)
 host-agent: host
 	@ORBIT_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) ORBIT_WORKDIR=$(WORKDIR) \
 		host/target/release/orbitd run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
-image: kernel
+image: kernel host-musl gateway-musl
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .
 
 clean:

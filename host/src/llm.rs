@@ -315,6 +315,10 @@ pub struct Client {
     pub style: Style,
     pub base: String,
     pub key: String,
+    /// True when a credential gateway holds the key: this process sends no credential and
+    /// lets the gateway add it. That is the whole point of the gateway, so the flag is
+    /// carried here rather than inferred at every call site.
+    pub keyless: bool,
     pub model: String,
     pub tags: Vec<String>,
     pub max_tokens: Option<u64>,
@@ -328,18 +332,44 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// `ORBIT_LLM_PROXY=1` means "a credential gateway holds the key". The agent then sends
+/// no `Authorization` header at all, and `ORBIT_API_BASE` points at the gateway.
+pub fn proxy_enabled() -> bool {
+    env("ORBIT_LLM_PROXY")
+        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("no"))
+        .unwrap_or(false)
+}
+
+/// Where model calls go when no base is configured: the gateway's address in proxy mode,
+/// the provider's otherwise.
+fn default_base(style: Style, keyless: bool) -> &'static str {
+    if keyless {
+        return "http://127.0.0.1:18990/v1";
+    }
+    match style {
+        Style::Anthropic => "https://api.anthropic.com/v1",
+        Style::OpenAi => "https://api.openai.com/v1",
+    }
+}
+
 impl Client {
     pub fn from_env() -> Result<Self, String> {
-        let key = env("ORBIT_API_KEY").ok_or_else(|| "ORBIT_API_KEY is not set".to_string())?;
-        let base_default = match env("ORBIT_API_STYLE").as_deref() {
-            Some("anthropic") => "https://api.anthropic.com/v1",
-            _ => "https://api.openai.com/v1",
+        let keyless = proxy_enabled();
+        let key = match (env("ORBIT_API_KEY"), keyless) {
+            (Some(key), _) => key,
+            // No key in this process is the point of the gateway.
+            (None, true) => String::new(),
+            (None, false) => {
+                return Err("ORBIT_API_KEY is not set (or set ORBIT_LLM_PROXY=1 to use a \
+                     credential gateway that holds it)"
+                    .to_string())
+            }
         };
-        let base = env("ORBIT_API_BASE").unwrap_or_else(|| base_default.to_string());
         let style = match env("ORBIT_API_STYLE").as_deref() {
             Some("anthropic") => Style::Anthropic,
             Some("openai") => Style::OpenAi,
             _ => {
+                let base = env("ORBIT_API_BASE").unwrap_or_default();
                 if base.contains("anthropic") {
                     Style::Anthropic
                 } else {
@@ -347,19 +377,27 @@ impl Client {
                 }
             }
         };
-        let tags = env("ORBIT_API_TAGS")
-            .map(|t| {
-                t.split(',')
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(|t| t.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let base = env("ORBIT_API_BASE")
+            .unwrap_or_else(|| default_base(style, keyless).to_string());
+        // The gateway injects the tags, so the agent must not send a second copy.
+        let tags = if keyless {
+            Vec::new()
+        } else {
+            env("ORBIT_API_TAGS")
+                .map(|t| {
+                    t.split(',')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(|t| t.to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         Ok(Self {
             style,
             base: base.trim_end_matches('/').to_string(),
             key,
+            keyless,
             model: env("ORBIT_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_string()),
             tags,
             max_tokens: env("ORBIT_MAX_TOKENS").and_then(|v| v.parse().ok()),
@@ -475,12 +513,16 @@ impl Client {
         let mut req = ureq::post(&self.endpoint())
             .set("content-type", "application/json")
             .timeout(Duration::from_secs(300));
-        req = match self.style {
-            Style::OpenAi => req.set("Authorization", &format!("Bearer {}", self.key)),
-            Style::Anthropic => req
-                .set("x-api-key", &self.key)
-                .set("anthropic-version", &self.anthropic_version),
-        };
+        // In proxy mode the credential is the gateway's: sending an empty one would turn a
+        // working request into a 401.
+        if !self.keyless {
+            req = match self.style {
+                Style::OpenAi => req.set("Authorization", &format!("Bearer {}", self.key)),
+                Style::Anthropic => req
+                    .set("x-api-key", &self.key)
+                    .set("anthropic-version", &self.anthropic_version),
+            };
+        }
         match req.send_string(&body.to_string()) {
             Ok(response) => {
                 let text = response
@@ -560,10 +602,13 @@ pub struct ModelInfo {
 pub fn list_models(client_base: &str, key: &str, style: Style) -> Result<Vec<ModelInfo>, String> {
     let url = format!("{}/models", client_base.trim_end_matches('/'));
     let mut req = ureq::get(&url).timeout(Duration::from_secs(20));
-    req = match style {
-        Style::OpenAi => req.set("Authorization", &format!("Bearer {key}")),
-        Style::Anthropic => req.set("x-api-key", key).set("anthropic-version", "2023-06-01"),
-    };
+    // An empty key means a gateway holds it: ask without a credential and let it add one.
+    if !key.is_empty() {
+        req = match style {
+            Style::OpenAi => req.set("Authorization", &format!("Bearer {key}")),
+            Style::Anthropic => req.set("x-api-key", key).set("anthropic-version", "2023-06-01"),
+        };
+    }
     let text = req
         .call()
         .map_err(|e| format!("{e}"))?
@@ -609,14 +654,14 @@ pub fn resolve_context_limit() -> u64 {
                 let base = env("ORBIT_API_BASE").unwrap_or_default();
                 if base.contains("anthropic") { Style::Anthropic } else { Style::OpenAi }
             });
-        let base = env("ORBIT_API_BASE").unwrap_or_else(|| match style {
-            Style::Anthropic => "https://api.anthropic.com/v1".to_string(),
-            Style::OpenAi => "https://api.openai.com/v1".to_string(),
-        });
+        let base = env("ORBIT_API_BASE")
+            .unwrap_or_else(|| default_base(style, proxy_enabled()).to_string());
         let model = env("ORBIT_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_string());
-        match env("ORBIT_API_KEY") {
-            Some(key) => context_limit_for(&base, &key, style, &model).unwrap_or(128_000),
-            None => 128_000,
+        // Asking costs a round trip; with neither a key nor a gateway there is no one to ask.
+        match (env("ORBIT_API_KEY"), proxy_enabled()) {
+            (Some(key), _) => context_limit_for(&base, &key, style, &model).unwrap_or(128_000),
+            (None, true) => context_limit_for(&base, "", style, &model).unwrap_or(128_000),
+            (None, false) => 128_000,
         }
     })
 }
