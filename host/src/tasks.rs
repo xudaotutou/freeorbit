@@ -191,10 +191,18 @@ impl Tasks {
         }
         // Anything still mid-flight was cut off by the process ending.
         for entry in entries.values_mut() {
-            if !is_terminal(&entry.state) {
-                entry.state = abi::TaskState::Failed(
-                    "the session process stopped before this task finished".to_string(),
-                );
+            if is_terminal(&entry.state) {
+                continue;
+            }
+            entry.state = abi::TaskState::Failed(
+                "the session process stopped before this task finished".to_string(),
+            );
+            // A sub-agent's own meta.json is the file a person reads when asking what that
+            // agent was doing. Leave it saying "running" and the answer is a lie too.
+            if matches!(entry.kind, abi::TaskKind::Agent) {
+                if let Some(root) = self.session_root() {
+                    record_agent_meta(&root.join(&entry.at), &entry.state.clone());
+                }
             }
         }
         // Keep the most recent records only, exactly like the live table does.
@@ -211,6 +219,17 @@ impl Tasks {
             }
         }
         self.table.next.store(highest.saturating_add(1).max(1), Ordering::Relaxed);
+    }
+
+    /// The session directory the ledger belongs to (`<session>/log/tasks/index.jsonl`).
+    fn session_root(&self) -> Option<PathBuf> {
+        Some(
+            self.ledger
+                .parent()?
+                .parent()?
+                .parent()?
+                .to_path_buf(),
+        )
     }
 
     /// Append one ledger line. Best effort: a task's result must not be lost because the

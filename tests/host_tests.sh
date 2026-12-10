@@ -599,6 +599,39 @@ check "cancelling a just-spawned sub-agent reports the cancel" "yes" \
 check "the cancelled sub-agent records that it was cancelled" "cancelled" \
   "$(jq -r '.status' "$workc2/.orbit/sessions/c2/agents/agent-1/meta.json" 2>/dev/null || echo missing)"
 
+# ---- a sub-agent cut off by a crash stops claiming to be running --------------------
+# The child's own meta.json is what a person reads when asking what that agent was doing.
+# A crashed parent used to leave it saying "running" for good.
+worksc=$TMP/worksc && mkdir -p "$worksc"
+cat > "$TMP/mocksc.txt" <<'MOCK'
+@key=kid {"action":"exec","shell":"echo $$ > k.pid; exec sleep 51","timeout_s":120}
+@key=kid {"action":"done","summary":"never"}
+@key=parent3 {"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":null}
+@key=parent3 {"action":"exec","shell":"echo $$ > f.pid; exec sleep 47","timeout_s":60}
+@key=parent3 {"action":"done","summary":"never"}
+MOCK
+cat > "$TMP/mocksc2.txt" <<'MOCK'
+@key=parent4 {"action":"done","summary":"asked after the crash"}
+MOCK
+(cd "$worksc" && ORBIT_MOCK="$TMP/mocksc.txt" ORBIT_HOME="$worksc/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --allow-subagents --session sc parent3 \
+  > /dev/null 2>&1) &
+sc_pid=$!
+i=0
+while [ $i -lt 200 ] && [ ! -f "$worksc/.orbit/sessions/sc/agents/agent-1/meta.json" ]; do
+  i=$((i + 1)); sleep 0.05
+done
+sleep 0.4
+kill -9 "$sc_pid" 2>/dev/null || true
+wait "$sc_pid" 2>/dev/null || true
+kill -9 "$(cat "$worksc/k.pid" 2>/dev/null || echo 0)" 2>/dev/null || true
+kill -9 "$(cat "$worksc/f.pid" 2>/dev/null || echo 0)" 2>/dev/null || true
+(cd "$worksc" && ORBIT_MOCK="$TMP/mocksc2.txt" ORBIT_HOME="$worksc/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --allow-subagents --session sc parent4 \
+  > /dev/null 2>&1)
+check "a sub-agent cut off by a crash stops saying it is running" "failed" \
+  "$(jq -r '.status' "$worksc/.orbit/sessions/sc/agents/agent-1/meta.json" 2>/dev/null || echo missing)"
+
 # the concurrent-job cap holds
 workcap=$TMP/workcap && mkdir -p "$workcap"
 i=1

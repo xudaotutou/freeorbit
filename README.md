@@ -433,7 +433,7 @@ the decisions, measurements and rejected alternatives are in
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 230 offline checks: 59 protocol+loop, 94 host, 22 cli, 9 http,
+make check        # 231 offline checks: 59 protocol+loop, 95 host, 22 cli, 9 http,
                   # 21 llm, 25 gateway
 ```
 
@@ -599,7 +599,7 @@ docs/async-architecture.md        what async changes, with measurements and stag
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 230 checks: 205 runtime + 25 credential gateway
+make check   # 231 checks: 206 runtime + 25 credential gateway
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -607,7 +607,7 @@ make check   # 230 checks: 205 runtime + 25 credential gateway
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **94 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+- **95 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
   transcript the guest keeps, a prose reply is rejected inside the loop and the loop
   continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
   of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
