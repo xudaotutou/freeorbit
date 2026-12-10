@@ -34,11 +34,13 @@ podman run --rm -it --userns=keep-id \
 ```
 
 Passing `-e ORBIT_API_KEY` to the agent container still works and is **discouraged**: the
-model's own commands can read that variable, and one command that prints its environment
-publishes the key. See [ADR 0003](adr/0003-isolation-gateway.md) for the measurement
-and for the alternatives that were rejected. Where the key is must be verifiable, not
-assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` or
-`credential: key in this process`.
+model's own commands run as the same uid, so they read that variable either way — inherited,
+or from `/proc/<pid>/environ` of the host process. Clearing the child's environment does not
+help, because the parent's is still readable (measured; see
+[ADR 0003](adr/0003-isolation-gateway.md)). Where the key is must be verifiable, not
+assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` when a gateway
+holds it, and `credential: key in this process` plus a warning naming both routes to it when
+it is in the run's own environment.
 
 The image is Alpine + two **statically linked** Rust binaries + the component: **25.8 MB**
 (23.6 MB before the gateway), and it runs as UID 1000 with no daemon inside. `orbitd`

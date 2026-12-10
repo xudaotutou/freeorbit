@@ -5,7 +5,7 @@
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 272 offline checks: 59 protocol+loop, 95 host, 26 cli, 9 http,
+make check        # 276 offline checks: 59 protocol+loop, 95 host, 30 cli, 9 http,
                   # 21 llm, 27 gateway, 19 deploy manifests, 16 workspace hygiene
 ```
 
@@ -30,7 +30,7 @@ make host-musl    # the static musl binary that ships
 make gateway      # the credential gateway (small, no wasmtime)
 make gateway      # static MoonBit gateway for the image (needs gcc + ar)
 make bindings     # regenerate kernel/gen + kernel/gen-agent after editing the WIT
-make image        # Alpine image: static orbitd + gateway + the component (25.8 MB)
+make image        # Alpine image: static orbitd + gateway + the component (26.5 MB)
 make tui          # the terminal UI (separate crate, not in the image)
 make smoke-model  # one task against a real endpoint; skips unless ORBIT_API_KEY is set
 ```

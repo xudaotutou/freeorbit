@@ -381,18 +381,28 @@ async fn doctor() -> Result<()> {
     let rt = runtime(false)?;
     println!("protocol:  {}", rt.version().await?);
     if let Ok(client) = crate::llm::Client::from_env() {
-        let credential = if client.keyless {
-            "no key here (credential gateway)"
-        } else {
-            "key in this process"
-        };
         println!(
             "model:     {} via {} ({})",
             client.model,
             client.style.as_str(),
             client.base
         );
-        println!("credential: {credential}");
+        if client.keyless {
+            println!("credential: no key here (credential gateway)");
+        } else {
+            // Be specific about what this mode means: the model's own commands run as the
+            // same uid, so they can read this process's environment — inherited, and via
+            // /proc/<pid>/environ. Clearing the child's environment would not help.
+            println!("credential: key in this process");
+            println!(
+                "           warning: the model's commands run as the same uid and can read \
+                 this environment (inherited, and /proc/<pid>/environ)."
+            );
+            println!(
+                "           for anything but development, use the credential gateway \
+                 (deploy/compose.yaml or container/run.sh)."
+            );
+        }
         println!("context:   {} tokens", crate::llm::resolve_context_limit());
     } else {
         println!("model:     (no ORBIT_API_KEY and no gateway; mock runs only)");

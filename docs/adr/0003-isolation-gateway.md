@@ -71,7 +71,7 @@ agent container (uid 1000, cap-drop ALL)     gateway sidecar (--network=containe
 
 | Alternative | Why not |
 |---|---|
-| `env_clear()` on every command | Keeps the key in the sandbox's memory, where `/proc/<pid>/environ` (same uid) and any core dump can reach it. It is now done as defence in depth, not as the fix. |
+| `env_clear()` on every command | It clears only the child's inherited copy, and the model then reads the parent's instead. Measured, with the key in `orbitd`'s own environment: `tr '\0' '\n' < /proc/$PPID/environ \| grep -c '^ORBIT_API_KEY='` → `1`. **Not implemented**, because it buys nothing: `/proc/<pid>/environ` is world-readable to the owning uid, so the child's environment is not the secret. What works is keeping the key in a different uid entirely — which is the gateway. |
 | Per-command uid separation | Needs a mapped root inside the container, i.e. dropping `--userns=keep-id`, plus `SETUID`/`SETGID`/`CHOWN`/`DAC_OVERRIDE`/`KILL`. Measured to work, kept as an option for rootful deployments, rejected as the default. |
 | Per-command network namespace | `unshare -n` is EPERM in the container, even as root. |
 | Splitting the executor out of the agent (agent in one container, commands in another) | The command becomes an RPC: `podman exec` costs +96 ms per command (164 ms vs 68 ms measured) and killing the client leaves the container's process alive (measured). It also puts a policy layer between the model and its machine. That is an architecture change, not a boundary fix; see the loop-outside discussion. |
@@ -94,7 +94,7 @@ agent container (uid 1000, cap-drop ALL)     gateway sidecar (--network=containe
   microVM platform that supplies egress control. This is documented as a limitation, not
   hidden.
 - **The image grows by the gateway binary** (a static build from MoonBit native, 2.6 MB)
-  and one entry script: 23.6 MB → ~26 MB. The binary links OpenSSL statically because
+  and one entry script: 23.6 MB → 26.5 MB (measured with podman on AlmaLinux 9). The binary links OpenSSL statically because
   that is how MoonBit's native TLS works; there is no libc or libssl dependency at runtime.
 - **The old mode still works** (key in the environment) and is marked discouraged; the
   container recipe uses the gateway and the hardened flags by default.

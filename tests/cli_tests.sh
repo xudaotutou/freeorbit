@@ -132,6 +132,33 @@ check "prompt comes from the component" "yes" \
 check "version names the kernel" "yes" \
   "$("$ORBITD" version 2>/dev/null | grep -q 'freeorbit-kernel' && echo yes || echo no)"
 
+# ---- doctor tells the truth about where the credential is --------------------------
+# These two lines are the difference between "the key is somewhere" and "the model's own
+# commands can read it": the diagnostic has to say which situation a run is in.
+dirty=$(cd "$node1" && ORBIT_API_KEY=sk-test-value ORBIT_MODEL=m "$ORBITD" doctor 2>/dev/null)
+case $dirty in
+  *'credential: key in this process'*)
+    ok "doctor reports a key held by this process" ;;
+  *) bad "doctor did not report the key: $(printf '%s' "$dirty" | grep credential)" ;;
+esac
+case $dirty in
+  *"model's commands"*'can read'*/proc/*)
+    ok "doctor warns that the model can read this environment" ;;
+  *) bad "doctor did not warn about the exposure: $(printf '%s' "$dirty" | grep warning)" ;;
+esac
+
+clean=$(cd "$node1" && ORBIT_LLM_PROXY=1 ORBIT_MODEL=m "$ORBITD" doctor 2>/dev/null)
+case $clean in
+  *'credential: no key here (credential gateway)'*)
+    ok "doctor reports gateway mode as keyless" ;;
+  *) bad "doctor did not report gateway mode: $(printf '%s' "$clean" | grep credential)" ;;
+esac
+case $clean in
+  *"model's commands"*)
+    bad "gateway mode claims an exposure it does not have" ;;
+  *) ok "gateway mode prints no exposure warning" ;;
+esac
+
 # ---- the kernel fixture is still drivable ---------------------------------------------
 check "kernel step compiles a command" "exec" \
   "$("$ORBITD" kernel step 1 10 1000 '{"action":"exec","shell":"ls","timeout_s":5}' | jq -r .action)"
