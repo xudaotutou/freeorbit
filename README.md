@@ -381,12 +381,12 @@ and for the alternatives that were rejected. Where the key is must be verifiable
 assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` or
 `credential: key in this process`.
 
-The image is Alpine + two **statically linked** Rust binaries + the component: **25.8 MB** (was 23.6 MB before the gateway),
-and it runs as UID 1000 with no daemon inside. `orbitd` embeds wasmtime, so there is no
-`wasmtime` CLI in the image (it existed for the removed shell driver); `curl` and `jq` are
-gone too, because the host uses `ureq` and `serde_json`. `bash` stays — that is how model
+The image is Alpine + two **statically linked** Rust binaries + the component: **25.8 MB**
+(23.6 MB before the gateway), and it runs as UID 1000 with no daemon inside. `orbitd`
+embeds wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed
+shell driver); `curl` and `jq` are gone too, because the host uses `ureq` and `serde_json`. `bash` stays — that is how model
 commands run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
-scripted session, a background job, a keyless session through the gateway, and the hardened
+scripted session, a background task, a keyless session through the gateway, and the hardened
 flag set all run inside the container.
 
 ## The credential gateway
@@ -691,7 +691,7 @@ cost; the mechanism is the fixed cutoff, not the model.
 Runtime overhead, same host, scripted model (so it measures the runtime): 323 ms from
 process start to the first model call, 42 ms per command — of which 41 ms is `bash -lc`
 itself on this host, so the runtime's own share is about 1 ms — 30.9 MB resident per
-session, 23.6 MB image, 1.15 s container start.
+session, 25.8 MB image (the gateway added 2.2 MB), 1.15 s container start.
 
 **Cross-harness comparison.** The same six tasks, the same model
 (`deepseek/deepseek-v4.1-flash`, the cheapest model on the catalog) and the same verifiers,
