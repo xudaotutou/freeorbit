@@ -35,4 +35,13 @@ if [ "${ORBIT_LLM_PROXY:-}" = "1" ]; then
   fi
 fi
 
+# A one-shot deployment needs a way to see that the session ended: the gateway sidecar
+# exits when this file appears, so a Pod or a compose stack can finish by itself.
+if [ -n "${ORBIT_DONE_FILE:-}" ]; then
+  orbitd "$@"
+  code=$?
+  : > "$ORBIT_DONE_FILE" 2>/dev/null || true
+  exit $code
+fi
+
 exec orbitd "$@"

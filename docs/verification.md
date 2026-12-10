@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 231 checks: 206 runtime + 25 credential gateway
+make check   # 252 checks: 206 runtime + 27 credential gateway + 19 deployment
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -42,14 +42,19 @@ make check   # 231 checks: 206 runtime + 25 credential gateway
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
   the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
   endpoint's context windows.
-- **25 credential-gateway checks**: the key is added by the gateway and absent from the
+- **19 deployment checks**: the manifests agree with the runtime — the key is in the
+  gateway and never in the agent, the agent is keyless, the done-file handshake is on both
+  sides with one shared volume, every container drops all capabilities, and no literal key
+  is committed.
+- **27 credential-gateway checks**: the key is added by the gateway and absent from the
   agent, an OpenAI body carries the injected tags, the Anthropic shape gets `x-api-key` and
   a version header, a 429 is passed through rather than retried twice, an unreachable
   provider is a 502 with no credential in the body, `/v1/models` is forwarded with the
   credential, `/health` answers, an unknown path is a 404, a gateway with no key refuses to
   start, a run with no key and no gateway fails with a message naming the alternative, the
-  same run completes through the gateway, and `doctor` says where the key lives without
-  printing it.
+  same run completes through the gateway, `doctor` says where the key lives without printing
+  it, and a one-shot deployment can finish: the gateway exits when the session's done file
+  appears instead of serving forever.
 - Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session

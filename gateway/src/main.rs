@@ -17,6 +17,8 @@
 //!   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
 //!   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
 //!   ORBIT_GATEWAY_UPSTREAM_TIMEOUT            seconds, default 340
+//!   ORBIT_GATEWAY_EXIT_FILE                   exit when this file appears (one session
+//!                                             per Pod: the gateway must not outlive it)
 //!
 //! Contract:
 //!   POST /v1/chat/completions, POST /v1/messages, GET /v1/models  -> forwarded
@@ -54,6 +56,9 @@ struct Config {
     tags: Vec<String>,
     anthropic_version: String,
     timeout: Duration,
+    /// Exit once this file exists. A sidecar that lives forever turns every one-shot Pod
+    /// into a Pod that never completes, so the agent's end has to be visible to it.
+    exit_file: Option<std::path::PathBuf>,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -115,6 +120,7 @@ fn load_config() -> Result<(Config, String), String> {
             anthropic_version: env("ORBIT_ANTHROPIC_VERSION")
                 .unwrap_or_else(|| "2023-06-01".to_string()),
             timeout: Duration::from_secs(timeout),
+            exit_file: env("ORBIT_GATEWAY_EXIT_FILE").map(std::path::PathBuf::from),
         },
         listen,
     ))
@@ -425,6 +431,19 @@ fn main() {
     );
     let _ = std::io::stdout().flush();
 
+    // A one-shot deployment must be able to finish: the agent writes its done file when the
+    // session ends, and the gateway leaves right after it.
+    if let Some(path) = cfg.exit_file.clone() {
+        std::thread::spawn(move || loop {
+            if path.exists() {
+                println!("orbit-llm-gateway: the session ended, exiting");
+                let _ = std::io::stdout().flush();
+                std::process::exit(0);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        });
+    }
+
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
@@ -448,6 +467,7 @@ mod tests {
             tags,
             anthropic_version: "2023-06-01".to_string(),
             timeout: Duration::from_secs(5),
+            exit_file: None,
         }
     }
 

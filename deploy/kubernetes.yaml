@@ -1,0 +1,126 @@
+# FreeOrbit on Kubernetes: one session = one Pod with two containers.
+#
+#   gateway  holds the provider key and forwards model calls
+#   agent    runs the model loop and the model's `bash -lc` commands
+#
+# Containers in a Pod share a network namespace, which is the arrangement
+# container/run.sh builds with podman: the agent reaches the gateway on 127.0.0.1 and has
+# no address of its own.
+#
+# This is a Pod, not a Job, on purpose: a Pod is the one kind that both `kubectl apply` and
+# `podman play kube` accept, so the same file can be tried without a cluster. For completion
+# tracking, retries and a hard deadline on a real cluster, wrap this Pod spec in a Job — see
+# docs/deploy.md.
+#
+# On Kubernetes:
+#   kubectl create secret generic freeorbit-credentials --from-literal=api-key="$ORBIT_API_KEY"
+#   kubectl apply -f deploy/kubernetes.yaml
+#   kubectl logs -f freeorbit-session -c agent
+#
+# Without a cluster, with podman (there is no kubectl, so the key comes from deploy/secret.yaml):
+#   sed "s|REPLACE_ME|$ORBIT_API_KEY|" deploy/secret.yaml > /tmp/orbit-secret.yaml
+#   podman secret create freeorbit-credentials /tmp/orbit-secret.yaml
+#   rm -f /tmp/orbit-secret.yaml
+#   podman play kube deploy/kubernetes.yaml
+#   podman logs -f freeorbit-session-agent
+#
+# The image must be reachable: push it to a registry, or with kind load it locally
+# (`kind load docker-image freeorbit:dev`); `podman play kube` uses the local image directly.
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: freeorbit-session
+  labels:
+    app: freeorbit
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    # emptyDir volumes are handed to this group, so uid 1000 can write the workspace.
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: gateway
+      # `make image` builds freeorbit:dev; push it under your own tag instead.
+      image: freeorbit:dev
+      imagePullPolicy: IfNotPresent
+      command: ["/usr/local/bin/orbit-llm-gateway"]
+      env:
+        - name: ORBIT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: freeorbit-credentials
+              key: api-key
+        - name: ORBIT_API_BASE
+          value: "https://api.openai.com/v1"
+        - name: ORBIT_API_STYLE
+          value: "openai"
+        - name: ORBIT_GATEWAY_LISTEN
+          value: "127.0.0.1:18990"
+        # The agent writes this file when the session ends, and the gateway leaves with it:
+        # without that handshake a one-shot Pod would never reach Succeeded.
+        - name: ORBIT_GATEWAY_EXIT_FILE
+          value: "/session/agent.done"
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: { cpu: "50m", memory: "32Mi" }
+        limits: { cpu: "250m", memory: "128Mi" }
+      volumeMounts:
+        - { name: tmp, mountPath: /tmp }
+        - { name: session, mountPath: /session }
+
+    - name: agent
+      image: freeorbit:dev
+      imagePullPolicy: IfNotPresent
+      # The image entrypoint waits for the gateway, then execs orbitd with these arguments.
+      # Edit the task text here; everything else is environment.
+      args: ["run", "inspect this repository and write a short report to REPORT.md"]
+      env:
+        - name: ORBIT_LLM_PROXY
+          value: "1"
+        - name: ORBIT_API_BASE
+          value: "http://127.0.0.1:18990/v1"
+        - name: ORBIT_API_STYLE
+          value: "openai"
+        - name: ORBIT_MODEL
+          value: "gpt-4o-mini"
+        - name: ORBIT_HOME
+          value: "/work/.orbit"
+        - name: ORBIT_WORKDIR
+          value: "/work"
+        # Ceilings. Delete a line to leave that knob open.
+        - { name: ORBIT_MAX_TURNS, value: "60" }
+        - { name: ORBIT_MAX_COST, value: "2000000" }   # micro-dollars: $2
+        - { name: ORBIT_PRICE_IN, value: "0.15" }
+        - { name: ORBIT_PRICE_OUT, value: "0.60" }
+        - { name: ORBIT_DONE_FILE, value: "/session/agent.done" }
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: { cpu: "250m", memory: "256Mi" }
+        limits: { cpu: "2", memory: "2Gi" }
+      volumeMounts:
+        - { name: workspace, mountPath: /work }
+        - { name: tmp, mountPath: /tmp }
+        - { name: session, mountPath: /session }
+
+  volumes:
+    # Swap emptyDir for a PersistentVolumeClaim to keep the workspace after the Pod is gone.
+    - name: workspace
+      emptyDir: {}
+    - name: tmp
+      emptyDir: {}
+    # The two containers' handshake, not part of the workspace.
+    - name: session
+      emptyDir: {}

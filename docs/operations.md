@@ -2,6 +2,9 @@
 
 ## Running in a container
 
+For a deployment — Compose, Kubernetes, or podman without a cluster — see
+[deploy](deploy.md). This section is the same arrangement, spelled out as flags.
+
 In a rootless container, with the credential outside the sandbox:
 
 ```bash

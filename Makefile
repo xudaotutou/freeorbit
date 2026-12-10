@@ -53,6 +53,7 @@ check: kernel gateway
 	@sh tests/http_tests.sh
 	@sh tests/llm_tests.sh
 	@sh tests/gateway_tests.sh
+	@sh tests/deploy_tests.sh
 	@sh scripts/check_imports.sh
 
 test: kernel

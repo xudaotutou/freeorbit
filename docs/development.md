@@ -5,8 +5,8 @@
 Keep the loop local and cheap; CI is a gate, not a build farm.
 
 ```bash
-make check        # 231 offline checks: 59 protocol+loop, 95 host, 22 cli, 9 http,
-                  # 21 llm, 25 gateway
+make check        # 252 offline checks: 59 protocol+loop, 95 host, 22 cli, 9 http,
+                  # 21 llm, 27 gateway, 19 deployment manifests
 ```
 
 | what | when | cost |

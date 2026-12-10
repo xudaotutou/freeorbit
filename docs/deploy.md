@@ -1,0 +1,177 @@
+# Deploying FreeOrbit
+
+One session is one **process pair**: the runtime (`orbitd`, which runs the model loop) and
+the credential gateway (`orbit-llm-gateway`, which holds the key). They share a network
+namespace and nothing else. Several sessions are several pairs — the runtime has no
+scheduler, so a deployment is a loop over pairs, not a service with a queue.
+
+Two manifests ship with the repository:
+
+| file | runs where | verified how |
+|---|---|---|
+| [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: the task completed, its file landed in the host workspace |
+| [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
+| [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the API key | never committed filled in |
+
+`make check` re-checks the manifests against the runtime on every run (19 checks: the key
+stays in the gateway, the handshake is on both sides, capabilities are dropped everywhere),
+so they cannot silently drift.
+
+Neither manifest was applied to a real Kubernetes cluster in this environment; the pod
+manifest was exercised through `podman play kube`, which consumes the same Pod spec.
+
+## Prerequisites
+
+```bash
+make image                     # ~2 minutes: musl binaries + Alpine image, 25.8 MB
+export ORBIT_API_KEY=sk-...    # the key never enters the agent container
+export ORBIT_MODEL=gpt-4o-mini
+```
+
+The image has to exist where the runtime looks for it: locally for Compose and
+`podman play kube` (`make image` builds `freeorbit:dev`, which both manifests use by
+default), in a registry or loaded with `kind load docker-image` for a cluster — in that case
+change the two `image:` lines to your tag.
+
+## Compose: one host, one session
+
+From the repository root:
+
+```bash
+mkdir -p workspace
+docker compose -f deploy/compose.yaml up
+```
+
+That is the whole deployment. It ends by itself: the agent writes `/session/agent.done`
+when its session finishes, and the gateway — which serves forever otherwise — exits when it
+sees that file. To get the session's exit code as the command's exit code (for scripts):
+
+```bash
+docker compose -f deploy/compose.yaml up --abort-on-container-exit --exit-code-from agent
+```
+
+What each service is:
+
+| service | holds | network |
+|---|---|---|
+| `gateway` | `ORBIT_API_KEY`; listens on `127.0.0.1:18990` | its own address on the compose network |
+| `agent` | the model loop and the model's `bash -lc` commands; no key | joins the gateway's namespace, so loopback only |
+
+Knobs, all environment variables on the `up` line:
+
+| variable | meaning | default |
+|---|---|---|
+| `ORBIT_TASK` | the task text | "say hello and write it to hello.txt" |
+| `WORKDIR` | host directory mounted at `/work` | `./workspace` (relative to `deploy/`) |
+| `ORBIT_MODEL` | model id | `gpt-4o-mini` |
+| `ORBIT_API_BASE`, `ORBIT_API_STYLE` | provider base and shape (`openai`/`anthropic`) | OpenAI |
+| `ORBIT_MAX_TURNS`, `ORBIT_MAX_COST` | ceilings; `ORBIT_MAX_COST` is micro-dollars | unset |
+| `AGENT_MEMORY`, `AGENT_CPUS` | container ceilings | `1g`, `1` |
+| `FREEORBIT_IMAGE` | image tag to run | `freeorbit:dev` |
+
+`podman` instead of Docker: the file works through the Docker-compatible API, e.g.
+`DOCKER_HOST=unix:///run/podman/podman.sock docker compose -f deploy/compose.yaml up`
+(this is how it was verified). `podman-compose` is not tested.
+
+### Where the results are
+
+- the session's exit code (and its one-line summary on stdout),
+- `workspace/.orbit/sessions/<id>/` on the host: `transcript.json`, `meta.json`,
+  `log/tasks/index.jsonl`, and whatever the model wrote into `workspace/`,
+- `orbitd sessions` / `orbitd show <id>` against that `ORBIT_HOME`.
+
+## Kubernetes: one session, one Pod
+
+The Pod has the same two containers. Containers in a Pod share a network namespace, which
+is exactly what the gateway arrangement needs.
+
+```bash
+# 1. make the image reachable by the cluster
+docker tag freeorbit:dev registry.example.com/freeorbit:0.9.0
+docker push registry.example.com/freeorbit:0.9.0
+#    or, with kind:
+#    kind load docker-image freeorbit:dev
+#    then edit both `image:` lines in deploy/kubernetes.yaml
+
+# 2. the key, once
+kubectl create secret generic freeorbit-credentials \
+  --from-literal=api-key="$ORBIT_API_KEY"
+
+# 3. run one session
+kubectl apply -f deploy/kubernetes.yaml
+kubectl logs -f freeorbit-session -c agent
+```
+
+The Pod reaches `Succeeded` on its own: the agent writes `/session/agent.done` (an
+`emptyDir` shared by the two containers) and the gateway exits when it appears. Without
+that handshake a sidecar that serves forever would keep the Pod `Running` after the session
+had finished.
+
+Getting the work out:
+
+```bash
+kubectl cp freeorbit-session:/work ./session-output -c agent
+kubectl logs freeorbit-session -c gateway        # the gateway's own errors, if any
+```
+
+Keeping it beyond the Pod: replace the `workspace` `emptyDir` with a `PersistentVolumeClaim`
+(the manifest has the two lines to swap). For the memory ceiling, `emptyDir: { medium:
+Memory }` if you prefer tmpfs semantics.
+
+### As a Job instead of a bare Pod
+
+A bare Pod is the one kind both `kubectl apply` and `podman play kube` accept. On a real
+cluster you probably want a Job for completion tracking, retries and a deadline:
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: freeorbit-session
+spec:
+  backoffLimit: 0            # every retry spends tokens; retry only known-transient failures
+  activeDeadlineSeconds: 1800
+  template: <the Pod spec from deploy/kubernetes.yaml without its metadata>
+```
+
+A Job finishes when every container terminates, which is why the done-file handshake above
+matters here too.
+
+## podman, no cluster
+
+Two ways, both supported:
+
+```bash
+# the imperative one: it builds the same two containers with the same flags
+ORBIT_API_KEY=... ./container/run.sh "inspect this repository"
+
+# the kube one: the same manifest, no cluster
+sed "s|REPLACE_ME|$ORBIT_API_KEY|" deploy/secret.yaml > /tmp/freeorbit-secret.yaml
+podman secret create freeorbit-credentials /tmp/freeorbit-secret.yaml
+podman play kube deploy/kubernetes.yaml
+podman logs freeorbit-session-agent
+podman play kube --down deploy/kubernetes.yaml
+```
+
+Podman needs the key as a Kubernetes `Secret` object, which is why `deploy/secret.yaml`
+exists; `kubectl create secret` is not available without a cluster.
+
+## What a deployment does not give you
+
+- **Command egress is open.** The agent's container has a network so that the gateway (in the
+  same namespace) can reach the provider; a model command can reach the same network. See
+  [limitations](limitations.md) and [ADR 0004](adr/0004-execution-boundary.md).
+- **The kernel is shared.** This is a container boundary, not a VM boundary.
+- **The workspace is the only durable thing** unless you attach a volume/PVC: sessions live
+  inside it (`workspace/.orbit`), and a replaced Pod takes its `emptyDir` with it.
+- **No queue and no scheduler.** Four tasks are four pairs; the runtime will not grow one.
+
+## Troubleshooting
+
+| symptom | cause |
+|---|---|
+| the agent waits ~10 s then exits "no credential gateway at 127.0.0.1:18990" | the gateway container did not start; check its logs |
+| gateway logs `Connection Failed` / `unreachable` and the agent reports a network error | the provider is not reachable from the container network (proxy, DNS, egress policy, or a wrong `ORBIT_API_BASE` — it must be reachable from *inside* the deployment, not from your shell) |
+| the stack hangs after the session's summary | the done file never appeared: check that both containers mount the same `/session` volume and have `ORBIT_DONE_FILE` / `ORBIT_GATEWAY_EXIT_FILE` set to the same path |
+| `Permission denied` writing the workspace | the image runs as uid 1000; `chown 1000 workspace` or mount a volume that allows it |
+| the Pod stays `Running` after the session ends | the gateway is still up — see the done-file row above |

@@ -203,6 +203,29 @@ case "$(cat "$TMP/nokey.err")" in
   *) bad "unexpected refusal: $(cat "$TMP/nokey.err")" ;;
 esac
 
+# ---- a one-shot deployment must be able to finish -------------------------------------
+# A sidecar that serves forever turns every Job/Pod into one that never completes. The agent
+# writes a done file when the session ends; the gateway must leave when it appears.
+start_gateway $(($BASE + 12)) "http://127.0.0.1:$(($BASE + 1))/v1" \
+  ORBIT_GATEWAY_EXIT_FILE="$TMP/session.done"
+if kill -0 "$GATEWAY_PID" 2>/dev/null; then
+  ok "the gateway keeps serving while the session is running"
+else
+  bad "the gateway exited with no done file"
+fi
+: > "$TMP/session.done"
+i=0
+while [ $i -lt 40 ]; do
+  kill -0 "$GATEWAY_PID" 2>/dev/null || break
+  i=$((i + 1)); sleep 0.1
+done
+if kill -0 "$GATEWAY_PID" 2>/dev/null; then
+  bad "the gateway did not exit after the session's done file appeared"
+else
+  ok "the gateway exits when the session's done file appears"
+fi
+GATEWAY_PID=""
+
 # ---- the agent's keyless mode ---------------------------------------------------------
 # A session with neither a key nor a gateway must fail with a message that says what to do.
 work=$TMP/keyless && mkdir -p "$work"

@@ -1,0 +1,92 @@
+# FreeOrbit, one session, two containers, one network namespace.
+#
+#   gateway  holds the provider key; the agent's commands cannot read it
+#   agent    runs the model loop and the model's `bash -lc` commands
+#
+# The agent joins the gateway's network namespace, so it reaches the gateway on
+# 127.0.0.1 and has no address of its own. Everything else is a boundary: no
+# capabilities, no new privileges, a read-only root filesystem, and explicit
+# memory/pids/cpu ceilings.
+#
+# Usage (from the repository root):
+#
+#   make image
+#   export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
+#   docker compose -f deploy/compose.yaml up --abort-on-container-exit --exit-code-from agent
+#
+# Change the task with ORBIT_TASK, the workspace with WORKDIR below, the provider with
+# ORBIT_API_BASE / ORBIT_API_STYLE. Full guide: docs/deploy.md.
+
+name: freeorbit
+
+services:
+  gateway:
+    image: ${FREEORBIT_IMAGE:-freeorbit:dev}
+    entrypoint: ["/usr/local/bin/orbit-llm-gateway"]
+    environment:
+      ORBIT_API_KEY: ${ORBIT_API_KEY:?set ORBIT_API_KEY (or use a Compose secret)}
+      ORBIT_API_BASE: ${ORBIT_API_BASE:-https://api.openai.com/v1}
+      ORBIT_API_STYLE: ${ORBIT_API_STYLE:-openai}
+      ORBIT_API_TAGS: ${ORBIT_API_TAGS:-}
+      ORBIT_ANTHROPIC_VERSION: ${ORBIT_ANTHROPIC_VERSION:-2023-06-01}
+      ORBIT_GATEWAY_LISTEN: 127.0.0.1:18990
+      # The agent's end is visible here, so the stack can finish instead of hanging on a
+      # sidecar that serves forever.
+      ORBIT_GATEWAY_EXIT_FILE: /session/agent.done
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=8m
+    cap_drop: ["ALL"]
+    volumes:
+      # The agent writes its done file here; the gateway must see it to leave with it.
+      - session:/session
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.25
+    restart: "no"
+
+  agent:
+    image: ${FREEORBIT_IMAGE:-freeorbit:dev}
+    # Share the gateway's network namespace: loopback only, no address of its own.
+    network_mode: "service:gateway"
+    depends_on:
+      gateway:
+        condition: service_started
+    # The image entrypoint waits for the gateway to answer before it starts the run.
+    command: ["run", "${ORBIT_TASK:-say hello and write it to hello.txt}"]
+    environment:
+      ORBIT_LLM_PROXY: "1"
+      ORBIT_API_BASE: http://127.0.0.1:18990/v1
+      ORBIT_MODEL: ${ORBIT_MODEL:-gpt-4o-mini}
+      ORBIT_API_STYLE: ${ORBIT_API_STYLE:-openai}
+      ORBIT_HOME: /work/.orbit
+      ORBIT_WORKDIR: /work
+      # Ceilings: 0 or empty means "no ceiling" for that knob.
+      ORBIT_MAX_COST: ${ORBIT_MAX_COST:-}
+      ORBIT_MAX_TURNS: ${ORBIT_MAX_TURNS:-}
+      ORBIT_MAX_COMMAND_TIMEOUT: ${ORBIT_MAX_COMMAND_TIMEOUT:-}
+      ORBIT_CTX_LIMIT: ${ORBIT_CTX_LIMIT:-}
+      ORBIT_PRICE_IN: ${ORBIT_PRICE_IN:-}
+      ORBIT_PRICE_OUT: ${ORBIT_PRICE_OUT:-}
+      ORBIT_PRICE_CACHED: ${ORBIT_PRICE_CACHED:-}
+      ORBIT_DONE_FILE: /session/agent.done
+    volumes:
+      # Everything the model writes lands here, outside the container.
+      - ${WORKDIR:-./workspace}:/work
+      # The handshake that lets the gateway stop when this session ends.
+      - session:/session
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AGENT_MEMORY:-1g}
+    cpus: ${AGENT_CPUS:-1}
+    restart: "no"
+
+volumes:
+  session:

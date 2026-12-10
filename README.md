@@ -6,7 +6,7 @@ component, and containers as the trust boundary.**
 | | |
 |---|---|
 | version | `0.8.0` (tag `v0.8.0`); `main` carries later task-lifecycle fixes |
-| checks | **231** offline — no key, no network, no container (`make check`, ~1 min) |
+| checks | **252** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 25.8 MB (Alpine + two static binaries + a 195 KB component) |
 | licence | Apache-2.0 |
@@ -60,27 +60,52 @@ actually allows — is in **[docs/architecture.md](docs/architecture.md)**.
 
 ## Quick start
 
-Requirements: [MoonBit](https://www.moonbitlang.com/), `wasm-tools`, `wit-bindgen`, `jq`,
-`bash`; Rust with `musl-tools` for the static build; podman for the container path.
-
-### 1. Build and verify (~1 minute, no network)
+Three commands. Requirements: a container runtime with Compose (Docker Compose v2, or
+`docker-compose` over podman), a provider key, and the build toolchain from
+[Development](docs/development.md) to build the image once.
 
 ```bash
-make check
+make image                                   # ~2 min: the Alpine image, 25.8 MB
+export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
+docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
 
-### 2. Run one task against a real model
+What you get: the session's summary on stdout, its exit code, and everything it wrote in
+`workspace/` — including the session itself in `workspace/.orbit/sessions/<id>/`. Already
+have an image? Skip the first command and set `FREEORBIT_IMAGE=your/tag`.
+
+Two containers, one network namespace: the **agent** runs the model loop and the model's
+`bash -lc` commands with no credential and no capabilities; the **gateway** holds the key
+and forwards model calls on `127.0.0.1`. Both run from the same image and share nothing else.
 
 ```bash
-export ORBIT_API_KEY=sk-...
-export ORBIT_MODEL=gpt-4o-mini
-export ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60   # USD per 1M tokens, for the meter
+ORBIT_TASK="inspect this repository and write a report" WORKDIR=/srv/project \
+  docker compose -f deploy/compose.yaml up
+```
+
+### Kubernetes
+
+The same two containers as one Pod (containers in a Pod already share a network namespace):
+
+```bash
+kubectl create secret generic freeorbit-credentials --from-literal=api-key="$ORBIT_API_KEY"
+kubectl apply -f deploy/kubernetes.yaml
+kubectl logs -f freeorbit-session -c agent
+```
+
+The Pod reaches `Succeeded` by itself. Without a cluster, the same manifest runs on a single
+host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
+
+### Without containers
+
+For development and for the offline suite:
+
+```bash
+make check                                   # 252 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
-### 3. Replay a scripted model (no key — this is how the tests drive everything)
-
-After `make host`:
+A scripted model replays a session with no key at all — this is how every test is driven:
 
 ```bash
 cat > /tmp/mock.txt <<'EOF'
@@ -91,22 +116,8 @@ ORBIT_MOCK=/tmp/mock.txt ORBIT_AGENT_COMPONENT=$PWD/dist/orbit-agent.component.w
   ./host/target/release/orbitd run "write a greeting"
 ```
 
-### 4. Run it in a hardened container, with the key outside the sandbox
-
-```bash
-make image
-ORBIT_API_KEY=... ./container/run.sh "inspect this repository"
-# WORKDIR=/srv/project SESSION=nightly ORBIT_MODEL=... ./container/run.sh "..."
-```
-
-### 5. Watch or steer a running session
-
-```bash
-make tui && ./tui/target/release/orbitd-tui    # sessions, transcript, one-line messages
-```
-
-`orbitd doctor` says where the credential lives, which process reaping mode is active and
-which component is loaded; `orbitd sessions` lists what a machine has run.
+`orbitd doctor` says where the credential lives and which component is loaded; `orbitd
+sessions` lists what a machine has run; `make tui` steers a live session.
 
 ## What's implemented
 
@@ -119,9 +130,11 @@ which component is loaded; `orbitd sessions` lists what a machine has run.
 - **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
   honour `Retry-After`, typed error codes, context-window discovery.
 - **The credential gateway** — the key is not in the sandbox the model's commands run in.
+- **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of
+  containers, both verified against podman (`docs/deploy.md`).
 - **Sessions as data** — the transcript is the model's memory (it may rewrite it), `meta.json`,
   one owner per session via `flock`, `ship`/`adopt` between nodes with per-file hashes.
-- **Measurement** — 231 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
+- **Measurement** — 252 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
   benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -129,9 +142,10 @@ which component is loaded; `orbitd sessions` lists what a machine has run.
 | doc | what it covers |
 |---|---|
 | [Architecture and contract](docs/architecture.md) | the four boundaries, all seven imports, a turn's flow, the meter, the toolchain's limits |
+| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
 | [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |
-| [Verification](docs/verification.md) | exactly what the 231 checks cover |
+| [Verification](docs/verification.md) | exactly what the 252 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
