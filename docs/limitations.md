@@ -33,6 +33,21 @@
 - **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with
   backoff, honouring `Retry-After` and capped at 60 s (`ORBIT_LLM_RETRIES`, default 3), but
   each process keeps its own count and its own ceiling: sub-agents do not share a budget.
+- **The workspace is a bind mount of a real directory.** `rm -rf` inside it is irreversible
+  for the person who mounted it, and a model that edits `deploy/*.yaml` changes what the next
+  deployment runs. A disposable workspace (copy in, throw away, take a diff out) is the fix
+  and is on the roadmap; a per-command approval prompt would not fix it.
+- **Workspace hygiene is a step, not a boundary.** `scripts/workspace-scan.sh` reports the
+  credential files it knows about (`.env*`, private keys, `.npmrc`, `.git-credentials`, cloud
+  credential files, key material, tokens in `.git/config`, sockets) before a container starts,
+  and `STRICT=1` refuses to start. It is a scanner: a secret it does not recognise, or a
+  workspace mounted by something other than `container/run.sh`, is not covered.
+- **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
+  as a long-lived secret in the deployment: model providers do not mint per-session tokens.
+  "Exposure eliminated" is the honest claim, not "key eliminated".
+- **There is no tamper-evident audit.** A session keeps a transcript and a `meta.json`; neither
+  is signed, and neither attributes an action beyond "the model did it". A deployment owner
+  cannot currently prove what happened in a session after the fact.
 - **The sandbox has no egress policy.** The credential is outside it (see
   [the gateway](operations.md#the-credential-gateway)), but the network is not: a command can still reach
   the internet. `unshare -n` is denied inside the container, so closing this needs a

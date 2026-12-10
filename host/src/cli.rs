@@ -352,11 +352,20 @@ async fn doctor() -> Result<()> {
     let component = component_path();
     println!("component: {}", component.display());
     if let Ok(bytes) = fs::read(&component) {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        println!("  sha256:  {:x}", h.finalize());
+        println!("  sha256:  {}", crate::agent_host::component_sha256(&component)?);
         println!("  bytes:   {}", bytes.len());
+        match std::env::var("ORBIT_AGENT_SHA256") {
+            Ok(pinned) if !pinned.trim().is_empty() => {
+                let actual = crate::agent_host::component_sha256(&component)?;
+                let matches = actual.eq_ignore_ascii_case(pinned.trim());
+                println!(
+                    "  pinned:  {} ({})",
+                    pinned.trim(),
+                    if matches { "matches" } else { "MISMATCH: a run will refuse to start" }
+                );
+            }
+            _ => println!("  pinned:  (none; set ORBIT_AGENT_SHA256 to enforce)"),
+        }
     } else {
         println!("  (missing)");
     }

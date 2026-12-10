@@ -14,9 +14,10 @@ ORBIT_API_KEY=... ./container/run.sh "inspect this repository"
 ```
 
 `container/run.sh` starts two containers that share a network namespace and nothing else:
-the agent (`uid 1000`, `--cap-drop=ALL`, `--security-opt no-new-privileges`,
-`--pids-limit`, `--memory`, `--cpus`, read-only root filesystem with a 64 MB `/tmp`) and the
-gateway holding the key. The agent gets `ORBIT_LLM_PROXY=1` and no key at all; the gateway
+the agent (`uid 1000`, `--cap-drop=ALL`, `--security-opt no-new-privileges`, read-only root
+filesystem with a 64 MB `/tmp`, and the availability ceilings below) and the gateway holding
+the key. Before starting, it scans the mounted directory with `scripts/workspace-scan.sh` and
+warns about credentials it finds; `STRICT=1` refuses to start instead. The agent gets `ORBIT_LLM_PROXY=1` and no key at all; the gateway
 answers on `127.0.0.1:18990` and forwards to the provider. Both are the same image, started
 with different entry points.
 
@@ -48,6 +49,20 @@ scripted session, a background task, a keyless session through the gateway, and 
 flag set all run inside the container.
 
 
+
+## What the limits are for
+
+Three different things get called "hardening". They are not the same, and only one of them is
+about keeping data in:
+
+| class | flags | what it does | what it does not do |
+|---|---|---|---|
+| **availability** | `--memory`, `--cpus`, `--pids-limit`, tmpfs size | keeps the host up when a command misbehaves | does not stop exfiltration; a leak needs no memory |
+| **blast radius** | `ORBIT_MAX_TASKS` (8), `ORBIT_MAX_SUBAGENTS` (4), `ORBIT_MAX_SUBAGENT_DEPTH` (2) | bounds how many independent actors one session can create, and keeps it observable | does not share a budget between them |
+| **economic** | `ORBIT_MAX_COST`, `ORBIT_PRICE_*` | bounds what one session may spend | is per session: each sub-agent has its own ceiling (roadmap: shared budget) |
+
+The security properties come from the layers above these: no credential in the sandbox
+(the gateway), and a workspace with nothing secret in it (the scanner).
 
 ## The credential gateway
 

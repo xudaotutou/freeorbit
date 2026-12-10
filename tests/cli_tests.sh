@@ -28,6 +28,26 @@ cat > "$TMP/mock.txt" <<'MOCK'
 {"action":"done","summary":"wrote out.txt"}
 MOCK
 
+# ---- the component is the brain: a pinned hash must match ----------------------------
+# Unset means "accept what is here" (the local loop needs that). Set means the file the
+# process is about to trust must be the one the operator meant.
+right=$(sha256sum "$AGENT" 2>/dev/null | cut -d' ' -f1)
+pin=$TMP/pin && mkdir -p "$pin"
+rc=0
+(cd "$pin" && ORBIT_AGENT_SHA256=deadbeef ORBIT_HOME="$pin/.orbit" ORBIT_MOCK="$TMP/mock.txt" \
+  "$ORBITD" run --session wrong "x" > "$pin/out" 2> "$pin/err") || rc=$?
+check "a wrong pinned hash refuses to start" "1" "$rc"
+case "$(cat "$pin/err" 2>/dev/null)" in
+  *ORBIT_AGENT_SHA256*) ok "the refusal names the pin" ;;
+  *) bad "the refusal does not name the pin: $(cat "$pin/err" 2>/dev/null)" ;;
+esac
+("$ORBITD" doctor 2>&1 | grep -q "sha256:" && echo yes) > "$TMP/doc" 2>/dev/null || true
+check "doctor prints the component hash" "yes" "$(cat "$TMP/doc")"
+rc=0
+(cd "$pin" && ORBIT_AGENT_SHA256="$right" ORBIT_HOME="$pin/.orbit2" ORBIT_MOCK="$TMP/mock.txt" \
+  "$ORBITD" run --session ok "x" > "$pin/out2" 2>&1) || rc=$?
+check "the right hash runs" "0" "$rc"
+
 # ---- one run, one session ------------------------------------------------------------
 node1=$TMP/node1 && mkdir -p "$node1"
 (cd "$node1" && ORBIT_HOME="$node1/.orbit" ORBIT_MOCK="$TMP/mock.txt" \

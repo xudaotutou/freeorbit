@@ -38,6 +38,24 @@ if [ ! -d "$WORKDIR" ]; then
   exit 2
 fi
 
+# What the model can read is decided here, not by the container: a `.env` in the workspace is
+# a live credential for every command. Warn by default; STRICT=1 refuses to start.
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ -x "$ROOT/scripts/workspace-scan.sh" ]; then
+  set +e
+  "$ROOT/scripts/workspace-scan.sh" "$WORKDIR"
+  scan=$?
+  set -e
+  if [ "$scan" -ne 0 ]; then
+    if [ "${STRICT:-0}" = "1" ]; then
+      echo "run.sh: refusing to start: the workspace above will be readable by the model" >&2
+      echo "run.sh: remove those files, use a sanitised copy, or unset STRICT=1 to proceed" >&2
+      exit 3
+    fi
+    echo "run.sh: warning: those files will be readable by the model's commands" >&2
+  fi
+fi
+
 # The same hardening for both containers: they differ only in what they hold.
 HARDEN=(
   --userns=keep-id

@@ -1,12 +1,12 @@
 # FreeOrbit
 
 A cloud-native, minimal agent runtime: **Freehand's philosophy, a MoonBit WebAssembly
-component, and containers as the trust boundary.**
+component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
 | version | `0.8.0` (tag `v0.8.0`); `main` carries later task-lifecycle fixes |
-| checks | **252** offline — no key, no network, no container (`make check`, ~1 min) |
+| checks | **272** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 25.8 MB (Alpine + two static binaries + a 195 KB component) |
 | licence | Apache-2.0 |
@@ -28,6 +28,8 @@ the model's business, and the runtime gives it a primitive for that.
 
 What it refuses on purpose: a scheduler, per-command policy or approval, fixed command
 timeouts, a compactor that edits the model's memory, and a plugin API for the loop.
+Approval is not in the loop: the gate for dangerous actions belongs in the environment
+(no credential, no route, a workspace nobody minds losing), not in the harness.
 
 ## Architecture
 
@@ -57,6 +59,24 @@ timeouts, a compactor that edits the model's memory, and a plugin API for the lo
 
 The full contract — all seven imports, what a turn's flow looks like, and what the toolchain
 actually allows — is in **[docs/architecture.md](docs/architecture.md)**.
+
+## Security posture
+
+The boundary is a stack, ordered by leverage. Each layer fails differently, so none of them
+can be dropped — but the first two are where the effort belongs.
+
+| # | layer | here | if it fails |
+|---|---|---|---|
+| 1 | **credential lifecycle** | the provider key lives in a gateway the sandbox cannot read; nothing else long-lived is meant to be present | a key outlives its purpose, or was too broad |
+| 2 | **reachability** | one directory mounted, no `$HOME`, no docker socket; `scripts/workspace-scan.sh` reports secrets in it before a run | a `.env`, an `.npmrc`, a token in `.git/config` |
+| 3 | **container** | rootless, uid 1000, no capabilities, read-only root filesystem | shared kernel: it stops namespace-level damage, not everything |
+| 4 | **availability limits** | `--memory`, `--cpus`, `--pids-limit` | none of these is a leak control; they keep the host up |
+
+Two things follow, and both are in the code: the agent's container is scanned for secrets
+before it starts (`STRICT=1` refuses), and `ORBIT_AGENT_SHA256` can pin the component — the
+brain — so a run refuses bytes that are not the ones you meant. The reasoning, including what
+is deliberately *not* built (an approval step, a credential issuer), is
+[ADR 0005](docs/adr/0005-security-posture.md).
 
 ## Quick start
 
@@ -101,7 +121,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 252 checks, no key, no network, no container (~1 min)
+make check                                   # 272 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -130,11 +150,14 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 - **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
   honour `Retry-After`, typed error codes, context-window discovery.
 - **The credential gateway** — the key is not in the sandbox the model's commands run in.
+- **A checked workspace and a pinned brain** — `workspace-scan.sh` reports credentials before a
+  container starts, and `ORBIT_AGENT_SHA256` refuses a component whose bytes are not the ones
+  you pinned.
 - **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of
   containers, both verified against podman (`docs/deploy.md`).
 - **Sessions as data** — the transcript is the model's memory (it may rewrite it), `meta.json`,
   one owner per session via `flock`, `ship`/`adopt` between nodes with per-file hashes.
-- **Measurement** — 252 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
+- **Measurement** — 272 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
   benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -145,11 +168,11 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
 | [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |
-| [Verification](docs/verification.md) | exactly what the 252 checks cover |
+| [Verification](docs/verification.md) | exactly what the 272 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
-| [ADRs](docs/adr/) | the decisions and numbers behind them: kernel boundary, Rust host, credential gateway, execution boundary |
+| [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture |
 
 ## Licence
 

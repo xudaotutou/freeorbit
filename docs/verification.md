@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 252 checks: 206 runtime + 27 credential gateway + 19 deployment
+make check   # 272 checks: 210 runtime + 27 gateway + 19 deployment + 16 workspace
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -30,9 +30,11 @@ make check   # 252 checks: 206 runtime + 27 credential gateway + 19 deployment
   its parent ends. A command with `stop_on` stops on the pattern
   (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
   never appears.
-- **22 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
-  `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, and
-  `prompt`/`version` coming from the component, and `sessions --json` being parseable.
+- **26 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+  `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, `prompt`/`version`
+  coming from the component, `sessions --json` being parseable, and the component pin: a wrong
+  `ORBIT_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
+  prints the hash.
 - **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
 - **4 TUI checks** (`make tui-test`, separate because they pull ratatui): the session list
   and transcript pane, the input line, and that sending to a live session writes the inbox
@@ -42,6 +44,10 @@ make check   # 252 checks: 206 runtime + 27 credential gateway + 19 deployment
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
   the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
   endpoint's context windows.
+- **16 workspace-hygiene checks**: the scanner catches `.env*`, private keys, `.npmrc`,
+  `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
+  tree, skips `node_modules`, and `container/run.sh` actually consults it (pinned, because a
+  scanner nobody calls is a library).
 - **19 deployment checks**: the manifests agree with the runtime — the key is in the
   gateway and never in the agent, the agent is keyless, the done-file handshake is on both
   sides with one shared volume, every container drops all capabilities, and no literal key

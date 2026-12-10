@@ -1403,6 +1403,36 @@ pub async fn run_subagent(
     result
 }
 
+/// `sha256` of the component file, as the doctor prints it and as an operator can pin it.
+pub fn component_sha256(path: &Path) -> Result<String, std::io::Error> {
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path)?;
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    Ok(format!("{:x}", h.finalize()))
+}
+
+/// Refuse to run a brain that is not the one the operator pinned.
+///
+/// The component is the part of this system that decides everything, so "which bytes am I
+/// running" deserves an answer before the first token is spent. Unset means "accept what is
+/// there" (the local loop and the tests need that); set means the file must match.
+fn verify_component(path: &Path) -> Result<()> {
+    let expected = match std::env::var("ORBIT_AGENT_SHA256") {
+        Ok(value) if !value.trim().is_empty() => value.trim().to_ascii_lowercase(),
+        _ => return Ok(()),
+    };
+    let actual = component_sha256(path)
+        .map_err(|e| anyhow!("reading the agent component at {}: {e}", path.display()))?;
+    if actual != expected {
+        anyhow::bail!(
+            "the agent component does not match ORBIT_AGENT_SHA256\n  expected {expected}\n  actual   {actual}\n  file     {}\nRefusing to run a brain that is not the pinned one.",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub struct Runtime {
     engine: Engine,
     component: Component,
@@ -1415,6 +1445,7 @@ impl Runtime {
     pub fn new(component_path: &Path, allow_subagents: bool) -> Result<Self> {
         // Own the whole descendant tree: orphans come to us, and a sweep can find strays.
         crate::reaper::become_subreaper();
+        verify_component(component_path)?;
         let engine = engine()?;
         let component = Component::from_file(&engine, component_path).map_err(|e| {
             anyhow!("loading the agent component at {}: {e}", component_path.display())

@@ -39,34 +39,60 @@ sandbox costs +1–3 ms per command at best (or +96 ms through `podman exec`, me
 timeouts that do not kill the far side) and buys command egress control and per-sub-agent
 isolation. The ADR records the four triggers that would reopen the decision — an actual
 requirement for `--network=none`, per-sub-agent sandboxes, a microVM platform, or an
-incident from the shared PID namespace — and the phase plan if one fires. What is actually
-next, in order:
+incident from the shared PID namespace — and the phase plan if one fires. What is actually next, in order. The first four are the security stack of
+[ADR 0005](adr/0005-security-posture.md) in the order it argues for: reachability, economic
+authority, credential issuance, then visibility — with the runtime-side features after them.
 
-1. **Streaming, if it ever earns its keep.** The capability it was meant to deliver — reacting
+1. **A disposable workspace.** Today the workspace is a bind mount of a directory someone
+   cares about, so `rm -rf` in it is irreversible and a model that edits `deploy/*.yaml`
+   changes the next deployment. Copy the tree in, run, and return a diff (or a commit on a
+   scratch branch). This is the one part of "irreversible actions" that no approval prompt can
+   fix, and it is the cheapest remaining win.
+2. **A shared budget across a session tree.** Each sub-agent currently bills its own counters
+   against the same ceiling, so N children can each spend the full budget. A shared
+   `Arc<AtomicU64>` across the tree is the missing accounting, and the driver already exists to
+   carry it: this is the "economic authority" copy problem, not bookkeeping.
+3. **Credential issuance, as a platform capability.** Short-lived, per-repository tokens
+   (GitHub App installation tokens, OIDC → STS) are what makes "no long-lived key in the
+   workspace" true by construction. The runtime should not grow an issuer: it should accept
+   what a platform mints. Model-provider keys cannot be made ephemeral — see ADR 0005 — which
+   is why the gateway stays the answer for that one.
+4. **An audit trail.** Sessions keep a transcript and a `meta.json`, neither signed and neither
+   attributing an action beyond "the model did it". A deployment owner who is accountable for
+   permissions needs to be able to show what happened; structured, exportable and
+   tamper-evident is the target.
+5. **Streaming, if it ever earns its keep.** The capability it was meant to deliver — reacting
    to output *while* a command runs — is now `stop_on`: the host watches the output and kills
-   the group on a match, measured at 0.6 s for a command that would otherwise run 10 s. A
-   real WIT stream would additionally need wasmtime's low-level `StreamProducer` plus
+   the group on a match, measured at 0.6 s for a command that would otherwise run 10 s. A real
+   WIT stream would additionally need wasmtime's low-level `StreamProducer` plus
    `Config::concurrency_support`, and the guest cannot observe mid-command anyway (it is
    single-threaded inside `execute`). So it stays unimplemented, with a reason rather than a
    hope.
-2. **A shared budget across a session tree.** Each sub-agent currently bills its own counters
-   against the same ceiling, so N children can each spend the full budget. A shared
-   `Arc<AtomicU64>` across the tree is the missing accounting, and the driver already exists
-   to carry it. This is stability, not bookkeeping: a sub-agent that cannot overspend its
-   parent is one that cannot take the session down with it.
-3. **Command egress control.** The credential is out of the sandbox but the network is not,
-   and `unshare -n` is denied inside the container (measured). The two honest options are a
-   second, network-less executor container — which costs ~100 ms per command as an RPC
-   (measured) and puts a layer between the model and its machine — or a microVM platform
-   that supplies per-sandbox egress. Neither is taken yet; the gateway is where agent traffic
-   already converges, so it is the natural place to add a policy when one is chosen.
-4. **Several sessions as ordinary orchestration**, last on purpose: a compose file / systemd
+6. **Command egress control.** The credential is out of the sandbox but the network is not, and
+   `unshare -n` is denied inside the container (measured). The two honest options are a second,
+   network-less executor container — which costs ~100 ms per command as an RPC (measured) and
+   puts a layer between the model and its machine — or a microVM platform that supplies
+   per-sandbox egress. Neither is taken yet; the gateway is where agent traffic already
+   converges, so it is the natural place to add a policy when one is chosen.
+7. **Several sessions as ordinary orchestration**, last on purpose: a compose file / systemd
    unit per host so "run four tasks" is four containers. Starting four sessions is a shell
    one-liner; losing one to a wedged or mis-recorded task is unrecoverable, so the task
-   lifecycle and budget work above comes first. The runtime still does not grow a scheduler
-   for it.
-5. **Keep the image job honest**: it is manual/`v*`-only by design, and it now runs on a
-   tag — green on `v0.8.0` (musl build, `version`, `doctor`, an offline session, and the
-   gateway refusing to start without a credential). The next tags should keep paying that
-   cost so the path cannot rot; the local recipe is verified separately on AlmaLinux 9 with
-   podman 5.8.2 (hardened flags, keyless session through the gateway).
+   lifecycle and budget work above comes first. The runtime still does not grow a scheduler for
+   it.
+8. **Keep the image job honest**: it is manual/`v*`-only by design, and it now runs on a tag —
+   green on `v0.8.0` (musl build, `version`, `doctor`, an offline session, and the gateway
+   refusing to start without a credential). The next tags should keep paying that cost so the
+   path cannot rot.
+
+## Deliberately not built
+
+- **An approval step inside the loop.** It would make the harness decide, which is the one
+  thing Freehand's design refuses. The gate belongs in the environment: no credential, no
+  route, a workspace that can be thrown away, deployment files reviewed by a person.
+- **A scheduler.** One process, one session; several sessions are several processes or
+  containers.
+- **A credential issuer in the runtime.** Minting tokens is a platform property; the runtime
+  consumes what it is given.
+- **A memory compactor.** The model owns its memory; deleting stale context is its decision.
+- **A second execution boundary**, until one of the triggers in
+  [ADR 0004](adr/0004-execution-boundary.md) fires.
