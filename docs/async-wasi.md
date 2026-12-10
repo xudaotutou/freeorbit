@@ -138,7 +138,7 @@ statically, and reproduces both measurements (numbers in
 [async-architecture.md](async-architecture.md)). One deployment detail: upstream's musl
 `wasmtime` CLI is *dynamically* linked against musl + `libgcc_s`, so an image that runs it
 needs `libgcc` installed. Alpine has it — the image smoke test prints
-`freeorbit-kernel 0.6.0` from inside the container, so wasmtime does execute there — and the
+`freeorbit-kernel 0.7.0` from inside the container, so wasmtime does execute there — and the
 Containerfile now asks for `libgcc` explicitly rather than relying on that.
 
 Still to check: behaviour under the pooled-stack limits (wasmtime's own tests include a
