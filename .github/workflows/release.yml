@@ -1,0 +1,159 @@
+name: release
+
+# Builds the image once, proves it runs, and only then publishes it to GitHub Container
+# Registry. The image is not built by a Dockerfile alone: it needs three artifacts that
+# only exist after compilation (the static Rust host, the static MoonBit gateway, and the
+# MoonBit component), so the job compiles first, tests, builds, smoke-tests, and pushes.
+#
+#   tags v*        -> ghcr.io/<repo>:<version>, :<major.minor>, :latest, :sha-<short>
+#   manual run     -> ghcr.io/<repo>:edge, :sha-<short>  (unless push is disabled)
+#
+# amd64 only: the host is a musl cross-build and the gateway is a MoonBit native build
+# through the system C compiler. An arm64 image needs an aarch64 toolchain for both, which
+# is a separate job rather than a matrix that half-works.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "publish to ghcr.io (off = build and test only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write # provenance attestation
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WASM_TOOLS_VERSION: 1.264.0
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install wasm-tools
+        run: |
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host
+
+      - name: Install the musl linker
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build the component, the host and the gateway
+        run: make kernel && make host && make host-musl && make gateway
+
+      # Publishing an image that fails the offline suite would be worse than a slow
+      # release: the suite is a minute with a warm cargo cache, so it runs here too
+      # instead of trusting that the ci workflow happened to pass.
+      - name: Run the offline suite
+        run: make check
+
+      - name: Build the image
+        run: docker build -f container/Containerfile -t freeorbit:release .
+
+      - name: Smoke-test the image before publishing anything
+        run: |
+          docker run --rm freeorbit:release version
+          docker run --rm freeorbit:release doctor
+          docker run --rm -v "$PWD/tests:/tests:ro" \
+            -e ORBIT_MOCK=/tests/orbit-image-mock.txt \
+            freeorbit:release run "write a file in the container"
+          # the credential sidecar refuses to start without a credential, loudly
+          if docker run --rm --entrypoint /usr/local/bin/orbit-llm-gateway freeorbit:release; then
+            echo "the gateway started with no credential" >&2; exit 1
+          fi
+
+      - name: Work out the tags
+        id: tags
+        run: |
+          set -eu
+          short="$(git rev-parse --short=12 HEAD)"
+          tags="$IMAGE:sha-$short"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            tags="$tags $IMAGE:$version"
+            case "$version" in
+              *.*) tags="$tags $IMAGE:${version%.*}" ;;
+            esac
+            tags="$tags $IMAGE:latest"
+          else
+            tags="$tags $IMAGE:edge"
+          fi
+          echo "list<<EOF" >> "$GITHUB_OUTPUT"
+          for t in $tags; do echo "$t" >> "$GITHUB_OUTPUT"; done
+          echo "EOF" >> "$GITHUB_OUTPUT"
+          echo "digest_ref=ghcr.io/${{ github.repository }}:sha-$short" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' || inputs.push
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Publish
+        id: publish
+        if: github.event_name == 'push' || inputs.push
+        run: |
+          set -eu
+          ran=0
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            docker tag freeorbit:release "$tag"
+            docker push "$tag"
+            ran=$((ran + 1))
+          done <<EOF
+          ${{ steps.tags.outputs.list }}
+          EOF
+          echo "pushed $ran tag(s)"
+          ref="${{ steps.tags.outputs.digest_ref }}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$ref" | cut -d@ -f2)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest what was published
+        if: (github.event_name == 'push' || inputs.push) && steps.publish.outputs.digest != ''
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+
+      - name: Summary
+        run: |
+          {
+            echo "### Image"
+            echo ""
+            echo '```'
+            printf '%s\n' ${{ steps.tags.outputs.list }}
+            echo '```'
+            echo ""
+            if [ "${{ steps.publish.outputs.digest }}" != "" ]; then
+              echo "digest: \`${{ steps.publish.outputs.digest }}\`"
+              echo ""
+              echo "verify with:"
+              echo '`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/${GITHUB_REPOSITORY}@${{ steps.publish.outputs.digest }}`'
+            else
+              echo "not published (push disabled)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -60,49 +60,6 @@ jobs:
         run: cd host && cargo test --release --test concurrency
 
 
-  image:
-    # Building the image means a musl Rust build plus a container build — minutes, not
-    # seconds. It runs on demand and on tags; the local loop covers development.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install MoonBit
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-
-      - name: Install wasm-tools
-        run: |
-          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
-            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: host
-
-      - name: Install the musl linker
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: Build the component and the static binaries
-        run: make kernel && make host-musl && make gateway
-
-      - name: Build the rootless image and smoke-test it
-        run: |
-          docker build -f container/Containerfile -t freeorbit:ci .
-          docker run --rm freeorbit:ci version
-          # one runtime in the image: it must load its component and describe itself
-          docker run --rm freeorbit:ci doctor
-          # and it must actually be able to run a session, offline
-          docker run --rm -v "$PWD/tests:/tests:ro" \
-            -e ORBIT_MOCK=/tests/orbit-image-mock.txt \
-            freeorbit:ci run "write a file in the container"
-          # the credential sidecar refuses to start without a credential, loudly
-          if docker run --rm --entrypoint /usr/local/bin/orbit-llm-gateway freeorbit:ci; then
-            echo "the gateway started with no credential" >&2; exit 1
-          fi
+# Packaging lives in release.yml: it compiles the three artifacts, runs this suite, builds
+# the image, smoke-tests it, and only then publishes to ghcr.io. Keeping it in one workflow
+# means a tag cannot publish something the tests never saw.

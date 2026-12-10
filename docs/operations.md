@@ -5,6 +5,25 @@
 For a deployment — Compose, Kubernetes, or podman without a cluster — see
 [deploy](deploy.md). This section is the same arrangement, spelled out as flags.
 
+### The published image
+
+Every `v*` tag is built by [release.yml](../.github/workflows/release.yml), smoke-tested, and
+pushed to GitHub Container Registry with `:<version>`, `:<major.minor>`, `:latest` and
+`:sha-<12>`; a manual run publishes `:edge`. The workflow attests provenance for the push, so
+the digest can be verified rather than trusted:
+
+```bash
+docker pull ghcr.io/xudaotutou/freeorbit:latest
+cosign verify-attestation --type slsaprovenance \
+  --certificate-identity-regexp '^https://github.com/xudaotutou/freeorbit/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/xudaotutou/freeorbit@sha256:<digest>
+```
+
+The image is amd64 only: the host is a musl cross-build and the gateway is a MoonBit native
+build through the system C compiler, so an arm64 image needs a separate toolchain job rather
+than a matrix.
+
 In a rootless container, with the credential outside the sandbox:
 
 ```bash

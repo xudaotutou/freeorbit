@@ -1,0 +1,19 @@
+# The image is assembled from three compiled artifacts, so the build context only needs
+# those plus the recipe. Without this, `docker build` uploads every cargo target dir.
+.git
+**/target/debug
+**/target/release
+host/target/x86_64-unknown-linux-gnu
+host/target/x86_64-apple-darwin
+host/target/aarch64-unknown-linux-musl
+kernel/_build
+kernel/.mooncakes
+gateway/_build
+tui/target
+bench
+docs
+# Only the final static binary is needed from the musl target tree, not its dependency cache.
+host/target/x86_64-unknown-linux-musl/*
+!host/target/x86_64-unknown-linux-musl/release
+host/target/x86_64-unknown-linux-musl/release/*
+!host/target/x86_64-unknown-linux-musl/release/orbitd
