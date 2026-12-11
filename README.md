@@ -8,7 +8,7 @@ component, and a boundary stack that starts before the container.**
 | version | `0.11.0` (tag `v0.11.0`): a console that starts sessions, a disposable workspace, MCP through the gateway, a hash-chained ledger you can verify, and multi-user ownership |
 | checks | **674** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
-| image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |
+| image | 11.6 MB compressed (Alpine + four static binaries + a 196 KB component) |
 | licence | MIT |
 
 ## What it is

@@ -113,6 +113,10 @@ jobs:
         run: |
           docker run --rm freeorbit:release version
           docker run --rm freeorbit:release doctor
+          # The two binaries the image grew in 0.11: if a COPY silently stops matching a
+          # build target, the image still builds and the tool is missing at run time.
+          docker run --rm --entrypoint /usr/local/bin/orbit-mcp freeorbit:release --version
+          docker run --rm --entrypoint /usr/local/bin/orbitd-audit freeorbit:release --help
           docker run --rm -v "$PWD/tests:/tests:ro" \
             -e ORBIT_MOCK=/tests/orbit-image-mock.txt \
             freeorbit:release run "write a file in the container"
