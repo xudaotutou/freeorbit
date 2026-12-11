@@ -28,7 +28,7 @@ start_server() { # port, replies file, [usage]
   python3 "$ROOT/tests/mock_llm.py" "$1" "$2" ${3:-} &
   SERVER_PID=$!
   i=0
-  while [ $i -lt 100 ]; do
+  while [ $i -lt 200 ]; do
     if python3 - "$1" <<'PY' 2>/dev/null
 import socket, sys
 s = socket.socket()
@@ -37,9 +37,9 @@ s.connect(("127.0.0.1", int(sys.argv[1])))
 s.close()
 PY
     then return 0; fi
-    i=$((i + 1)); sleep 0.05
+    i=$((i + 1)); sleep 0.15
   done
-  echo "the mock endpoint did not start" >&2; exit 1
+  echo "the mock endpoint did not start within 30s" >&2; exit 1
 }
 
 stop_server() {

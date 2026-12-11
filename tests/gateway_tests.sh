@@ -42,16 +42,16 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock provid
 # Wait until a port accepts a connection, so no test races a server's start.
 wait_port() { # port
   i=0
-  while [ $i -lt 100 ]; do
+  while [ $i -lt 200 ]; do
     if python3 - "$1" <<'PY' 2>/dev/null
 import socket, sys
 s = socket.socket(); s.settimeout(0.1)
 s.connect(("127.0.0.1", int(sys.argv[1]))); s.close()
 PY
     then return 0; fi
-    i=$((i + 1)); sleep 0.05
+    i=$((i + 1)); sleep 0.15
   done
-  echo "port $1 did not open" >&2; exit 1
+  echo "port $1 did not open within 30s" >&2; exit 1
 }
 
 start_upstream() { # port

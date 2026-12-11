@@ -52,18 +52,27 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock provid
 command -v jq >/dev/null 2>&1 || { echo "jq needed to read the ledger; skipping"; exit 0; }
 
 # Wait until a port accepts a connection, so no test races a server's start.
-wait_port() { # port
+#
+# The budget is generous (30 s) because a shared CI runner can be slow to start Python, and
+# on failure the server's own log is printed: "port did not open" with no reason is a test
+# that has to be re-run to be understood, which is worth avoiding.
+wait_port() { # port [logfile]
   i=0
-  while [ $i -lt 100 ]; do
-    if python3 - "$1" <<'PY' 2>/dev/null
+  while [ $i -lt 200 ]; do
+    if python3 - "$1" <<'PROBE' 2>/dev/null
 import socket, sys
 s = socket.socket(); s.settimeout(0.1)
 s.connect(("127.0.0.1", int(sys.argv[1]))); s.close()
-PY
+PROBE
     then return 0; fi
-    i=$((i + 1)); sleep 0.05
+    i=$((i + 1)); sleep 0.15
   done
-  echo "port $1 did not open" >&2; exit 1
+  echo "port $1 did not open after 30s" >&2
+  if [ -n "${2:-}" ] && [ -f "$2" ]; then
+    echo "--- $2 ---" >&2
+    tail -20 "$2" >&2
+  fi
+  exit 1
 }
 
 # start_mock <port> <replies.jsonl>; the gateway under test forwards to it.
@@ -72,7 +81,7 @@ start_mock() { # port, replies
   (cd "$TMP" && exec python3 "$MOCK" "$port" "$replies" "120,30,7") \
     > "$TMP/mock.$port.log" 2>&1 &
   track $!
-  wait_port "$port"
+  wait_port "$port" "$TMP/mock.$port.log"
 }
 
 # start_gateway <listen-port> <upstream-base> <audit-file> [extra env assignments...]
@@ -82,7 +91,7 @@ start_gateway() {
     ORBIT_API_KEY=sk-test-secret ORBIT_AUDIT_FILE="$ledger" "$@" "$GATEWAY" \
     > "$TMP/gw.$listen.out" 2> "$TMP/gw.$listen.err") &
   track $!
-  wait_port "$listen"
+  wait_port "$listen" "$TMP/gw.$listen.err"
 }
 
 # request <method> <port> <path> [body]; prints the response body, status into $TMP/status
