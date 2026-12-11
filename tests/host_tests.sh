@@ -58,7 +58,7 @@ I think I should look at the files first.
 {"action":"done","summary":"recovered inside the guest"}
 MOCK
 (cd "$work2" && ORBIT_MOCK="$TMP/mock2.txt" ORBIT_HOME="$work2/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session s "recover" > "$TMP/out2" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session s "recover" > "$TMP/out2" 2> "$TMP/out2.err")
 check "a prose reply is rejected and the loop continues" "recovered inside the guest" "$(cat "$TMP/out2")"
 check "the rejection is in the transcript the guest keeps" "yes" \
   "$(jq -r '[.[] | select(.content | test("the step was rejected"))] | length > 0 | if . then "yes" else "no" end' "$work2/.orbit/sessions/s/transcript.json")"
@@ -96,7 +96,7 @@ cat > "$TMP/mock5.txt" <<'MOCK'
 MOCK
 (cd "$work5" && ORBIT_MOCK="$TMP/mock5.txt" ORBIT_MOCK_USAGE="1000,200,100" \
   ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_HOME="$work5/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session ok "meter, no ceiling" > "$TMP/meter-ok.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session ok "meter, no ceiling" > "$TMP/meter-ok.out" 2> "$TMP/meter-ok.err")
 check "a metered run still completes" "meter run finished" "$(cat "$TMP/meter-ok.out")"
 
 set +e
@@ -118,7 +118,7 @@ cat > "$TMP/mockbatch.txt" <<'MOCK'
 MOCK
 started=$(date +%s%N)
 (cd "$workbatch" && ORBIT_MOCK="$TMP/mockbatch.txt" ORBIT_HOME="$workbatch/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session batch "two commands at once" > "$TMP/batch.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session batch "two commands at once" > "$TMP/batch.out" 2> "$TMP/batch.err")
 finished=$(date +%s%N)
 batch_ms=$(( (finished - started) / 1000000 ))
 check "the batch's summary is reported" "batch done" "$(cat "$TMP/batch.out")"
@@ -209,7 +209,7 @@ cat > "$TMP/mocksub.txt" <<'MOCK'
 MOCK
 (cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
   ORBIT_HOME="$worksub/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --allow-subagents --session sub "spawn a child" > "$TMP/sub.out" 2>&1)
+  "$ORBITD" run --allow-subagents --session sub "spawn a child" > "$TMP/sub.out" 2> "$TMP/sub.err")
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$worksub/.orbit/sessions/sub/transcript.json")
 case $notes in
@@ -405,7 +405,7 @@ MOCK
 started=$(date +%s%N)
 (cd "$workkill" && ORBIT_MOCK="$TMP/mockkill.txt" ORBIT_HOME="$workkill/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session kill "plant a child" \
-  > "$TMP/kill.out" 2>&1)
+  > "$TMP/kill.out" 2> "$TMP/kill.err")
 finished=$(date +%s%N)
 kill_ms=$(( (finished - started) / 1000000 ))
 check "the run continued past the timed-out command" "deadline tested" "$(cat "$TMP/kill.out")"
@@ -437,7 +437,7 @@ cat > "$TMP/mockjobs.txt" <<'MOCK'
 MOCK
 started=$(date +%s%N)
 (cd "$workjobs" && ORBIT_MOCK="$TMP/mockjobs.txt" ORBIT_HOME="$workjobs/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session jobs "use a job" > "$TMP/jobs.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session jobs "use a job" > "$TMP/jobs.out" 2> "$TMP/jobs.err")
 finished=$(date +%s%N)
 jobs_ms=$(( (finished - started) / 1000000 ))
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
@@ -468,7 +468,7 @@ cat > "$TMP/mockcancel.txt" <<'MOCK'
 {"action":"done","summary":"cancel tested"}
 MOCK
 (cd "$workcancel" && ORBIT_MOCK="$TMP/mockcancel.txt" ORBIT_HOME="$workcancel/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cancel "cancel a job" > "$TMP/cancel.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cancel "cancel a job" > "$TMP/cancel.out" 2> "$TMP/cancel.err")
 gc=$(cat "$workcancel/gc.pid" 2>/dev/null || echo "")
 if [ -z "$gc" ]; then
   bad "the background command never recorded its grandchild"
@@ -489,7 +489,7 @@ cat > "$TMP/mockdead.txt" <<'MOCK'
 {"action":"done","summary":"deadline tested"}
 MOCK
 (cd "$workdead" && ORBIT_MOCK="$TMP/mockdead.txt" ORBIT_HOME="$workdead/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session dead "job deadline" > "$TMP/dead.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session dead "job deadline" > "$TMP/dead.out" 2> "$TMP/dead.err")
 check "a job deadline cancels it on its own" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
      "$workdead/.orbit/sessions/dead/transcript.json" | grep -q 'task 1 cancelled' && echo yes || echo no)"
@@ -502,7 +502,7 @@ cat > "$TMP/mockleak.txt" <<'MOCK'
 MOCK
 before=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
 (cd "$workleak" && ORBIT_MOCK="$TMP/mockleak.txt" ORBIT_HOME="$workleak/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session leak "leave a job" > "$TMP/leak.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session leak "leave a job" > "$TMP/leak.out" 2> "$TMP/leak.err")
 sleep 0.5
 after=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
 check "the session reclaimed its background jobs" "$before" "$after"
@@ -714,7 +714,7 @@ cat > "$TMP/mockstop.txt" <<'MOCK'
 MOCK
 started=$(date +%s%N)
 (cd "$workstop" && ORBIT_MOCK="$TMP/mockstop.txt" ORBIT_HOME="$workstop/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stop "stop early" > "$TMP/stop.out" 2>&1)
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stop "stop early" > "$TMP/stop.out" 2> "$TMP/stop.err")
 finished=$(date +%s%N)
 stop_ms=$(( (finished - started) / 1000000 ))
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
@@ -771,7 +771,7 @@ cat > "$TMP/mockesc.txt" <<'MOCK'
 MOCK
 (cd "$workesc" && ORBIT_MOCK="$TMP/mockesc.txt" ORBIT_HOME="$workesc/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session escape "leave a setsid child" \
-  > "$TMP/escape.out" 2>&1)
+  > "$TMP/escape.out" 2> "$TMP/escape.err")
 esc=$(cat "$workesc/esc.pid" 2>/dev/null || echo "")
 if [ -z "$esc" ]; then
   bad "the escaping command never recorded its pid"
@@ -797,9 +797,9 @@ else
 fi
 check "no stray of the escape is still running" "0" \
   "$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="30333"' | wc -l | tr -d ' ')"
-case $(cat "$TMP/escape.out") in
-  *'reclaimed'*) ok "the host reports what it reclaimed" ;;
-  *) bad "the host said nothing about the stray it took: $(cat "$TMP/escape.out")" ;;
+case $(cat "$TMP/escape.err") in
+  *'reclaimed'*) ok "the host reports what it reclaimed, on stderr" ;;
+  *) bad "the host said nothing about the stray it took: $(cat "$TMP/escape.err")" ;;
 esac
 
 # the sweep must not touch commands the session is actually running
@@ -813,7 +813,7 @@ cat > "$TMP/mocksafe.txt" <<'MOCK'
 MOCK
 (cd "$worksafe" && ORBIT_MOCK="$TMP/mocksafe.txt" ORBIT_HOME="$worksafe/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session safe "sweep safely" \
-  > "$TMP/safe.out" 2>&1)
+  > "$TMP/safe.out" 2> "$TMP/safe.err")
 check "a running background job is not swept" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
      "$worksafe/.orbit/sessions/safe/transcript.json" | grep -q 'task 1 exited with code 0' && echo yes || echo no)"
@@ -864,7 +864,7 @@ cat > "$TMP/mockhuman.txt" <<'MOCK'
 MOCK
 (cd "$workhuman" && ORBIT_MOCK="$TMP/mockhuman.txt" ORBIT_HOME="$workhuman/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session human "long task" \
-  > "$TMP/human.out" 2>&1) &
+  > "$TMP/human.out" 2> "$TMP/human.err") &
 human_pid=$!
 sleep 1.2
 printf '请改用 make -j4\n' >> "$workhuman/.orbit/sessions/human/inbox.jsonl"
@@ -889,7 +889,7 @@ cat > "$TMP/mockstop2.txt" <<'MOCK'
 MOCK
 (cd "$workstop2" && ORBIT_MOCK="$TMP/mockstop2.txt" ORBIT_HOME="$workstop2/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session stop2 "long command" \
-  > "$TMP/stop2.out" 2>&1) &
+  > "$TMP/stop2.out" 2> "$TMP/stop2.err") &
 stop_pid=$!
 sleep 1
 touch "$workstop2/.orbit/sessions/stop2/stop"

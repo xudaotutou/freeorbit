@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 276 checks: 214 runtime + 27 gateway + 19 deployment + 16 workspace
+make check   # 291 checks: 229 runtime + 27 gateway + 19 deployment + 16 workspace
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -30,7 +30,11 @@ make check   # 276 checks: 214 runtime + 27 gateway + 19 deployment + 16 workspa
   its parent ends. A command with `stop_on` stops on the pattern
   (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
   never appears.
-- **30 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+- **45 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+  session ids that try to leave the sessions directory (including one arriving inside a bundle,
+  which must be refused *and* must leave the directory it named untouched), an error naming its
+  cause rather than only its action, `show` printing a readable time, and the stdout-is-the-
+  summary / stderr-is-progress split with `ORBIT_QUIET=1` silencing the latter,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, `prompt`/`version`
   coming from the component, `sessions --json` being parseable, `doctor` naming where the credential
   lives (and warning when the model can read it), and the component pin: a wrong

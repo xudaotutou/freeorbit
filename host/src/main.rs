@@ -13,7 +13,7 @@ async fn main() -> ExitCode {
     match orbitd::cli::dispatch(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("orbitd: {e}");
+            eprintln!("orbitd: {e:#}");
             // 130 is the conventional "stopped by SIGINT" exit code.
             if e.to_string().starts_with("interrupted") {
                 ExitCode::from(130)

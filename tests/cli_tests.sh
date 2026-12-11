@@ -45,13 +45,13 @@ esac
 check "doctor prints the component hash" "yes" "$(cat "$TMP/doc")"
 rc=0
 (cd "$pin" && ORBIT_AGENT_SHA256="$right" ORBIT_HOME="$pin/.orbit2" ORBIT_MOCK="$TMP/mock.txt" \
-  "$ORBITD" run --session ok "x" > "$pin/out2" 2>&1) || rc=$?
+  "$ORBITD" run --session ok "x" > "$pin/out2" 2> "$pin/err2") || rc=$?
 check "the right hash runs" "0" "$rc"
 
 # ---- one run, one session ------------------------------------------------------------
 node1=$TMP/node1 && mkdir -p "$node1"
 (cd "$node1" && ORBIT_HOME="$node1/.orbit" ORBIT_MOCK="$TMP/mock.txt" \
-  "$ORBITD" run --session demo "write a file" > "$TMP/run.out" 2>&1)
+  "$ORBITD" run --session demo "write a file" > "$TMP/run.out" 2> "$TMP/run.err")
 check "one run reports its summary" "wrote out.txt" "$(cat "$TMP/run.out")"
 check "the session landed under sessions/<id>" "yes" \
   "$([ -f "$node1/.orbit/sessions/demo/transcript.json" ] && echo yes || echo no)"
@@ -67,6 +67,71 @@ case $list in
 esac
 shown=$(cd "$node1" && ORBIT_HOME="$node1/.orbit" "$ORBITD" show demo)
 check "show prints the task" "write a file" "$(printf '%s' "$shown" | jq -r .task)"
+
+# ---- stdout is the summary; stderr is progress --------------------------------------
+# A person reading a terminal and a script reading a pipe want different things, so the run
+# keeps them apart and both are checked here.
+check "the summary is the whole of stdout" "wrote out.txt" "$(cat "$TMP/run.out")"
+case $(cat "$TMP/run.err") in
+  *"orbitd: turn 1"*) ok "progress goes to stderr, one line per turn" ;;
+  *) bad "no turn progress on stderr: $(head -2 "$TMP/run.err")" ;;
+esac
+case $(cat "$TMP/run.err") in
+  *'orbitd: $ '*"out.txt"*) ok "progress names the command that is running" ;;
+  *) bad "progress does not show the command: $(head -3 "$TMP/run.err")" ;;
+esac
+quiet=$TMP/quiet && mkdir -p "$quiet"
+(cd "$quiet" && ORBIT_MOCK="$TMP/mock.txt" ORBIT_HOME="$quiet/.orbit" ORBIT_QUIET=1 \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session q "x" > /dev/null 2> "$quiet/err")
+check "ORBIT_QUIET=1 leaves stderr empty" "0" "$(wc -l < "$quiet/err" | tr -d ' ')"
+
+# ---- a session id is one path component, not a path ---------------------------------
+# `adopt` takes its id from the bundle's own manifest, i.e. from another machine, and it
+# deletes the destination before writing: an unchecked id is an arbitrary write and a delete.
+esc=$TMP/escape && mkdir -p "$esc"
+outside=$TMP/outside-target && mkdir -p "$outside" && echo keep > "$outside/keep.txt"
+for bad in "" ".." "../x" "a/b" ".hidden"; do
+  set +e
+  (cd "$esc" && ORBIT_HOME="$esc/.orbit" ORBIT_MOCK=/dev/null \
+    "$ORBITD" run --session "$bad" "x" > /dev/null 2> "$TMP/bad.err")
+  rc=$?
+  set -e
+  check "a session id of \"$bad\" is refused" "1" "$rc"
+done
+case $(cat "$TMP/bad.err") in
+  *"session id"*) ok "the refusal names the session id" ;;
+  *) bad "the refusal is unclear: $(cat "$TMP/bad.err")" ;;
+esac
+check "nothing was created outside the sessions directory" "no" \
+  "$([ -e "$TMP/x" ] && echo yes || echo no)"
+
+# a bundle that names a traversal must not land, and must not delete the target
+mkdir -p "$TMP/evilbundle"
+printf '{"session":"../../%s","files":{}}' "$(basename "$outside")" > "$TMP/evilbundle/manifest.json"
+tar czf "$TMP/evil.orbitpack" -C "$TMP/evilbundle" manifest.json
+set +e
+(cd "$TMP" && ORBIT_HOME="$TMP/node/.orbit" "$ORBITD" adopt "$TMP/evil.orbitpack" > /dev/null 2> "$TMP/evil.err")
+evil_rc=$?
+set -e
+check "a bundle naming a traversal is refused" "1" "$evil_rc"
+check "the traversal target was not deleted" "keep" "$(cat "$outside/keep.txt" 2>/dev/null)"
+
+# ---- errors carry their cause -------------------------------------------------------
+set +e
+(cd "$TMP" && "$ORBITD" adopt "$TMP/does-not-exist.orbitpack" > /dev/null 2> "$TMP/cause.err")
+set -e
+case $(cat "$TMP/cause.err") in
+  *"No such file or directory"*) ok "an error names the underlying cause, not just the action" ;;
+  *) bad "the cause is missing from: $(cat "$TMP/cause.err")" ;;
+esac
+
+# ---- show renders time for a person ---------------------------------------------------
+started=$(cd "$node1" && ORBIT_HOME="$node1/.orbit" "$ORBITD" show demo | jq -r .started)
+case $started in
+  *epoch:*) bad "show prints a raw epoch: $started" ;;
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ok "show prints a readable timestamp" ;;
+  *) bad "show printed an unexpected time: $started" ;;
+esac
 
 # ---- machine-readable session listing ----------------------------------------------
 json=$(cd "$node1" && ORBIT_HOME="$node1/.orbit" "$ORBITD" sessions --json)
@@ -110,7 +175,7 @@ cat > "$TMP/slow.txt" <<'MOCK'
 {"action":"done","summary":"slow done"}
 MOCK
 (cd "$node1" && ORBIT_HOME="$node1/.orbit" ORBIT_MOCK="$TMP/slow.txt" \
-  "$ORBITD" run --session busy "hold the lock" > "$TMP/lock.out" 2>&1) &
+  "$ORBITD" run --session busy "hold the lock" > "$TMP/lock.out" 2> "$TMP/lock.err") &
 holder=$!
 sleep 0.5
 set +e

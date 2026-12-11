@@ -98,6 +98,17 @@ about keeping data in:
 The security properties come from the layers above these: no credential in the sandbox
 (the gateway), and a workspace with nothing secret in it (the scanner).
 
+## Session ids
+
+A session id is a single path component: no `/`, no `..`, no leading dot, at most 128 bytes.
+`run --session`, `show`, `ship` and `adopt` all refuse anything else, and `adopt` refuses it
+*after* reading the bundle's manifest, because that id came from another machine.
+
+This is a boundary, not pedantry: `adopt` deletes the destination before moving the bundle in,
+so an unchecked id from a hand-written bundle is an arbitrary write and an arguably worse
+delete. The check is `sessions::validate_id`, and a test builds a bundle that names `../../`
+to prove the target survives.
+
 ## The credential gateway
 
 The model runs `bash -lc` in the sandbox, so anything that process can reach, the model can
@@ -139,9 +150,25 @@ the decisions, measurements and rejected alternatives are in
 
 ## Watching and steering a run
 
-`orbitd run` writes to stderr while it works, and every session keeps its state on disk. The
-terminal UI reads that same session directory and adds the one thing a reader cannot do:
-talk back.
+`orbitd run` writes progress to stderr while it works, and every session keeps its state on
+disk. The terminal UI reads that same session directory and adds the one thing a reader
+cannot do: talk back.
+
+The split is a contract: **stdout carries the summary and nothing else**, so
+`orbitd run "…" > summary.txt` is safe to script; **stderr carries what is happening**, one
+line per event, so a person watching a ten-minute run sees it move:
+
+```
+orbitd: turn 1 · ctx 2.4k/128.0k · 2.4k in / 39 out · $0.0004
+orbitd: $ sleep 0.5; echo built
+orbitd: turn 2 · ctx 2.4k/128.0k · 4.8k in / 78 out · $0.0008
+orbitd: $ echo a   (2 commands, concurrent)
+```
+
+Commands are folded onto one line and bounded, so a heredoc shows what it builds instead of
+`cat <<'EOF'`. `ORBIT_QUIET=1` silences all of it — for a cron job, or when a caller only
+reads the summary. In a container the same lines arrive in `podman logs`, because they are
+not gated on a terminal.
 
 ```bash
 make tui                                # build it once

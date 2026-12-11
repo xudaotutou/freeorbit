@@ -104,11 +104,14 @@ async fn run(args: &[String]) -> Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "--session" => {
-                session = Some(
-                    args.get(i + 1)
-                        .ok_or_else(|| anyhow!("--session needs an id"))?
-                        .clone(),
-                );
+                let id = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("--session needs an id"))?
+                    .clone();
+                // An empty value would name the sessions root itself, and a traversal would
+                // leave it: both are refused here, before anything is created.
+                sessions::validate_id(&id)?;
+                session = Some(id);
                 i += 2;
             }
             "--allow-subagents" => {
@@ -220,18 +223,53 @@ fn list_sessions(args: &[String]) -> Result<()> {
 
 fn show(args: &[String]) -> Result<()> {
     let id = args.first().ok_or_else(|| anyhow!("show needs a session id"))?;
+    let dir = sessions::session_dir_checked(id)?;
     let meta = sessions::read_meta(id)?;
-    println!("{}", serde_json::to_string_pretty(&meta)?);
-    let result = sessions::session_dir(id).join("log/result.json");
+    println!("{}", render_meta(&meta)?);
+    let result = dir.join("log/result.json");
     if let Ok(text) = fs::read_to_string(&result) {
         println!("\nresult:\n{text}");
     }
     Ok(())
 }
 
+/// `meta.json` keeps times as `epoch:<seconds>` so the format has no timezone assumptions.
+/// A person reading `show` should not have to decode that, so it is rendered here and the
+/// stored value is left alone.
+fn render_meta(meta: &serde_json::Value) -> Result<String> {
+    let mut shown = meta.clone();
+    for key in ["started", "finished"] {
+        let Some(text) = shown.get(key).and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(seconds) = text.strip_prefix("epoch:").and_then(|s| s.parse::<u64>().ok()) {
+            shown[key] = serde_json::json!(human_time(seconds));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&shown)?)
+}
+
+/// Seconds since the epoch as a UTC timestamp, without pulling in a date library.
+fn human_time(seconds: u64) -> String {
+    let (days, rem) = (seconds / 86_400, seconds % 86_400);
+    let (h, m, s) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    // civil-from-days (Howard Hinnant's algorithm), shifted to the Unix epoch
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
 fn ship(args: &[String]) -> Result<()> {
     let id = args.first().ok_or_else(|| anyhow!("ship needs a session id"))?;
-    let dir = sessions::session_dir(id);
+    let dir = sessions::session_dir_checked(id)?;
     if !dir.is_dir() {
         return Err(anyhow!("no session {id} at {}", dir.display()));
     }
@@ -310,7 +348,22 @@ fn adopt(args: &[String]) -> Result<()> {
     }
     fs::remove_file(&manifest_path).ok();
 
+    // The id came out of the bundle's own manifest, i.e. from another machine. Validate it
+    // and then prove the join stayed inside the sessions root, because the next lines delete
+    // whatever is there before moving the bundle in.
+    sessions::validate_id(&id)?;
     let dest = sessions::session_dir(&id);
+    let root = sessions::sessions_root();
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+    let parent = dest.parent().unwrap_or(&root).to_path_buf();
+    let canonical_parent = parent.canonicalize().unwrap_or_else(|_| parent.clone());
+    if !canonical_parent.starts_with(&canonical_root) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(anyhow!(
+            "the bundle names a session outside {}: {id:?}",
+            root.display()
+        ));
+    }
     if dest.exists() {
         fs::remove_dir_all(&dest)?;
     }

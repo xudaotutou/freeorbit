@@ -6,7 +6,7 @@ component, and a boundary stack that starts before the container.**
 | | |
 |---|---|
 | version | `0.9.1` (tag `v0.9.1`): MIT licence, published image, official publish path |
-| checks | **276** offline — no key, no network, no container (`make check`, ~1 min) |
+| checks | **291** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |
 | licence | MIT |
@@ -121,7 +121,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 276 checks, no key, no network, no container (~1 min)
+make check                                   # 291 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -157,7 +157,7 @@ sessions` lists what a machine has run; `make tui` steers a live session.
   containers, both verified against podman (`docs/deploy.md`).
 - **Sessions as data** — the transcript is the model's memory (it may rewrite it), `meta.json`,
   one owner per session via `flock`, `ship`/`adopt` between nodes with per-file hashes.
-- **Measurement** — 276 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
+- **Measurement** — 291 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
   benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -168,7 +168,7 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
 | [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |
-| [Verification](docs/verification.md) | exactly what the 276 checks cover |
+| [Verification](docs/verification.md) | exactly what the 291 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |

@@ -24,6 +24,50 @@ pub fn sessions_root() -> PathBuf {
 }
 
 /// The directory for one session id.
+/// A session id must be a single path component.
+///
+/// Ids arrive from three places that are not the program itself: `--session`, the manifest of
+/// a bundle handed to `adopt` (which travels between nodes and is not trusted), and a
+/// sub-agent's derived name. Joining `../..` onto the sessions root would escape it, and
+/// `adopt` deletes the destination before writing, so an unchecked id is an arbitrary
+/// directory write and a deletion — measured, before this check existed.
+pub fn validate_id(id: &str) -> Result<()> {
+    if id.is_empty() {
+        return Err(anyhow!("a session id must not be empty"));
+    }
+    if id.len() > 128 {
+        return Err(anyhow!("a session id must be at most 128 bytes"));
+    }
+    if id.contains('/') || id.contains('\\') {
+        return Err(anyhow!(
+            "a session id must not contain a path separator: {id:?}"
+        ));
+    }
+    if id.contains("..") {
+        return Err(anyhow!(
+            "a session id must not contain \"..\": {id:?} (that would leave the sessions directory)"
+        ));
+    }
+    if id.starts_with('.') {
+        return Err(anyhow!(
+            "a session id must not start with a dot: {id:?} (that names a hidden file)"
+        ));
+    }
+    if let Some(c) = id.chars().find(|c| c.is_control()) {
+        return Err(anyhow!(
+            "a session id must not contain control characters (found {:?})",
+            c
+        ));
+    }
+    Ok(())
+}
+
+/// The directory for a session id that came from outside the program.
+pub fn session_dir_checked(id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    Ok(session_dir(id))
+}
+
 pub fn session_dir(id: &str) -> PathBuf {
     sessions_root().join(id)
 }

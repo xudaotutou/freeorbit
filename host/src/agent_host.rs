@@ -155,6 +155,43 @@ fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
 
 /// Charge a usage report. A gateway that reports the cost directly is trusted over our
 /// own price table; otherwise tokens are priced from ORBIT_PRICE_*.
+/// Progress goes to stderr so a person watching a long run sees it, and so `podman logs`
+/// shows it too. `ORBIT_QUIET=1` turns it off; stdout stays reserved for the summary.
+fn progress_enabled() -> bool {
+    std::env::var_os("ORBIT_QUIET").is_none_or(|v| v.is_empty())
+}
+
+fn progress(line: &str) {
+    if progress_enabled() {
+        eprintln!("orbitd: {line}");
+    }
+}
+
+/// `1234` -> `1.2k`, `524288` -> `524.3k`: the same shape the guest's footer uses.
+fn fmt_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// One line for a command the model asked to run.
+///
+/// Whitespace is folded rather than cut at the first newline: a heredoc's first line is
+/// "cat <<'EOF'", which tells a watcher nothing, while the folded form shows what is being
+/// built. The line is bounded so a huge `python -c` cannot flood a terminal.
+fn command_preview(shell: &str) -> String {
+    let folded = shell.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut shown: String = folded.chars().take(120).collect();
+    if folded.chars().count() > 120 {
+        shown.push('…');
+    }
+    shown
+}
+
 fn charge_reported(usage: &mut Usage, reported: &crate::llm::Usage) {
     usage.input_tokens = usage.input_tokens.saturating_add(reported.input);
     usage.output_tokens = usage.output_tokens.saturating_add(reported.output);
@@ -987,6 +1024,7 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         async move {
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
+            progress(&format!("$ {}", command_preview(&shell)));
             let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight, &session)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1021,6 +1059,11 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
             )
         });
         async move {
+            progress(&format!(
+                "$ {}   (stop when the output contains {:?})",
+                command_preview(&shell),
+                stop_on
+            ));
             let (code, output, stopped_early) =
                 run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight, &session)
                     .await
@@ -1056,6 +1099,12 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         });
         async move {
             let n = commands.len();
+            for command in &commands {
+                progress(&format!(
+                    "$ {}   ({n} commands, concurrent)",
+                    command_preview(&command.shell)
+                ));
+            }
             let session_for_log = session.clone();
             let mut set = tokio::task::JoinSet::new();
             for (i, command) in commands.into_iter().enumerate() {
@@ -1148,6 +1197,15 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                         ),
                     }
                     persist_meta(state, "running", None);
+                    progress(&format!(
+                        "turn {} · ctx {}/{} · {} in / {} out · ${:.4}",
+                        state.turns,
+                        fmt_tokens(state.last_input_tokens),
+                        fmt_tokens(state.settings.context_limit as u64),
+                        fmt_tokens(state.usage.input_tokens),
+                        fmt_tokens(state.usage.output_tokens),
+                        state.usage.cost_micros as f64 / 1_000_000.0
+                    ));
                 });
                 return Ok(reply);
             }
@@ -1189,6 +1247,15 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                     charge_reported(&mut state.usage, usage);
                 }
                 persist_meta(state, "running", None);
+                progress(&format!(
+                    "turn {} · ctx {}/{} · {} in / {} out · ${:.4}",
+                    state.turns,
+                    fmt_tokens(state.last_input_tokens),
+                    fmt_tokens(state.settings.context_limit as u64),
+                    fmt_tokens(state.usage.input_tokens),
+                    fmt_tokens(state.usage.output_tokens),
+                    state.usage.cost_micros as f64 / 1_000_000.0
+                ));
             });
             match completion.finish {
                 crate::llm::Finish::Finished => Ok(completion.text),
