@@ -60,8 +60,13 @@ jobs:
 
       # The browser UI is not in `make check` (it needs the MoonBit toolchain and Network to
       # resolve its pre-1.0 dependencies), but a broken bundle is still a broken product.
+      # `moon update` refreshes the registry index: a fresh runner knows the official modules
+      # and not the third-party ones, and says so only as a warning.
       - name: The console UI compiles
-        run: make ui-check
+        run: |
+          ( cd ui && moon update )
+          make ui-check
+          make ui
 
       - name: The console UI's logic holds
         run: |
