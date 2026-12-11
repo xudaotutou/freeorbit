@@ -69,6 +69,7 @@
 //! who created a session. Both backends share the file; `backend` says which one started it
 //! (`local` or `k8s`) and the backend is what a stop uses to rebuild the handle.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -100,6 +101,23 @@ pub const GATEWAY_PORT: u16 = 18990;
 /// The source of the gateway's key, inherited by the runtime process and passed to the
 /// gateway container by name. It is never put on a command line.
 pub const GATEWAY_KEY_VAR: &str = "ORBIT_API_KEY";
+
+/// The environment variable the gateway records as a usage-ledger line's optional `owner`.
+///
+/// The console sets it per session (local: a container environment entry; k8s: the gateway
+/// container's `env`), so the gateway's authoritative ledger can attribute spend to the person
+/// who asked for the session. The variable name is the contract another component writes; it
+/// is named once here and referenced from both backends.
+pub const LEDGER_OWNER_VAR: &str = "ORBIT_LEDGER_OWNER";
+
+/// The console's per-session ownership metadata: `$ORBIT_HOME/sessions/<id>/owner`.
+///
+/// Written once, never overwritten (see [`write_owner_if_absent`]). It is a convenience for
+/// other tools and for an operator looking at a session; the **authoritative** ownership is
+/// the append-only launch record, because this file lives in the directory the launched agent
+/// can write (its own session directory is mounted writable at `/state/sessions/<id>`), while
+/// `launches.jsonl` lives outside every writable mount.
+pub const OWNER_FILE: &str = "owner";
 
 /// The session directory's name inside the container: `$ORBIT_HOME/sessions/<id>`.
 pub const STATE_ROOT_IN_CONTAINER: &str = "/state";
@@ -178,6 +196,12 @@ pub struct SessionSpec {
     pub model: Option<String>,
     /// An optional spend ceiling (`ORBIT_MAX_COST`), in USD.
     pub max_cost_usd: Option<f64>,
+    /// The authenticated owner the session was started for. Recorded in the launch record
+    /// (authoritative) and in `<session>/owner` (convenience), and passed to the gateway as
+    /// `ORBIT_LEDGER_OWNER` so its ledger can attribute spend. `None` means the console did not
+    /// authenticate a caller (every API start has one; a direct launcher call in a test may
+    /// not).
+    pub owner: Option<String>,
 }
 
 /// A started (or startable) session. This is what the API returns with 201.
@@ -295,6 +319,13 @@ impl LocalLauncher {
         let state_dir = std::fs::canonicalize(&state_dir)
             .with_context(|| format!("could not resolve {}", state_dir.display()))?;
 
+        // 2b. The console's ownership metadata. Written before anything runs so a launch that
+        //     fails halfway still says whose session directory it is; never overwritten, so a
+        //     retry cannot change the owner of an existing record.
+        if let Some(owner) = spec.owner.as_deref() {
+            write_owner_if_absent(&state_dir, owner)?;
+        }
+
         // 3. The gateway's key, read at launch time. It goes only into the runtime child's
         //    environment for the gateway container (see `execute`), never onto an argv.
         let key = self.gateway_key()?;
@@ -311,7 +342,8 @@ impl LocalLauncher {
             &spec,
             agent,
         );
-        let gateway_args = gateway_arguments(&self.settings.image, gateway, agent);
+        let gateway_args =
+            gateway_arguments(&self.settings.image, gateway, agent, spec.owner.as_deref());
 
         // 4. Agent first, then the gateway in its network namespace — the same order as
         //    container/run.sh. The image's entrypoint waits for the gateway's port, so the
@@ -333,6 +365,7 @@ impl LocalLauncher {
             backend: BACKEND_LOCAL.to_string(),
             task: spec.task.clone(),
             containers: handle.containers.clone(),
+            owner: spec.owner.clone(),
         };
         if let Err(error) = append_launch(&self.home, &record) {
             let _ = self.run_checked(&remove_arguments(&handle), None).await;
@@ -741,6 +774,7 @@ impl K8sLauncher {
             backend: BACKEND_K8S.to_string(),
             task: spec.task.clone(),
             containers: handle.containers.clone(),
+            owner: spec.owner.clone(),
         };
         if let Err(error) = append_launch(&self.home, &record) {
             let _ = self.delete_pod_raw(&pod).await;
@@ -884,6 +918,11 @@ pub fn pod_manifest(
         // The authoritative usage ledger: written here, never mounted into the agent.
         env_pair("ORBIT_AUDIT_FILE", "/audit/usage.jsonl"),
     ]);
+    // Attribution for the ledger, on the gateway only: the agent has no business knowing who
+    // pays for the session (and it is not its credential anyway).
+    if let Some(owner) = spec.owner.as_deref() {
+        gateway_env.push(env_pair(LEDGER_OWNER_VAR, owner.to_string()));
+    }
 
     let mut agent_env = vec![
         env_pair("ORBIT_LLM_PROXY", "1".to_string()),
@@ -1332,6 +1371,11 @@ pub struct LaunchRecord {
     pub task: String,
     /// The containers (or Pod name) the backend started, agent first.
     pub containers: Vec<String>,
+    /// The authenticated owner, when the console had one. `None` on a record written before
+    /// multi-user existed (and on a launcher call that named no owner); the API treats such a
+    /// session as "no owner": visible to administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// Serializes appends to the launch record within this process.
@@ -1362,6 +1406,60 @@ pub fn append_launch(home: &Path, record: &LaunchRecord) -> Result<()> {
     Ok(())
 }
 
+/// Write `<session>/owner` once. An existing owner file is never overwritten.
+///
+/// The file is metadata, not authority: it lives in the directory the launched agent can write
+/// (its own session directory is the one writable mount under `/state`), so authorization uses
+/// the launch record instead. It exists because an operator or another tool looking at a
+/// session directory should not have to parse the append-only launch record to find out whose
+/// session it is.
+///
+/// A different owner already recorded is an error, not an overwrite: the API rejects a supplied
+/// id that another user owns before it gets here, so reaching this is a race or a bug, and
+/// silently changing the owner would be worse than a failed launch.
+pub fn write_owner_if_absent(state_dir: &Path, owner: &str) -> Result<()> {
+    use std::io::Write;
+    // The caller validated the name; the file is one line, so a newline cannot forge one.
+    if owner.chars().any(char::is_control) {
+        bail!("owner {owner:?} contains control characters");
+    }
+    let path = state_dir.join(OWNER_FILE);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            writeln!(file, "{owner}")
+                .with_context(|| format!("could not write {}", path.display()))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = std::fs::read_to_string(&path)
+                .with_context(|| format!("could not read {}", path.display()))?;
+            let existing = existing.trim();
+            if existing == owner {
+                Ok(())
+            } else {
+                bail!(
+                    "session directory {} already belongs to {existing:?}, not {owner:?}; the                      owner is never overwritten",
+                    state_dir.display()
+                )
+            }
+        }
+        Err(error) => Err(error).with_context(|| format!("could not create {}", path.display())),
+    }
+}
+
+/// The owner recorded in `<session>/owner`, if any. Convenience only; see
+/// [`LaunchRecord::owner`] for the authoritative answer.
+pub fn read_owner_file(state_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(state_dir.join(OWNER_FILE))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|owner| !owner.is_empty())
+}
+
 /// The newest launch record for a session, if this console ever started it.
 ///
 /// Lines that do not parse are skipped (a torn append must not hide an earlier record); a
@@ -1384,6 +1482,33 @@ pub fn read_launch(home: &Path, session: &str) -> Result<Option<LaunchRecord>> {
         }
     }
     Ok(None)
+}
+
+/// Every session's newest launch record, keyed by session id.
+///
+/// One pass over the append-only file instead of one `read_launch` per session (which would be
+/// quadratic on a long-lived volume): later lines overwrite earlier ones, so the map holds the
+/// most recent launch of each session. A missing file is an empty map (a fresh or read-only
+/// deployment); a file that cannot be read is an error the caller may treat as "no records".
+pub fn read_launches(home: &Path) -> Result<HashMap<String, LaunchRecord>> {
+    let path = home.join(LAUNCHES_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", path.display()))
+        }
+    };
+    let mut records = HashMap::new();
+    for line in text.lines() {
+        // A torn append is skipped, not fatal: the earlier record for that session still
+        // counts, which is the safe direction for ownership.
+        let Ok(record) = serde_json::from_str::<LaunchRecord>(line) else {
+            continue;
+        };
+        records.insert(record.session.clone(), record);
+    }
+    Ok(records)
 }
 
 // --- argv -------------------------------------------------------------------------------
@@ -1457,7 +1582,12 @@ fn agent_arguments(
 }
 
 /// The gateway container: the provider credential's only home, sharing the agent's network.
-fn gateway_arguments(image: &str, name: &str, agent: &str) -> Vec<String> {
+///
+/// `owner` is the authenticated user the session is for. It goes to the **gateway** (never the
+/// agent) as `ORBIT_LEDGER_OWNER`, where the ledger writer records it on each usage line. It is
+/// not a secret, so a plain `NAME=value` argument is fine; unlike the provider key, which is
+/// passed by name only so the value never appears in `ps`.
+fn gateway_arguments(image: &str, name: &str, agent: &str, owner: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
         "-d".to_string(),
@@ -1468,6 +1598,10 @@ fn gateway_arguments(image: &str, name: &str, agent: &str) -> Vec<String> {
     args.push(format!("--network=container:{agent}"));
     args.push("-e".to_string());
     args.push(format!("ORBIT_GATEWAY_LISTEN=127.0.0.1:{GATEWAY_PORT}"));
+    if let Some(owner) = owner {
+        args.push("-e".to_string());
+        args.push(format!("{LEDGER_OWNER_VAR}={owner}"));
+    }
     // No `=value`: the runtime takes the value from the child process's environment, where
     // `LocalLauncher` put it. It is therefore never on a command line or in `ps`.
     args.push("-e".to_string());
@@ -1685,6 +1819,7 @@ mod tests {
             "freeorbit:test",
             "freeorbit-1a2b3c-abcdef-gateway",
             "freeorbit-1a2b3c-abcdef",
+            None,
         );
         assert!(args.contains(&"--network=container:freeorbit-1a2b3c-abcdef".to_string()));
         assert!(args.contains(&"ORBIT_GATEWAY_LISTEN=127.0.0.1:18990".to_string()));
@@ -1718,6 +1853,7 @@ mod tests {
                 "freeorbit-1a2b3c-abcdef".into(),
                 "freeorbit-1a2b3c-abcdef-gateway".into(),
             ],
+            owner: Some("alice".into()),
         };
         append_launch(&root, &record).unwrap();
         append_launch(&root, &record).unwrap();
@@ -1731,6 +1867,73 @@ mod tests {
                 .count(),
             2
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_gateway_is_told_who_owns_the_session() {
+        let args = gateway_arguments(
+            "freeorbit:test",
+            "freeorbit-1a2b3c-abcdef-gateway",
+            "freeorbit-1a2b3c-abcdef",
+            Some("alice"),
+        );
+        assert!(
+            args.contains(&format!("{LEDGER_OWNER_VAR}=alice")),
+            "the gateway's ledger needs the owner: {args:?}"
+        );
+        // The agent never gets it: attribution is the gateway's input.
+        let spec = SessionSpec {
+            task: "tidy the build".into(),
+            owner: Some("alice".into()),
+            ..Default::default()
+        };
+        let agent = agent_arguments(
+            "freeorbit:test",
+            "1a2b3c-abcdef",
+            Path::new("/srv/work"),
+            Path::new("/srv/home"),
+            Path::new("/srv/home/sessions/1a2b3c-abcdef"),
+            &spec,
+            "freeorbit-1a2b3c-abcdef",
+        );
+        assert!(!agent.iter().any(|arg| arg.contains(LEDGER_OWNER_VAR)));
+
+        // No owner, no variable: an unauthenticated launcher call records none.
+        let args = gateway_arguments("freeorbit:test", "g", "a", None);
+        assert!(!args.iter().any(|arg| arg.contains(LEDGER_OWNER_VAR)));
+    }
+
+    #[test]
+    fn the_owner_file_is_written_once_and_never_overwritten() {
+        let root = std::env::temp_dir().join(format!(
+            "orbit-owner-file-{}-{}",
+            std::process::id(),
+            now_seconds()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        write_owner_if_absent(&root, "alice").unwrap();
+        assert_eq!(read_owner_file(&root).as_deref(), Some("alice"));
+        assert_eq!(
+            std::fs::read_to_string(root.join(OWNER_FILE)).unwrap(),
+            "alice\n",
+            "one line, so a name cannot forge a second record"
+        );
+        // A retry by the same owner is a no-op, not an error.
+        write_owner_if_absent(&root, "alice").unwrap();
+        // A different owner is refused instead of overwriting.
+        let error = write_owner_if_absent(&root, "bob").unwrap_err().to_string();
+        assert!(error.contains("never overwritten"), "{error}");
+        assert_eq!(read_owner_file(&root).as_deref(), Some("alice"));
+
+        // A control character in the name is refused before the file is created.
+        let fresh = root.join("fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        assert!(write_owner_if_absent(&fresh, "alice\nmallory").is_err());
+        assert!(!fresh.join(OWNER_FILE).exists());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

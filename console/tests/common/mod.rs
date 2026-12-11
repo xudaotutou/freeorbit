@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use orbit_console::config::LauncherSettings;
+use orbit_console::config::{AuthSettings, LauncherSettings};
 use orbit_console::{AppState, Config};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -132,6 +132,22 @@ impl Drop for Fixture {
     }
 }
 
+/// A configuration for a test server: this fixture's home, token mode, no launcher, no
+/// quotas, no retention. Tests override the one field they exercise.
+pub fn base_config(fixture: &Fixture) -> Config {
+    Config {
+        home: fixture.home().to_path_buf(),
+        auth: AuthSettings::token_mode(TOKEN),
+        listen: "127.0.0.1:0".parse().expect("a literal loopback address"),
+        ui_dist: fixture.ui_dist(),
+        launcher: LauncherSettings::default(),
+        max_sessions_per_owner: 0,
+        max_spend_usd_per_owner: 0.0,
+        retention_days: 0,
+        audit_file: fixture.home().join("audit").join("usage.jsonl"),
+    }
+}
+
 /// The console router on an ephemeral port, with a real server thread behind it.
 pub struct TestServer {
     pub addr: SocketAddr,
@@ -155,6 +171,21 @@ impl TestServer {
         Self::start_config(fixture, token, ui_dist, LauncherSettings::default())
     }
 
+    /// A server with a caller-built configuration (auth mode, quotas, retention, launcher).
+    ///
+    /// The listen address is always an ephemeral loopback port: the caller builds everything
+    /// else, so a multi-user test can say exactly which identity mode it exercises.
+    pub fn start_with_config(_fixture: &Fixture, mut config: Config) -> Self {
+        let std_listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+        std_listener
+            .set_nonblocking(true)
+            .expect("put the listener in non-blocking mode");
+        let addr = std_listener.local_addr().expect("listener address");
+        config.listen = addr;
+        Self::serve(config, std_listener, addr)
+    }
+
     /// A server whose API may start sessions, with the given launcher settings.
     ///
     /// The `LocalLauncher` is pointed at whatever `ORBIT_LAUNCHER_CMD` the settings name, so a
@@ -176,12 +207,16 @@ impl TestServer {
             .expect("put the listener in non-blocking mode");
         let addr = std_listener.local_addr().expect("listener address");
         let config = Config {
-            home: fixture.home().to_path_buf(),
-            token: token.to_string(),
-            listen: addr,
+            auth: AuthSettings::token_mode(token),
             ui_dist: ui_dist.unwrap_or_else(|| fixture.ui_dist()),
             launcher,
+            ..base_config(fixture)
         };
+        Self::serve(config, std_listener, addr)
+    }
+
+    fn serve(mut config: Config, std_listener: std::net::TcpListener, addr: SocketAddr) -> Self {
+        config.listen = addr;
         let state =
             Arc::new(AppState::new(config).expect("the test launcher configuration is valid"));
         let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -269,6 +304,18 @@ pub fn request(
     token: Option<&str>,
     body: Option<&str>,
 ) -> HttpResponse {
+    request_with_headers(addr, method, path, token, body, &[])
+}
+
+/// The same request with extra headers, for the `header` identity mode.
+pub fn request_with_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    extra: &[(&str, &str)],
+) -> HttpResponse {
     let mut stream = TcpStream::connect(addr).expect("connect to the test server");
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -281,6 +328,9 @@ pub fn request(
         format!("{method} {path} HTTP/1.1\r\nHost: console.test\r\nConnection: close\r\n");
     if let Some(token) = token {
         head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    for (name, value) in extra {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
     if let Some(body) = body {
         head.push_str("Content-Type: application/json\r\n");

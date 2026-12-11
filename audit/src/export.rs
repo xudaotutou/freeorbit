@@ -8,8 +8,12 @@
 //! order is fixed and documented here because a CSV whose columns move is not data:
 //!
 //! ```text
-//! ts,model,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash
+//! ts,model,owner,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash
 //! ```
+//!
+//! `owner` sits after `model`, mirroring its position in the ledger line. A line without an
+//! `owner` field (an older ledger, or a gateway started without `ORBIT_LEDGER_OWNER`) gets an
+//! empty cell — never the string "unowned": the attribution is simply absent.
 //!
 //! Missing values are empty cells, never `0` and never `null`: a call with no reported cost and
 //! a call that cost nothing are different rows. Fields are quoted only when they need to be
@@ -22,9 +26,10 @@ use std::str::FromStr;
 use crate::chain::{Entry, Ledger};
 
 /// The fixed CSV header. Tests pin it; changing it is a format change.
-pub const CSV_COLUMNS: [&str; 11] = [
+pub const CSV_COLUMNS: [&str; 12] = [
     "ts",
     "model",
+    "owner",
     "input_tokens",
     "output_tokens",
     "cached_tokens",
@@ -144,7 +149,7 @@ fn cell(entry: &Entry, column: &str) -> String {
             .text(column)
             .map(|text| csv_escape(&text))
             .unwrap_or_default(),
-        "model" | "error" => entry
+        "model" | "error" | "owner" => entry
             .text(column)
             .map(|text| csv_escape(&text))
             .unwrap_or_default(),
@@ -171,7 +176,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::chain::test_support::{chain_text, fields, make_line};
+    use crate::chain::test_support::{chain_text, fields, fields_owned, make_line};
     use crate::chain::{RawLedger, parse_ledger};
     use crate::GENESIS_HASH;
 
@@ -202,23 +207,41 @@ mod tests {
         assert_eq!(lines.len(), 4, "header plus three data rows");
         assert_eq!(
             lines[0],
-            "ts,model,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash"
+            "ts,model,owner,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash"
         );
-        // Column order is the header's, cell by cell.
+        // Column order is the header's, cell by cell. No owner on these lines: empty cell.
         let second: Vec<&str> = lines[1].split(',').collect();
         assert_eq!(second[0], "1700000001");
         assert_eq!(second[1], "model-a");
-        assert_eq!(second[2], "10");
-        assert_eq!(second[3], "2");
-        assert_eq!(second[6], "200");
-        assert_eq!(second[7], "1");
+        assert_eq!(second[2], "");
+        assert_eq!(second[3], "10");
+        assert_eq!(second[4], "2");
+        assert_eq!(second[7], "200");
+        assert_eq!(second[8], "1");
         // No cost is an empty cell, not 0 and not null.
-        assert_eq!(second[5], "");
-        assert_eq!(second[8], "");
-        assert_eq!(second[9], GENESIS_HASH);
-        assert_eq!(second[10].len(), 64);
+        assert_eq!(second[6], "");
+        assert_eq!(second[9], "");
+        assert_eq!(second[10], GENESIS_HASH);
+        assert_eq!(second[11].len(), 64);
         // A reported cost keeps the number as written.
-        assert_eq!(lines[2].split(',').nth(5), Some("0.00042"));
+        assert_eq!(lines[2].split(',').nth(6), Some("0.00042"));
+    }
+
+    #[test]
+    fn csv_has_an_owner_column_after_model() {
+        let ledger = ledger(&[
+            fields_owned(1_700_000_001, "model-a", Some("alice"), 10, 2, None),
+            fields(1_700_000_002, "model-b", 20, 3, None),
+        ]);
+        let mut out = Vec::new();
+        export(&ledger, Format::Csv, &Filter::default(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let header: Vec<&str> = lines[0].split(',').collect();
+        assert_eq!(header[2], "owner", "owner is documented right after model");
+        assert_eq!(lines[1].split(',').nth(2), Some("alice"));
+        // A line with no owner gets an empty cell, never the word "unowned" and never "null".
+        assert_eq!(lines[2].split(',').nth(2), Some(""));
     }
 
     #[test]

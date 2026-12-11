@@ -15,7 +15,9 @@
 //! - **Read-mostly, with two narrow writes.** The session crate's append to
 //!   `human/inbox.jsonl` and its `stop` touch are the only writes to a session directory. The
 //!   console also appends its own launch record (`$ORBIT_HOME/launches.jsonl`), because "who
-//!   started this session" must not be answerable from a model-writable file (ADR 0006).
+//!   started this session" must not be answerable from a model-writable file (ADR 0006), and
+//!   its own action audit (`$ORBIT_HOME/console-audit.jsonl`). Neither is under a path a
+//!   launched agent can write.
 //! - **Starting a session is a deliberate, pluggable operation.** A read-only deployment gets
 //!   [`launcher::NoopLauncher`] and answers 501 to a start; a deployment that opted in gets
 //!   [`launcher::LocalLauncher`] (one agent container and one gateway container per session
@@ -29,11 +31,15 @@
 //!
 //! | module | what it owns |
 //! |---|---|
-//! | [`config`] | environment parsing, the fail-closed token rule and the launcher settings |
-//! | [`auth`] | bearer-token middleware for every route but `/api/health` |
+//! | [`config`] | environment parsing, the fail-closed auth/launcher rules and the quotas |
+//! | [`auth`] | identity middleware (`token` / `header` / `jwt`) for every route but `/api/health` |
+//! | [`jwt`] | HS256 verification: base64url + HMAC-SHA256, `exp`/`nbf`/`iss`/`aud` |
 //! | [`ids`] | session id validation (one path component, never escapes the root) |
-//! | [`api`] | the `/api` handlers and their JSON |
-//! | [`launcher`] | the `Launcher` seam: start/status/stop a session, and the launch record |
+//! | [`api`] | the `/api` handlers, ownership, quotas, and their JSON |
+//! | [`launcher`] | the `Launcher` seam: start/status/stop a session, the launch record, owner |
+//! | [`console_audit`] | the console's own append-only action audit |
+//! | [`quota`] | reading the gateway's ledger for the per-owner spend quota |
+//! | [`retention`] | pruning disposable `ephemeral/` workspace copies, never session records |
 //! | [`assets`] | static files from `ui/dist`, with a traversal-proof resolver |
 //!
 //! The binary is [`main`](../src/main.rs): parse config, bind, print the address, serve.
@@ -43,8 +49,12 @@ pub mod api;
 pub mod assets;
 pub mod auth;
 pub mod config;
+pub mod console_audit;
 pub mod ids;
+pub mod jwt;
 pub mod launcher;
+pub mod quota;
+pub mod retention;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -91,11 +101,11 @@ impl AppState {
 
 /// The router.
 ///
-/// **Data needs a token; the page shell does not.** One router with one middleware keeps the
-/// rule in a single place: [`auth::require_token`] lets through `/api/health` and everything
-/// that is not under `/api` (the static shell), and demands a bearer token for every API
-/// path — including paths that do not exist, so the 401/404 difference cannot be used to
-/// enumerate routes.
+/// **Data needs an identity; the page shell does not.** One router with one middleware keeps
+/// the rule in a single place: [`auth::authenticate`] lets through `/api/health` and
+/// everything that is not under `/api` (the static shell), and requires a valid identity
+/// (`token`, `header` or `jwt` mode) for every API path — including paths that do not exist,
+/// so the 401/404 difference cannot be used to enumerate routes.
 ///
 /// The shell is public on purpose: a browser cannot load a page that demands a header before
 /// any code exists to send one, and the shell is the same bytes for every viewer with no
@@ -124,12 +134,17 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/sessions/{id}/stop",
             axum::routing::post(api::request_stop),
         )
+        .route("/api/retention", get(api::retention_report))
+        .route(
+            "/api/retention/prune",
+            axum::routing::post(api::retention_prune),
+        )
         .route("/", get(assets::index))
         .route("/{*path}", get(assets::asset))
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            auth::require_token,
+            auth::authenticate,
         ))
         .with_state(state)
 }

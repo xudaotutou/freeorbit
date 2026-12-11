@@ -1,6 +1,6 @@
 [package]
 name = "orbitd"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "FreeOrbit host: embeds the MoonBit agent component and serves its imports"
 license = "MIT"

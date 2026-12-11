@@ -1,6 +1,7 @@
 # The usage ledger: a hash chain, and what it proves
 
-Status: implemented — gateway hash chain, `audit/` verifier, `tests/audit_tests.sh`
+Status: implemented — gateway hash chain with optional owner attribution, `audit/` verifier,
+`tests/audit_tests.sh`
 Date: 2026-12-11
 Related: [ADR 0005](adr/0005-security-posture.md), [ADR 0006](adr/0006-console-control-plane.md),
 [operations](operations.md), [limitations](limitations.md)
@@ -28,9 +29,20 @@ One forwarded model call is one JSON line, appended with `O_APPEND`. A real one:
 {"ts":1796971265,"model":"model-a","input_tokens":120,"output_tokens":30,"cached_tokens":7,"cost_usd":null,"status":200,"duration_ms":2,"prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"50103c2fbbda5bbc18814b2e026433641c2c98aaf8fd62e4ffac2fc66b850a30"}
 ```
 
-- The field order is part of the format: `ts`, `model`, `input_tokens`, `output_tokens`,
-  `cached_tokens`, `cost_usd`, `status`, `duration_ms`, an optional `error`, then `prev`, then
-  `hash`. A line with the same values in another order is a different line.
+The same call with `ORBIT_LEDGER_OWNER=alice` — the only difference is one optional field:
+
+```json
+{"ts":1796971265,"model":"model-a","owner":"alice","input_tokens":120,"output_tokens":30,"cached_tokens":7,"cost_usd":null,"status":200,"duration_ms":2,"prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"…"}
+```
+
+- The field order is part of the format: `ts`, `model`, an **optional** `owner`,
+  `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd`, `status`, `duration_ms`, an
+  optional `error`, then `prev`, then `hash`. A line with the same values in another order is a
+  different line.
+- `owner` is present only when the gateway's `ORBIT_LEDGER_OWNER` is non-empty, and lives
+  between `model` and `input_tokens`. When it is absent the line is byte-for-byte the old
+  format, so a ledger written before this field existed still verifies (and this verifier
+  accepts both shapes; see "Owner attribution" below).
 - `prev` is the previous line's `hash`; on the first line it is 64 zeros (the *genesis* hash
   constant).
 - `hash` is the SHA-256 of the line's JSON text with the `,"hash":"…"` suffix removed. That
@@ -52,6 +64,44 @@ One forwarded model call is one JSON line, appended with `O_APPEND`. A real one:
 Because the hash is over bytes, the writer and the verifier are deliberately separate
 implementations: MoonBit in `gateway/gateway.mbtx`, Rust in `audit/`. A bug in either shows up
 as a broken chain instead of as two programs agreeing on the same mistake.
+
+## Owner attribution: who spent
+
+The ledger's basic question is "what did this session spend". The per-user question —
+"what did *Alice* spend" — needs one more dimension, and the gateway has exactly one fact to
+give it: the environment variable `ORBIT_LEDGER_OWNER`.
+
+- **The gateway copies it into every line** (successes and failures alike, and MCP
+  tool-call lines too), as the optional `owner` field between `model` and `input_tokens`.
+  Empty, whitespace-only or unset means no field at all: old ledgers, and ledgers written by a
+  gateway with no owner configured, are unchanged and still verify.
+- **It is one field, not a chain change.** `owner` is ordinary field content inside the hashed
+  body: it changes the line's hash, so editing or stripping it breaks the chain at that line
+  like any other byte change. `prev`/`hash` computation, position and the genesis constant are
+  untouched.
+- **It is attribution, not authentication.** The gateway has no idea who set the variable. A
+  gateway started with `ORBIT_LEDGER_OWNER=bob` writes `bob` for every call it forwards; a
+  modified gateway can write any name on any line. The chain proves the label was not edited
+  after the fact — it does **not** prove the label was true when written. Treat `owner` as
+  "what the deployment claimed", which is exactly what a quota is enforced against, and put
+  real authentication (console tokens, session ids) in front of the process that sets it.
+  A deployment that gives each session its own gateway process with
+  `ORBIT_LEDGER_OWNER=<user>` gets an attributable per-user ledger; one that lets callers set
+  the variable themselves gets decoration.
+- Deployment constraint unchanged: **one writer per ledger file**. Owner attribution is a
+  field, not a second writer; a shared ledger still needs a single gateway process.
+
+The auditor groups by that field:
+
+- `orbitd-audit summary` prints a `by owner` section after `by model` (and `by_owner` in
+  `--json`). Lines with no owner — an old ledger, or a gateway started without the variable —
+  are grouped under the reserved name **`unowned`**, visibly apart from any real owner.
+  `summary --by-owner` is accepted as an explicit spelling of the same view.
+- `orbitd-audit spend --owner <name>` totals one owner: the sum of the `cost_usd` values the
+  provider reported, how many of that owner's calls reported no cost at all (so `$0` from a
+  provider that prices nothing is never mistaken for "free"), the call count and the tokens.
+  An owner with no lines is a zero total and exit 0, not an error.
+- `export --format csv` has an `owner` column and writes an empty cell for a line without one.
 
 ## What the chain proves
 
@@ -75,8 +125,10 @@ The chain is a powerful property and a narrow one. It does **not** prove:
   chain proves the ledger was not edited afterwards; it says nothing about whether every call
   reached the ledger, whether the gateway crashed between the provider's response and the
   append, or whether the deployment's `ORBIT_AUDIT_FILE` ever pointed here.
-- **Attribution.** A line says "a call with this model and this usage happened"; it does not
-  say which session, user, or task caused it, beyond what the model name and timestamp carry.
+- **Attribution.** The optional `owner` field records the label the gateway was configured
+  with — which is only as trustworthy as that process's configuration, because nothing in the
+  line proves who set the environment variable. The chain proves the label was not edited
+  afterwards; it does not prove it was true when written. See "Owner attribution" above.
 - **The writer's honesty.** The gateway holds the chain-writing code. A modified or malicious
   gateway can write a valid chain of false lines. The chain defends the *file's history*, not
   the *process that wrote it* — that is the same trust boundary as ADR 0005's "the gateway
@@ -125,7 +177,8 @@ A seal file is not secret. Publishing it is fine; publishing the key is not.
 ```
 orbitd-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
 orbitd-audit hashchain check <usage.jsonl> [--json]     # chain only, no seal options
-orbitd-audit summary <usage.jsonl> [--json]
+orbitd-audit summary <usage.jsonl> [--json] [--by-owner]
+orbitd-audit spend <usage.jsonl> --owner <name> [--json]
 orbitd-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>]
 orbitd-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
 ```
@@ -153,25 +206,48 @@ chain: BROKEN at line 2
 `prev-mismatch` or `malformed`, with `expected_hash`/`actual_hash` or
 `expected_prev`/`actual_prev`), which is what a CI gate should parse.
 
-`summary` totals calls, tokens and cost, grouped by model, with the first and last line's `ts`:
+`summary` totals calls, tokens and cost, grouped by model and by owner, with the first and last
+line's `ts`. Lines with no owner are the reserved `unowned` bucket:
 
 ```
 usage ledger: /audit/usage.jsonl
 calls: 4
 tokens: input 480, output 120, cached 28
-cost: unknown for all 4 call(s) (the provider reported none)
+cost: $0.000420 over 1 priced call(s); 3 call(s) reported no cost
 time: 1796971265 .. 1796971265 (unix seconds)
 by model:
   model-a: calls=2 input_tokens=240 output_tokens=60 cached_tokens=14 cost_usd=unknown calls_without_cost=2
-  model-b: calls=1 input_tokens=120 output_tokens=30 cached_tokens=7 cost_usd=unknown calls_without_cost=1
+  model-b: calls=1 input_tokens=120 output_tokens=30 cached_tokens=7 cost_usd=0.000420 calls_without_cost=0
   model-c: calls=1 input_tokens=120 output_tokens=30 cached_tokens=7 cost_usd=unknown calls_without_cost=1
+by owner (missing owner = unowned, attribution only):
+  alice: calls=3 input_tokens=360 output_tokens=90 cached_tokens=21 cost_usd=0.000420 calls_without_cost=2
+  bob: calls=1 input_tokens=120 output_tokens=30 cached_tokens=7 cost_usd=unknown calls_without_cost=1
+```
+
+In `--json`, the same grouping is `by_owner`: an object keyed by owner name, with the same
+totals shape as `models` and the reserved key `unowned` for unattributed lines.
+
+`spend` is the per-owner view: the sum of the costs the provider reported for that owner's
+calls, how many of those calls reported no cost at all, the call count and the tokens. An owner
+with no lines is `$0.000000` and exit 0. The reserved name `unowned` totals the lines with no
+owner.
+
+```
+$ orbitd-audit spend /audit/usage.jsonl --owner alice
+usage ledger: /audit/usage.jsonl
+owner: alice
+calls: 3
+tokens: input 360, output 90, cached 21, total 471
+cost: $0.000420 over 1 priced call(s); 2 call(s) reported no cost
 ```
 
 `export` refuses to invent data: jsonl re-emits the ledger's exact lines, CSV has the fixed
-column order `ts,model,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash`,
-and a missing value is an empty cell, never `0` and never `null`. `--since`/`--until` are
-inclusive unix-second bounds; a line with no numeric `ts` cannot satisfy a time filter and is
-excluded. Only data goes to stdout; the row count goes to stderr.
+column order
+`ts,model,owner,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash`
+(`owner` is column three, mirroring its position in the line; a line without one has an empty
+cell), and a missing value is an empty cell, never `0` and never `null`. `--since`/`--until`
+are inclusive unix-second bounds; a line with no numeric `ts` cannot satisfy a time filter and
+is excluded. Only data goes to stdout; the row count goes to stderr.
 
 `hashchain check` is `verify` without the seal flags: for pipelines that hold the ledger but
 not the key.
@@ -182,6 +258,11 @@ not the key.
   deterministic. Two gateways appending to the same path would fork the chain and `verify`
   would (correctly) report a break. Deployments give each session its own `ORBIT_AUDIT_FILE`,
   which is what the shipped manifests do.
+- **Multi-user attribution:** give each user's gateway/session its own
+  `ORBIT_LEDGER_OWNER=<user>` (and, as above, its own ledger file). `summary` then shows one
+  `by owner` row per user and `spend --owner` totals one of them. This is the ledger's side of
+  a per-user quota; enforcement needs the console/session side to agree on the same name. A
+  ledger from a single no-owner gateway remains valid and groups under `unowned`.
 - **Restart is supported.** At startup the gateway reads the last line's `hash` and continues
   from it (it prints `ledger chain continues from <hash>`).
 - **A ledger that predates the chain, or whose last line is truncated/corrupt**, makes the
@@ -201,18 +282,26 @@ not the key.
 ## Tests
 
 ```
-make audit-test        # cargo test in audit/ (25 unit tests) + tests/audit_tests.sh (93 checks)
+make audit-test        # cargo test in audit/ (30 unit tests) + tests/audit_tests.sh (147 checks)
 make audit             # cargo build --release
 make audit-musl        # static x86_64-unknown-linux-musl build
+make gateway-ledger-test   # tests/gateway_ledger_tests.sh (the writer's field-level contract)
 ```
 
 `tests/audit_tests.sh` drives a real `orbit-llm-gateway` against the scripted mock provider and
 pins the end-to-end story: three calls verify; one changed number is reported on its line; a
 deleted line breaks the join; a restarted gateway continues the chain; summary numbers match a
 hand calculation; the CSV header and row count are stable; a sealed file that gains a byte, is
-truncated, or is checked under the wrong key fails; sealing a broken chain is refused; and the
-exit codes are 0/1/2 as above.
+truncated, or is checked under the wrong key fails; sealing a broken chain is refused; the
+exit codes are 0/1/2 as above; and — with two gateways configured with different owners — the
+`owner` field survives verification, `summary` groups by owner with `unowned` for lines
+without one, `spend --owner` matches a hand calculation (including a priced call), and the CSV
+owner column is stable.
+
+`tests/gateway_ledger_tests.sh` pins the writer's field contract: ten fields without an owner,
+eleven with one (twelve on a failure line, which additionally carries `error`), with `owner`
+third, between `model` and `input_tokens`.
 
 The Rust unit tests independently pin SHA-256 against FIPS 180-4 vectors, HMAC-SHA256 against
-RFC 4231, and each of chain verification, tamper detection, deletion, CSV, summary and seal in
-isolation.
+RFC 4231, and each of chain verification, tamper detection, deletion, owner parsing, by-owner
+aggregation, spend, CSV, summary and seal in isolation.

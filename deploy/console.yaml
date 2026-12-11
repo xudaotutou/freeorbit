@@ -6,18 +6,53 @@
 #   an agent container plus a gateway sidecar sharing the Pod's network namespace) through
 #   `kubectl`, using this Deployment's ServiceAccount.
 #
-# Auth: one bearer token, no user database
-#   The console has exactly one auth mechanism: ORBIT_CONSOLE_TOKEN, a single bearer token
-#   every request except `GET /api/health` must send as `Authorization: Bearer <token>`.
-#   There is no ORBIT_CONSOLE_AUTH variable, no SSO, no per-user token and no TLS here —
-#   the console refuses to start without a token, and it warns when it binds a non-loopback
-#   address, so put it behind a TLS-terminating proxy or keep the Service private.
+# Auth: three modes, one identity (P2-4)
+#   ORBIT_CONSOLE_AUTH selects how a caller is identified; every mode ends in the same
+#   `Identity { user, admin }` the API enforces ownership and administrator endpoints with.
+#
+#     token   (default here) one shared bearer token. Every request is that one user
+#             (ORBIT_CONSOLE_TOKEN_USER, default `operator`) and an administrator — the
+#             single-user deployment the console always had. Correct for a small team behind
+#             one proxy credential; there are no per-person roles.
+#     header  the trusted proxy's user header (ORBIT_CONSOLE_USER_HEADER, default
+#             X-Forwarded-User). **Loopback listeners only**: trusting a header on a
+#             reachable socket would delegate authentication to the network, so the console
+#             refuses to start. In this manifest the listener is the Pod address, so header
+#             mode is used with a proxy sidecar in the same Pod: the console binds
+#             127.0.0.1 and the proxy listens on the Pod port. Optional
+#             ORBIT_CONSOLE_PROXY_SECRET (+ _PROXY_SECRET_HEADER) makes the proxy prove it
+#             sent the header; ORBIT_CONSOLE_ADMIN_USER names the one administrator.
+#     jwt     an HS256 JWT from an SSO issuer: ORBIT_CONSOLE_JWT_SECRET, with optional
+#             ORBIT_CONSOLE_JWT_ISSUER / _AUDIENCE and ORBIT_CONSOLE_ADMIN_ROLE (`admin`).
+#             The user is `sub`; `exp`/`nbf` are required to be sane. RS256/JWKS is NOT
+#             implemented in this build (see docs/multi-user.md) — do not set
+#             ORBIT_CONSOLE_JWT_JWKS_FILE.
+#
+#   In token mode create the token Secret out of band (the placeholder below is never a
+#   real token):
 #
 #     kubectl create secret generic orbit-console-token -n freeorbit \
 #       --from-literal=token="$(openssl rand -hex 32)"
 #
 #   The browser asks for the token once and keeps it in sessionStorage; `/` and the built
-#   script are public so a browser can boot, and every `/api/*` route needs the token.
+#   script are public so a browser can boot, and every `/api/*` route needs the identity.
+#   The console has no TLS: terminate it in the proxy, and never paste a real token into
+#   this file.
+#
+# Multi-user state on the console's volume
+#   $ORBIT_HOME (the PVC mounted at /state) holds:
+#     launches.jsonl         the console's append-only launch record; its `owner` field is
+#                            the authoritative owner (the API answers 404 for another user's
+#                            sessions, never 403)
+#     console-audit.jsonl    one line per control action: {ts, user, action, session, ok}
+#   Both are written outside every directory a session Pod can write. The spend quota
+#   (ORBIT_MAX_SPEND_USD_PER_OWNER) reads ORBIT_AUDIT_FILE (default
+#   $ORBIT_HOME/audit/usage.jsonl), which is the gateway's ledger: because each session Pod
+#   keeps its own emptyDir ledger, a collector must ship those ledgers to this path before
+#   the spend quota means anything. The session-count quota
+#   (ORBIT_MAX_SESSIONS_PER_OWNER) asks `kubectl` for each recorded Pod's phase.
+#   Retention (ORBIT_RETENTION_DAYS) prunes only $ORBIT_HOME/ephemeral/ workspace copies,
+#   never session records; this Deployment sets it to 0 (off).
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
@@ -31,7 +66,8 @@
 #   The data key must be `provider-key` (launcher::KEY_SECRET_FIELD). The alternative is
 #   ORBIT_PROVIDER_KEY_FILE: point it at a mounted Secret file and the console inlines the
 #   contents into the Pod spec it sends on kubectl's stdin, at the cost of the key living in
-#   the Pod object until the Pod is deleted. The Secret reference is the recommended mode.
+#   the Pod object until the Pod is deleted. The Secret reference is the recommended mode —
+#   this manifest never contains a key.
 #
 # The console image
 #   `make console-musl` builds the static binary; the image must also contain `kubectl`,
@@ -53,7 +89,7 @@
 #   A launch record lives in $ORBIT_HOME/launches.jsonl on the console's own volume. Two
 #   consoles would each believe they own different sessions; this Deployment therefore runs
 #   one replica with a ReadWriteOnce volume. Scaling out needs a shared record (or moving the
-#   record into the cluster), which is future work.
+#   record into the cluster), which is future work — see docs/multi-user.md.
 #
 # Verify without a cluster: kubeconform -strict deploy/console.yaml
 ---
@@ -95,7 +131,9 @@ roleRef:
   kind: Role
   name: freeorbit-console
 ---
-# Replace REPLACE_ME, or delete this object and create the Secret out of band:
+# A template, not a credential: `REPLACE_ME` is not a token and never becomes one. Replace
+# this object out of band, or delete it from this file and create the Secret before the
+# Deployment:
 #   kubectl create secret generic orbit-console-token -n freeorbit \
 #     --from-literal=token="$(openssl rand -hex 32)"
 apiVersion: v1
@@ -107,9 +145,11 @@ type: Opaque
 stringData:
   token: REPLACE_ME
 ---
-# The console's own state: launches.jsonl (the evidence a DELETE needs). The sessions started
-# as Pods keep their records inside the Pod; sharing those with the console needs an RWX
-# volume and is not wired up yet (see console/README.md).
+# The console's own state: launches.jsonl (the evidence a DELETE needs, and the authority for
+# a session's owner), console-audit.jsonl (who asked for what), an optional audit/usage.jsonl
+# for the spend quota, and ephemeral/ workspace copies for retention. The sessions started as
+# Pods keep their records inside the Pod; sharing those with the console needs an RWX volume
+# and is not wired up yet (see console/README.md).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -159,12 +199,32 @@ spec:
             - name: http
               containerPort: 18991
           env:
-            # Auth. The only variable that carries a secret.
+            # Auth mode. `token` is the single-user default and is what this manifest uses;
+            # `header` would require ORBIT_CONSOLE_LISTEN=127.0.0.1 plus a proxy sidecar in
+            # this Pod, and `jwt` would need ORBIT_CONSOLE_JWT_SECRET from a Secret.
+            - { name: ORBIT_CONSOLE_AUTH, value: "token" }
+            # Auth. The only variable that carries a secret in token mode.
             - name: ORBIT_CONSOLE_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: orbit-console-token
                   key: token
+            # Token mode's user name (the single administrator). Change it to the person or
+            # team the token belongs to; ownership and the audit trail use this name.
+            # - { name: ORBIT_CONSOLE_TOKEN_USER, value: "operator" }
+            #
+            # Quotas (0 = unlimited; both default to 0).
+            # - { name: ORBIT_MAX_SESSIONS_PER_OWNER, value: "4" }
+            # - { name: ORBIT_MAX_SPEND_USD_PER_OWNER, value: "25" }
+            #
+            # The gateway ledger the spend quota reads. Default when unset:
+            # $ORBIT_HOME/audit/usage.jsonl on the state volume. Point it at the file a
+            # collector writes; without attribution the quota reads 0 (docs/multi-user.md).
+            # - { name: ORBIT_AUDIT_FILE, value: "/state/audit/usage.jsonl" }
+            #
+            # Retention: prune disposable workspace copies under /state/ephemeral older than
+            # N days, once at startup and every six hours. Session records are never pruned.
+            # - { name: ORBIT_RETENTION_DAYS, value: "30" }
             # Listen on the Pod address; the Service is the only way in from outside.
             - { name: ORBIT_CONSOLE_LISTEN, value: "0.0.0.0:18991" }
             # launches.jsonl lives here. The sessions themselves live in their Pods.

@@ -11,12 +11,15 @@
 //! worth something if the writer and the verifier were written independently. It provides:
 //!
 //! - `verify`: re-derive every hash and the `prev` link, and report the first break;
-//! - `summary`: totals, per-model grouping and the time range;
+//! - `summary`: totals, per-model and per-owner grouping, and the time range;
+//! - `spend`: one owner's cost, call count and tokens;
 //! - `export`: the raw lines (jsonl) or a stable-column CSV, filtered;
 //! - `seal`: an HMAC-SHA256 over the whole file, so a change the chain cannot see (truncation,
 //!   a trailing byte, a wholesale re-chain) is caught by a key the gateway never holds.
 //!
-//! See `docs/audit.md` for exactly what the chain proves and what it does not.
+//! The optional `owner` field is attribution the gateway copied from `ORBIT_LEDGER_OWNER`, not
+//! an authenticated identity; `summary` groups missing owners under `unowned` rather than
+//! guessing. See `docs/audit.md` for exactly what the chain proves and what it does not.
 
 use sha2::{Digest, Sha256};
 

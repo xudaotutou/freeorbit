@@ -53,9 +53,30 @@ fn is_launcher(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()) == Some("launcher.rs")
 }
 
+fn module_source(name: &str) -> PathBuf {
+    console_root().join("src").join(name)
+}
+
+fn is_module(path: &Path, name: &str) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(name)
+}
+
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()))
+}
+
+/// The module's production code: everything before its `#[cfg(test)]` block.
+///
+/// Capabilities are judged on what ships. A unit test may write to a temp directory to set up
+/// a case (the retention tests do exactly that), and that must not read as production code
+/// gaining the capability the test is about.
+fn production(path: &Path) -> String {
+    let text = read(path);
+    match text.find("#[cfg(test)]") {
+        Some(index) => text[..index].to_string(),
+        None => text,
+    }
 }
 
 /// ADR 0006: the gateway is the only container holding a provider key. The launcher is the
@@ -75,7 +96,7 @@ fn only_the_launcher_may_name_the_gateway_key() {
         if is_launcher(&file) {
             continue;
         }
-        let text = read(&file);
+        let text = production(&file);
         for needle in forbidden {
             assert!(
                 !text.contains(needle),
@@ -88,7 +109,7 @@ fn only_the_launcher_may_name_the_gateway_key() {
 
     // Inside the launcher: no provider-specific key names at all, and the one key variable
     // that is named must be the gateway's. The agent's argv must not mention it.
-    let launcher = read(&launcher_source());
+    let launcher = production(&launcher_source());
     for needle in [
         concat!("OPENAI_", "API_KEY"),
         concat!("ANTHROPIC_", "API_KEY"),
@@ -111,11 +132,17 @@ fn only_the_launcher_may_name_the_gateway_key() {
     );
 }
 
-/// The only session writes are the session crate's append/touch and the launcher's own
-/// append-only audit file. Nothing here opens a file for writing or renames state the runtime
-/// or the model owns.
+/// The only session writes are the session crate's append/touch and the console's own
+/// append-only records. Nothing here opens a session file for writing, renames or removes
+/// state the runtime or the model owns.
+///
+/// Three modules may write, each for one console-owned file and under its own rule:
+///
+/// - `launcher.rs` appends the launch record (and writes `<session>/owner` once);
+/// - `console_audit.rs` appends the console's action audit — append-only, its own file;
+/// - `retention.rs` removes **only** disposable `ephemeral/` entries, never `sessions/`.
 #[test]
-fn only_the_launcher_may_write_and_only_its_own_launch_record() {
+fn only_the_console_owned_records_may_be_written_and_never_session_state() {
     let forbidden = [
         concat!("fs::", "write"),
         concat!("File::", "create"),
@@ -123,23 +150,24 @@ fn only_the_launcher_may_write_and_only_its_own_launch_record() {
         concat!("fs::", "rename"),
         concat!("fs::", "remove"),
     ];
+    let exempt = ["launcher.rs", "console_audit.rs", "retention.rs"];
     for file in sources() {
-        if is_launcher(&file) {
+        if exempt.iter().any(|name| is_module(&file, name)) {
             continue;
         }
-        let text = read(&file);
+        let text = production(&file);
         for needle in forbidden {
             assert!(
                 !text.contains(needle),
                 "{} uses {needle:?}; writing a session is the session crate's append/touch \
-                 only, everything else is owned by the runtime or the model, and the one \
-                 console-owned file (the launch record) is written in src/launcher.rs",
+                 only, everything else is owned by the runtime or the model, and the console's \
+                 own records live in src/launcher.rs, src/console_audit.rs and src/retention.rs",
                 file.display()
             );
         }
     }
 
-    let launcher = read(&launcher_source());
+    let launcher = production(&launcher_source());
     assert!(
         launcher.contains("LAUNCHES_FILE"),
         "the launcher's write must be the launch record"
@@ -147,6 +175,33 @@ fn only_the_launcher_may_write_and_only_its_own_launch_record() {
     assert!(
         launcher.contains("append(true)"),
         "the launch record is append-only; it records launches, it never rewrites history"
+    );
+
+    // The action audit is append-only too, and it writes only its own file.
+    let audit = production(&module_source("console_audit.rs"));
+    assert!(
+        audit.contains("CONSOLE_AUDIT_FILE"),
+        "the audit module's write must be the console audit file"
+    );
+    assert!(
+        audit.contains("append(true)"),
+        "the action audit is append-only; it records actions, it never rewrites history"
+    );
+    assert!(
+        !audit.contains("join(\"sessions\")"),
+        "the action audit must not write inside a session directory"
+    );
+
+    // Retention removes disposable workspace copies only: it names `ephemeral/` and never
+    // builds a path under `sessions/`.
+    let retention = production(&module_source("retention.rs"));
+    assert!(
+        retention.contains("EPHEMERAL_DIR"),
+        "retention's target must be the ephemeral root"
+    );
+    assert!(
+        !retention.contains("join(\"sessions\")") && !retention.contains("sessions_root"),
+        "retention must not be able to build a path under sessions/"
     );
 }
 

@@ -11,7 +11,10 @@
 #   6. CSV export has a fixed column order and one row per line;
 #   7. a seal notices a change the chain cannot (an appended newline, truncation) and a wrong
 #      key; sealing a broken chain is refused;
-#   8. exit codes: 0 intact, 1 broken, 2 usage/IO error.
+#   8. exit codes: 0 intact, 1 broken, 2 usage/IO error;
+#   9. owner attribution: ORBIT_LEDGER_OWNER writes an `owner` field without breaking the chain,
+#      summary groups by owner (`unowned` for lines without one), spend totals one owner, and
+#      the CSV owner column is stable. Attribution, not authentication.
 #
 # Everything is loopback against tests/mock_llm.py: no key, no network, no container.
 set -eu
@@ -23,10 +26,17 @@ MOCK=$ROOT/tests/mock_llm.py
 TMP=$(mktemp -d)
 
 . "$ROOT/tests/ports.sh"
-set -- $(alloc_ports 3)
+set -- $(alloc_ports 8)
 MOCK_PORT=$1
 GW1_PORT=$2
 GW2_PORT=$3
+# Owner attribution needs its own mock (the first one's script is consumed), two gateway
+# instances (one per owner) and a priced upstream so `spend` has a real cost to sum.
+MOCK_OWNER_PORT=$4
+GW_ALICE_PORT=$5
+GW_BOB_PORT=$6
+PRICED_PORT=$7
+GW_SPEND_PORT=$8
 
 PIDS=""
 track() { PIDS="$PIDS $1"; }
@@ -98,12 +108,12 @@ start_mock() { # port, replies
   wait_port "$port" "$TMP/mock.$port.log"
 }
 
-# start_gateway <listen-port> <audit-file>
+# start_gateway <listen-port> <audit-file> <mock-port> [extra env assignments...]
 start_gateway() {
-  listen=$1; ledger=$2
+  listen=$1; ledger=$2; mock_port=$3; shift 3
   (cd "$TMP" && exec env ORBIT_GATEWAY_LISTEN="127.0.0.1:$listen" \
-    ORBIT_API_BASE="http://127.0.0.1:$MOCK_PORT/v1" ORBIT_API_KEY=sk-test-secret \
-    ORBIT_AUDIT_FILE="$ledger" "$GATEWAY") \
+    ORBIT_API_BASE="http://127.0.0.1:$mock_port/v1" ORBIT_API_KEY=sk-test-secret \
+    ORBIT_AUDIT_FILE="$ledger" "$@" "$GATEWAY") \
     > "$TMP/gw.$listen.out" 2> "$TMP/gw.$listen.err" &
   track $!
   echo $! > "$TMP/gw.$listen.pid"
@@ -134,6 +144,10 @@ try:
 except json.JSONDecodeError:
     entries = [json.loads(line) for line in data.splitlines() if line.strip()]
     d = {"entries": entries}
+# A one-line ledger is itself a JSON object: treat it as a single entry so expressions that
+# iterate `entries` work for every ledger size.
+if entries is None and isinstance(d, dict) and "ts" in d:
+    entries = [d]
 print(eval(expr, {"json": json, "d": d, "entries": entries}))
 PY
 }
@@ -152,7 +166,7 @@ cat > "$TMP/replies.jsonl" <<'MOCK'
 MOCK
 start_mock "$MOCK_PORT" "$TMP/replies.jsonl"
 LEDGER=$TMP/usage.jsonl
-start_gateway "$GW1_PORT" "$LEDGER"
+start_gateway "$GW1_PORT" "$LEDGER" "$MOCK_PORT"
 
 check "call one is forwarded" "200" "$(request "$GW1_PORT" model-a audit-one)"
 check "call two is forwarded" "200" "$(request "$GW1_PORT" model-a audit-two)"
@@ -242,7 +256,7 @@ PROBE
   i=$((i + 1)); sleep 0.1
 done
 
-start_gateway "$GW2_PORT" "$LEDGER"
+start_gateway "$GW2_PORT" "$LEDGER" "$MOCK_PORT"
 contains "the restarted gateway reads the chain head from the last line" \
   "$(cat "$TMP/gw.$GW2_PORT.err")" "ledger chain continues from $H3"
 check "a call after the restart is forwarded" "200" "$(request "$GW2_PORT" model-c audit-four)"
@@ -278,17 +292,20 @@ contains "the human summary totals tokens" "$out" "tokens: input 480, output 120
 contains "the human summary says cost is unknown, not zero" "$out" "cost: unknown for all 4 call(s)"
 
 # ---- CSV export: fixed columns, one row per line ------------------------------------------
+# `owner` is column three, right after `model`; lines written without an owner leave it empty.
 "$AUDIT" export "$LEDGER" --format csv > "$TMP/export.csv" 2>/dev/null
-CSV_HEADER='ts,model,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash'
+CSV_HEADER='ts,model,owner,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash'
 check "the CSV header is the documented column order" "$CSV_HEADER" "$(sed -n 1p "$TMP/export.csv")"
 check "the CSV has a header plus one row per ledger line" "5" "$(lines "$TMP/export.csv")"
-check "a CSV row has eleven columns" "11" \
+check "a CSV row has twelve columns" "12" \
   "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print NF}')"
 check "the CSV row's tokens are in the documented columns" "120/30/7" \
-  "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $3"/"$4"/"$5}')"
-check "the CSV leaves a missing cost empty, not 0" "" "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $6}')"
+  "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $4"/"$5"/"$6}')"
+check "a line without an owner leaves the owner cell empty" "" \
+  "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $3}')"
+check "the CSV leaves a missing cost empty, not 0" "" "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $7}')"
 check "the CSV's last column is the line's hash" "$(ledger_hash "$LEDGER" 1)" \
-  "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $11}')"
+  "$(sed -n 2p "$TMP/export.csv" | awk -F, '{print $12}')"
 "$AUDIT" export "$LEDGER" --format csv --model model-a > "$TMP/export-a.csv" 2>/dev/null
 check "a model filter keeps only that model's rows" "3" "$(lines "$TMP/export-a.csv")"
 "$AUDIT" export "$LEDGER" --format jsonl > "$TMP/export.jsonl" 2>/dev/null
@@ -324,6 +341,188 @@ PY
 check "every exported line is inside the window" "0" "$OUT_OF_WINDOW"
 run_rc badformat_rc "$AUDIT" export "$LEDGER" --format yaml
 check "an unknown export format is a usage error (2)" "2" "$badformat_rc"
+
+# ---- owner attribution: the `owner` field, by-owner summary and spend --------------------
+# The gateway copies ORBIT_LEDGER_OWNER into every line as an `owner` field between `model`
+# and `input_tokens`. Two instances with different owners write two separate, independently
+# valid chains. This is attribution, not authentication: the label is only as trustworthy as
+# the gateway's own environment.
+cat > "$TMP/replies-owner.jsonl" <<'MOCK'
+{"action":"done","summary":"owner-one"}
+{"action":"done","summary":"owner-two"}
+{"action":"done","summary":"owner-three"}
+MOCK
+start_mock "$MOCK_OWNER_PORT" "$TMP/replies-owner.jsonl"
+LEDGER_ALICE=$TMP/owner-alice.jsonl
+LEDGER_BOB=$TMP/owner-bob.jsonl
+start_gateway "$GW_ALICE_PORT" "$LEDGER_ALICE" "$MOCK_OWNER_PORT" ORBIT_LEDGER_OWNER=alice
+check "the alice gateway forwards her first call" "200" "$(request "$GW_ALICE_PORT" model-a owner-alice-one)"
+check "the alice gateway forwards her second call" "200" "$(request "$GW_ALICE_PORT" model-a owner-alice-two)"
+start_gateway "$GW_BOB_PORT" "$LEDGER_BOB" "$MOCK_OWNER_PORT" ORBIT_LEDGER_OWNER=bob
+check "the bob gateway forwards his call" "200" "$(request "$GW_BOB_PORT" model-b owner-bob-one)"
+check "the two owners wrote two separate ledgers" "2 1" \
+  "$(lines "$LEDGER_ALICE") $(lines "$LEDGER_BOB")"
+
+# Field position is part of the format (the chain hashes bytes, not a reparse): after model.
+check "alice's ledger lines carry the owner in the documented position" "True" \
+  "$(json_get "$LEDGER_ALICE" 'list(entries[0]) == ["ts","model","owner","input_tokens","output_tokens","cached_tokens","cost_usd","status","duration_ms","prev","hash"]')"
+check "every alice line carries alice" "2" \
+  "$(json_get "$LEDGER_ALICE" 'sum(1 for e in entries if e.get("owner") == "alice")')"
+check "no bob line leaked into alice's ledger" "0" \
+  "$(json_get "$LEDGER_ALICE" 'sum(1 for e in entries if e.get("owner") != "alice")')"
+check "bob's only line carries bob" "1" \
+  "$(json_get "$LEDGER_BOB" 'sum(1 for e in entries if e.get("owner") == "bob")')"
+
+# The added field must not disturb the chain: verify re-derives the hash over the exact line.
+run_rc owner_verify_rc "$AUDIT" verify "$LEDGER_ALICE"
+check "an owner-bearing ledger still verifies" "0" "$owner_verify_rc"
+contains "the owner-bearing chain reports OK" "$out" "chain: OK"
+check "the owner-bearing ledger's lines are counted" "2" "$(json_get "$LEDGER_ALICE" 'len(entries)')"
+check "the second owner line chains to the first" "$(ledger_hash "$LEDGER_ALICE" 1)" \
+  "$(ledger_prev "$LEDGER_ALICE" 2)"
+run_rc owner_verify_bob_rc "$AUDIT" verify "$LEDGER_BOB"
+check "bob's ledger verifies too" "0" "$owner_verify_bob_rc"
+
+# summary groups by owner. `summary` parses lines and does not check the chain, so a combined
+# view of two ledgers is a legitimate way to prove the grouping across gateway instances; use
+# `verify` on each file for the chain.
+cat "$LEDGER_ALICE" "$LEDGER_BOB" > "$TMP/owners-mixed.jsonl"
+"$AUDIT" summary "$TMP/owners-mixed.jsonl" --json > "$TMP/summary-owners.json"
+check "summary's by_owner groups alice" "2" \
+  "$(json_get "$TMP/summary-owners.json" 'd["by_owner"]["alice"]["calls"]')"
+check "summary's by_owner groups bob" "1" \
+  "$(json_get "$TMP/summary-owners.json" 'd["by_owner"]["bob"]["calls"]')"
+check "summary's by_owner keeps each owner's tokens apart" "240" \
+  "$(json_get "$TMP/summary-owners.json" 'd["by_owner"]["alice"]["input_tokens"]')"
+check "a fully attributed ledger has no unowned bucket" "False" \
+  "$(json_get "$TMP/summary-owners.json" '"unowned" in d["by_owner"]')"
+run_rc summary_owner_human_rc "$AUDIT" summary "$TMP/owners-mixed.jsonl"
+check "summary runs in human mode with an owner section" "0" "$summary_owner_human_rc"
+contains "the human summary has a by owner section" "$out" "by owner"
+contains "the human summary names alice" "$out" "alice: calls=2"
+contains "the human summary names bob" "$out" "bob: calls=1"
+# The same view with the explicit (default) flag.
+run_rc summary_by_owner_rc "$AUDIT" summary "$TMP/owners-mixed.jsonl" --by-owner
+check "summary --by-owner is accepted" "0" "$summary_by_owner_rc"
+contains "summary --by-owner still prints the owner section" "$out" "by owner"
+
+# A line with no owner is its own, clearly named bucket: `unowned`, never folded into a user.
+"$AUDIT" summary "$LEDGER" --json > "$TMP/summary-unowned.json"
+check "the unattributed ledger groups under unowned" "4" \
+  "$(json_get "$TMP/summary-unowned.json" 'd["by_owner"]["unowned"]["calls"]')"
+run_rc summary_unowned_human_rc "$AUDIT" summary "$LEDGER"
+contains "the human summary names the unowned bucket" "$out" "unowned: calls=4"
+
+# spend --owner: one owner's total cost, call count and tokens. The mock reports 120/30/7 per
+# call and no cost, so alice has two calls, 240/90/14 tokens (total 314) and no priced calls.
+run_rc spend_rc "$AUDIT" spend "$LEDGER_ALICE" --owner alice
+check "spend --owner exits 0" "0" "$spend_rc"
+contains "spend names the owner" "$out" "owner: alice"
+contains "spend counts the owner's calls" "$out" "calls: 2"
+contains "spend totals the owner's tokens" "$out" \
+  "tokens: input 240, output 60, cached 14, total 314"
+contains "spend reports unpriced calls instead of inventing \$0" "$out" \
+  "cost: unknown for all 2 call(s)"
+run_rc spend_json_rc "$AUDIT" spend "$LEDGER_ALICE" --owner alice --json
+check "spend --json exits 0" "0" "$spend_json_rc"
+"$AUDIT" spend "$LEDGER_ALICE" --owner alice --json > "$TMP/spend-alice.json"
+check "spend --json names the owner" "alice" "$(json_get "$TMP/spend-alice.json" 'd["owner"]')"
+check "spend --json counts calls" "2" "$(json_get "$TMP/spend-alice.json" 'd["calls"]')"
+check "spend --json totals tokens" "314" "$(json_get "$TMP/spend-alice.json" 'd["total_tokens"]')"
+check "spend --json sums cost_usd" "0.0" "$(json_get "$TMP/spend-alice.json" 'd["cost_usd"]')"
+check "spend --json counts unpriced calls" "2" \
+  "$(json_get "$TMP/spend-alice.json" 'd["calls_without_cost"]')"
+
+# A priced provider makes the cost sum checkable by hand: one call at 10/5/2 tokens costs
+# 0.00042, so spend must report exactly that number and 0 unpriced calls.
+python3 - "$PRICED_PORT" <<'PY' > "$TMP/priced.log" 2>&1 &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[1])
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def read_body(self):
+        if self.headers.get("transfer-encoding", "").lower() == "chunked":
+            while True:
+                line = self.rfile.readline().strip()
+                if not line:
+                    continue
+                size = int(line.split(b";")[0], 16)
+                if size == 0:
+                    self.rfile.readline()
+                    return
+                self.rfile.read(size)
+                self.rfile.read(2)
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+
+    def do_POST(self):
+        self.read_body()
+        data = json.dumps({
+            "id": "chatcmpl-priced",
+            "model": "priced-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"},
+                         "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": 2},
+                "cost": 0.00042,
+            },
+        }).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+server = HTTPServer(("127.0.0.1", port), Handler)
+while True:
+    server.handle_request()
+PY
+track $!
+wait_port "$PRICED_PORT"
+LEDGER_PRICED=$TMP/owner-alice-priced.jsonl
+start_gateway "$GW_SPEND_PORT" "$LEDGER_PRICED" "$PRICED_PORT" ORBIT_LEDGER_OWNER=alice
+check "the priced owner call is forwarded" "200" \
+  "$(request "$GW_SPEND_PORT" model-a owner-alice-priced)"
+run_rc priced_verify_rc "$AUDIT" verify "$LEDGER_PRICED"
+check "the priced owner ledger verifies" "0" "$priced_verify_rc"
+"$AUDIT" spend "$LEDGER_PRICED" --owner alice --json > "$TMP/spend-priced.json"
+check "spend sums the reported cost" "0.00042" \
+  "$(json_get "$TMP/spend-priced.json" 'd["cost_usd"]')"
+check "a priced call is not counted as unpriced" "0" \
+  "$(json_get "$TMP/spend-priced.json" 'd["calls_without_cost"]')"
+check "spend totals the priced call's tokens" "17" \
+  "$(json_get "$TMP/spend-priced.json" 'd["total_tokens"]')"
+run_rc spend_priced_human_rc "$AUDIT" spend "$LEDGER_PRICED" --owner alice
+contains "the human spend output prints the cost" "$out" 'cost: $0.000420'
+
+# An owner that appears nowhere is a documented zero + exit 0, not an error.
+run_rc spend_unknown_rc "$AUDIT" spend "$LEDGER_ALICE" --owner carol
+check "spend for an unknown owner exits 0" "0" "$spend_unknown_rc"
+contains "an unknown owner's call count is zero" "$out" "calls: 0"
+contains "an unknown owner's cost is zero" "$out" 'cost: $0.000000'
+"$AUDIT" spend "$LEDGER_ALICE" --owner carol --json > "$TMP/spend-carol.json"
+check "an unknown owner's JSON cost is zero" "0.0" "$(json_get "$TMP/spend-carol.json" 'd["cost_usd"]')"
+check "an unknown owner's JSON calls are zero" "0" "$(json_get "$TMP/spend-carol.json" 'd["calls"]')"
+run_rc spend_noowner_rc "$AUDIT" spend "$LEDGER_ALICE"
+check "spend without --owner is a usage error (2)" "2" "$spend_noowner_rc"
+
+# CSV: the owner column carries the line's owner, and only an absent owner is empty.
+"$AUDIT" export "$LEDGER_ALICE" --format csv > "$TMP/export-owner.csv" 2>/dev/null
+check "the owner CSV header is the documented column order" \
+  'ts,model,owner,input_tokens,output_tokens,cached_tokens,cost_usd,status,duration_ms,error,prev,hash' \
+  "$(sed -n 1p "$TMP/export-owner.csv")"
+check "the owner CSV row's third column is the owner" "alice" \
+  "$(sed -n 2p "$TMP/export-owner.csv" | awk -F, '{print $3}')"
+check "the owner CSV row's tokens are in their documented columns" "120/30/7" \
+  "$(sed -n 2p "$TMP/export-owner.csv" | awk -F, '{print $4"/"$5"/"$6}')"
+check "the owner CSV has a header plus one row per line" "3" "$(lines "$TMP/export-owner.csv")"
+check "the owner CSV's hash is still the last column" "$(ledger_hash "$LEDGER_ALICE" 1)" \
+  "$(sed -n 2p "$TMP/export-owner.csv" | awk -F, '{print $12}')"
 
 # ---- the seal: catches what the chain cannot ----------------------------------------------
 printf 'test-seal-key-do-not-reuse\n' > "$TMP/key"

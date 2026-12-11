@@ -5,8 +5,8 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.10.0` (tag `v0.10.0`): the human channel cannot be forged, session state lives outside the workspace, skills catalog, gateway usage ledger, console control plane, MCP bridge, hash-chained audit |
-| checks | **609** offline — no key, no network, no container (`make check`, ~1 min) |
+| version | `0.11.0` (tag `v0.11.0`): a console that starts sessions, a disposable workspace, MCP through the gateway, a hash-chained ledger you can verify, and multi-user ownership |
+| checks | **674** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |
 | licence | MIT |
@@ -160,7 +160,23 @@ sessions` lists what a machine has run; `make tui` steers a live session.
   containers, both verified against podman (`docs/deploy.md`).
 - **Sessions as data** — the transcript is the model's memory (it may rewrite it), `meta.json`,
   one owner per session via `flock`, `ship`/`adopt` between nodes with per-file hashes.
-- **Measurement** — 291 offline checks, 4 TUI checks, 3 Rust concurrency tests, and a
+- **A console that is a control plane, not a second runtime** — a browser UI and a JSON API
+  that list sessions, show a timeline, send a message and request a stop; `POST /api/sessions`
+  starts one through a `Launcher` (`local` podman/docker, `k8s` Pod, or `none` for a read-only
+  deployment). It holds no provider key and decides nothing with model-written content.
+- **Multi-user, to the depth that is honest** — token, trusted-header or HS256-JWT identity;
+  every session has an owner; a user sees only their own and gets a 404 (not a 403) for anyone
+  else's; per-owner session and spend quotas; retention for the disposable copies.
+- **A workspace the session cannot keep** — `--ephemeral` copies the tree in and returns a
+  diff; `--apply` gives it back, and only a person can pass that. `deploy/compose.ephemeral.yaml`
+  mounts the seed read-only, which makes it a physical guarantee rather than a promise.
+- **Skills and MCP** — a read-only skills catalog the model opens only when a task matches, and
+  `orbit-mcp call` for external tools whose credentials never enter the sandbox (the gateway
+  adds them).
+- **A ledger you can check** — every model call is one hash-chained line in the gateway's
+  `usage.jsonl`; `orbitd-audit verify` recomputes the chain from raw bytes, `summary`/`spend`
+  aggregate by model and owner, and `seal` catches the tail truncation a chain cannot.
+- **Measurement** — 674 offline shell checks and 173 Rust tests in one `make check`, plus a
   benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -174,6 +190,7 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 | [Verification](docs/verification.md) | exactly what the 291 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [The console](docs/adr/0006-console-control-plane.md) | why the UI is a separate control plane: no key, a read-only human channel, spend recorded outside the sandbox |
+| [Multi-user console](docs/multi-user.md) | identity modes (token/header/jwt), session ownership, per-owner quotas, retention, and the console's own audit trail |
 | [Skills](skills/README.md) | a read-only catalog the model reads only when a task matches |
 | [MCP](docs/mcp.md) | external tools through the gateway: the client holds no credential (Phase 1) |
 | [Audit](docs/audit.md) | the hash-chained usage ledger: what it proves, and what it does not |

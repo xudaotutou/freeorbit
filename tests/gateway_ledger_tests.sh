@@ -17,7 +17,7 @@ TMP=$(mktemp -d)
 # script's dynamic range grows into it, which is exactly how this suite once failed on a CI
 # run ("port 18772 did not open") when gateway_tests happened to pick 18760 as its base.
 . "$ROOT/tests/ports.sh"
-set -- $(alloc_ports 16)
+set -- $(alloc_ports 19)
 MOCK_PORT=$1
 MOCK_OFF_PORT=$2
 MOCK_FAIL_PORT=$3
@@ -34,6 +34,9 @@ GW_MANY_PORT=${13}
 GW_PRICED_PORT=${14}
 GW_BROKEN_PORT=${15}
 GW_DOWN_PORT=${16}
+MOCK_OWNER_PORT=${17}
+GW_OWNER_PORT=${18}
+GW_OWNER_FAIL_PORT=${19}
 
 PIDS=""
 track() { PIDS="$PIDS $1"; }
@@ -137,14 +140,50 @@ check "completion tokens are recorded" "30" "$(field "$LEDGER" 0 .output_tokens)
 check "cached tokens come from prompt_tokens_details" "7" "$(field "$LEDGER" 0 .cached_tokens)"
 check "status is the upstream status" "200" "$(field "$LEDGER" 0 .status)"
 check "a provider that reports no cost leaves cost_usd null" "null" "$(field "$LEDGER" 0 .cost_usd)"
-# The eight usage fields plus the two chain fields (`prev`, `hash`). Order and exact bytes are
-# part of the format because the hash covers them; `tests/audit_tests.sh` re-derives it.
+# The eight usage fields plus the two chain fields (`prev`, `hash`) is ten. `ORBIT_LEDGER_OWNER`
+# is optional, so this no-owner gateway must still write ten fields; a gateway started WITH an
+# owner adds exactly one (`owner`, between `model` and `input_tokens`) and writes eleven (see
+# the ORBIT_LEDGER_OWNER section below). Order and exact bytes are part of the format because
+# the hash covers them; `tests/audit_tests.sh` re-derives it.
 check "a success line has exactly the documented fields" \
   "10" "$(field "$LEDGER" 0 'keys | length')"
+check "a line written without ORBIT_LEDGER_OWNER has no owner field" \
+  "false" "$(field "$LEDGER" 0 'has("owner")')"
 check "the line carries a unix-seconds timestamp" "true" \
   "$(field "$LEDGER" 0 '(.ts | type == "number") and (.ts > 1700000000) and (.ts < 4102444800)')"
 check "the line carries a non-negative duration" "true" \
   "$(field "$LEDGER" 0 '(.duration_ms | type == "number") and .duration_ms >= 0')"
+
+# ---- ORBIT_LEDGER_OWNER adds one attribution field in a fixed position ----------------
+# The contract: `owner` is optional and sits between `model` and `input_tokens`; when the
+# variable is empty the field is omitted and the line keeps the ten-field shape above. Field
+# position matters because the chain hashes the line text, not a reparse of it.
+cat > "$TMP/replies-owner.jsonl" <<'MOCK'
+{"action":"done","summary":"owner"}
+MOCK
+start_mock $MOCK_OWNER_PORT "$TMP/replies-owner.jsonl"
+LEDGER_OWNER=$TMP/owner.jsonl
+start_gateway $GW_OWNER_PORT "http://127.0.0.1:$MOCK_OWNER_PORT/v1" "$LEDGER_OWNER" \
+  ORBIT_LEDGER_OWNER=alice
+request POST $GW_OWNER_PORT /v1/chat/completions "$body" > /dev/null
+check "an owner-configured gateway still forwards with 200" "200" "$(status)"
+check "an owner-configured gateway appends one line" "1" "$(line_count "$LEDGER_OWNER")"
+# Ten fields without an owner + one `owner` field = eleven.
+check "an owner line has exactly one more field" "11" "$(field "$LEDGER_OWNER" 0 'keys | length')"
+check "the line carries the configured owner" '"alice"' "$(field "$LEDGER_OWNER" 0 .owner)"
+check "the owner is the third field, after model" "true" \
+  "$(field "$LEDGER_OWNER" 0 'keys_unsorted == ["ts","model","owner","input_tokens","output_tokens","cached_tokens","cost_usd","status","duration_ms","prev","hash"]')"
+# A failure is attributed too: the owner is about who caused the call, not whether it worked.
+start_gateway $GW_OWNER_FAIL_PORT "http://127.0.0.1:1/v1" "$TMP/owner-fail.jsonl" \
+  ORBIT_LEDGER_OWNER=alice
+request POST $GW_OWNER_FAIL_PORT /v1/chat/completions "$body" > /dev/null
+check "an owner-attributed failure appends one line" "1" "$(line_count "$TMP/owner-fail.jsonl")"
+check "a failure line carries the owner too" '"alice"' \
+  "$(field "$TMP/owner-fail.jsonl" 0 .owner)"
+# The failure line carries the extra `error` field the success line does not, so it is
+# twelve fields with an owner (eleven without the owner).
+check "a failure owner line has twelve fields" "12" \
+  "$(field "$TMP/owner-fail.jsonl" 0 'keys | length')"
 
 # ---- a discovery or a health check spends nothing, so it is not ledgered -------------
 LEDGER_QUIET=$TMP/quiet.jsonl

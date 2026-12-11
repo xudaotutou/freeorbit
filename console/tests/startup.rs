@@ -37,6 +37,21 @@ fn command() -> Command {
         .env_remove("ORBIT_CONSOLE_LISTEN")
         .env_remove("ORBIT_UI_DIST")
         .env_remove("ORBIT_HUMAN_DIR")
+        .env_remove("ORBIT_CONSOLE_AUTH")
+        .env_remove("ORBIT_CONSOLE_TOKEN_USER")
+        .env_remove("ORBIT_CONSOLE_USER_HEADER")
+        .env_remove("ORBIT_CONSOLE_PROXY_SECRET")
+        .env_remove("ORBIT_CONSOLE_PROXY_SECRET_HEADER")
+        .env_remove("ORBIT_CONSOLE_ADMIN_USER")
+        .env_remove("ORBIT_CONSOLE_JWT_SECRET")
+        .env_remove("ORBIT_CONSOLE_JWT_JWKS_FILE")
+        .env_remove("ORBIT_CONSOLE_JWT_ISSUER")
+        .env_remove("ORBIT_CONSOLE_JWT_AUDIENCE")
+        .env_remove("ORBIT_CONSOLE_ADMIN_ROLE")
+        .env_remove("ORBIT_MAX_SESSIONS_PER_OWNER")
+        .env_remove("ORBIT_MAX_SPEND_USD_PER_OWNER")
+        .env_remove("ORBIT_RETENTION_DAYS")
+        .env_remove("ORBIT_AUDIT_FILE")
         // A developer with a launcher configured in their shell must still get the default
         // read-only console: these tests assert the no-launcher behaviour.
         .env_remove("ORBIT_LAUNCHER")
@@ -177,6 +192,8 @@ fn the_binary_serves_health_publicly_and_the_api_behind_the_token() {
             "turns": 3,
             "cost_usd": 0.25,
             "task": "tidy the build",
+            // Written by the fixture: a session with no launch record has no owner.
+            "owner": null,
         }])
     );
 

@@ -171,6 +171,9 @@ fn the_session_list_is_the_documented_array() {
             "turns": 3,
             "cost_usd": 0.25,
             "task": "tidy the build",
+            // Written by the fixture, not started by the console: no owner. The administrator
+            // token mode sees it; a non-administrator would not.
+            "owner": null,
         }),
         "the newest session comes first and carries exactly the documented fields"
     );
@@ -185,7 +188,10 @@ fn the_session_list_is_the_documented_array() {
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["cost_usd", "session", "status", "task", "turns"]);
+    assert_eq!(
+        keys,
+        ["cost_usd", "owner", "session", "status", "task", "turns"]
+    );
 }
 
 #[test]
@@ -215,6 +221,7 @@ fn a_session_detail_is_its_meta_plus_the_summary() {
             "finished": "epoch:300",
             "summary": "all clean",
             "running": false,
+            "owner": null,
         })
     );
 

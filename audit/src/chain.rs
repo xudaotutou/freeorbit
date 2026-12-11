@@ -4,8 +4,8 @@
 //! compact JSON object, a newline-terminated append, with a fixed field order:
 //!
 //! ```text
-//! {"ts":…,"model":…,"input_tokens":…,"output_tokens":…,"cached_tokens":…,"cost_usd":…,
-//!  "status":…,"duration_ms":…[,"error":…],"prev":"<64 hex>","hash":"<64 hex>"}
+//! {"ts":…,"model":…[,"owner":…],"input_tokens":…,"output_tokens":…,"cached_tokens":…,
+//!  "cost_usd":…,"status":…,"duration_ms":…[,"error":…],"prev":"<64 hex>","hash":"<64 hex>"}
 //! ```
 //!
 //! `hash` is SHA-256 over the line's text with the `,"hash":"…"` suffix removed. Because that
@@ -74,6 +74,14 @@ impl Entry {
     /// the gateway always writes the field, and inventing a name would hide that it was blank.
     pub fn model(&self) -> String {
         self.text("model").unwrap_or_default()
+    }
+
+    /// The attribution label the gateway copied from `ORBIT_LEDGER_OWNER`, if it wrote one.
+    /// `None` covers both "no `owner` field" (a pre-owner ledger, or a gateway started without
+    /// the variable) and an explicitly empty string. This is attribution, not authentication:
+    /// nothing about the line proves who set the label — see `docs/audit.md`.
+    pub fn owner(&self) -> Option<String> {
+        self.text("owner").filter(|owner| !owner.is_empty())
     }
 }
 
@@ -400,12 +408,29 @@ pub(crate) mod test_support {
     }
 
     pub fn fields(ts: i64, model: &str, input: i64, output: i64, cost: Option<f64>) -> String {
+        fields_owned(ts, model, None, input, output, cost)
+    }
+
+    /// The same body with the optional `owner` field where the gateway puts it: between
+    /// `model` and `input_tokens`. `None` is the pre-owner shape, `Some(name)` the new one.
+    pub fn fields_owned(
+        ts: i64,
+        model: &str,
+        owner: Option<&str>,
+        input: i64,
+        output: i64,
+        cost: Option<f64>,
+    ) -> String {
         let cost = match cost {
             Some(value) => value.to_string(),
             None => "null".to_string(),
         };
+        let owner = match owner {
+            Some(name) => format!(",\"owner\":\"{name}\""),
+            None => String::new(),
+        };
         format!(
-            "\"ts\":{ts},\"model\":\"{model}\",\"input_tokens\":{input},\"output_tokens\":{output},\
+            "\"ts\":{ts},\"model\":\"{model}\"{owner},\"input_tokens\":{input},\"output_tokens\":{output},\
              \"cached_tokens\":0,\"cost_usd\":{cost},\"status\":200,\"duration_ms\":1"
         )
     }
@@ -426,7 +451,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{chain_text, fields, make_line};
+    use super::test_support::{chain_text, fields, fields_owned, make_line};
     use super::*;
     use crate::GENESIS_HASH;
 
@@ -585,6 +610,44 @@ mod tests {
             }
             Err(other) => panic!("whitespace should still parse as JSON: {other}"),
         }
+    }
+
+    #[test]
+    fn an_owner_field_parses_and_a_missing_one_is_none() {
+        // The gateway writes `owner` between `model` and `input_tokens`; the parser must not
+        // care about position (the chain covers bytes, not field order), but it must read it.
+        let bodies = [
+            fields_owned(1_700_000_001, "model-a", Some("alice"), 10, 2, None),
+            fields(1_700_000_002, "model-b", 20, 3, None),
+            // An explicit empty string is the same fact as an absent field: unattributed.
+            fields_owned(1_700_000_003, "model-c", Some(""), 30, 4, None),
+        ];
+        let text = chain_text(&bodies);
+        let report = verify_chain(&raw(&text));
+        assert!(report.ok(), "expected an intact chain, got {:?}", report.broken);
+        let ledger = parse_ledger(&raw(&text)).unwrap();
+        assert_eq!(ledger.entries[0].owner(), Some("alice".to_string()));
+        assert_eq!(ledger.entries[1].owner(), None);
+        assert_eq!(ledger.entries[2].owner(), None, "an empty owner is unowned");
+    }
+
+    #[test]
+    fn an_owner_line_still_chains_and_carries_the_owner_in_its_preimage() {
+        // The owner is a normal field inside the hashed body: adding it changes the hash, so
+        // an edited owner is a hash mismatch like any other byte change.
+        let bodies = [
+            fields_owned(1_700_000_001, "model-a", Some("alice"), 10, 2, None),
+            fields_owned(1_700_000_002, "model-a", Some("alice"), 20, 3, None),
+        ];
+        let text = chain_text(&bodies);
+        assert!(verify_chain(&raw(&text)).ok());
+        let tampered = text.replacen("\"owner\":\"alice\"", "\"owner\":\"bob\"", 1);
+        let report = verify_chain(&raw(&tampered));
+        assert_eq!(
+            report.broken.as_ref().map(ChainBreak::line),
+            Some(1),
+            "an edited owner breaks the line it is on"
+        );
     }
 
     #[test]

@@ -8,21 +8,32 @@ sessions. It is the implementation of
 runtime, with its own network, no authority derived from anything the model can write, and
 scheduling in the console rather than in the runtime.**
 
+It is multi-user since P2-4: `ORBIT_CONSOLE_AUTH` selects the identity mode (`token`,
+`header` or `jwt`), sessions are owned by the person who started them, per-owner session and
+spend quotas are enforced on start, disposable workspace copies are pruned on a retention
+schedule, and every control action is appended to the console's own audit file. The full
+contract is [docs/multi-user.md](../docs/multi-user.md); this README is the operator's view.
+
 ```
 console/
-  src/lib.rs        the router, AppState, serve() / serve_with_shutdown()
-  src/config.rs     environment parsing; no token means no process
-  src/auth.rs       bearer-token middleware for every route but /api/health
-  src/ids.rs        session id validation (one path component, never escapes the root)
-  src/api.rs        the /api handlers and their JSON
-  src/launcher.rs   the Launcher seam: NoopLauncher / LocalLauncher / K8sLauncher, and launches.jsonl
-  src/assets.rs     static files from ui/dist, with a traversal-proof resolver
-  src/main.rs       the binary: config, bind, print, serve
-  tests/common/     fixture home, ephemeral server, hand-written HTTP/1.1 client
-  tests/http.rs     the HTTP contract and the security cases
-  tests/launcher.rs the launcher contract, with a fake `podman` and a fake `kubectl` shell script
-  tests/security.rs source checks for the ADR 0006 promises
-  tests/startup.rs  the process: fail closed, then serve for real
+  src/lib.rs          the router, AppState, serve() / serve_with_shutdown()
+  src/config.rs       environment parsing; the fail-closed auth, launcher, quota and retention rules
+  src/auth.rs         identity middleware (token / header / jwt) for every route but /api/health
+  src/jwt.rs          HS256 verification: base64url + HMAC-SHA256, exp/nbf/iss/aud
+  src/ids.rs          session id validation (one path component, never escapes the root)
+  src/api.rs          the /api handlers, ownership, quotas and their JSON
+  src/launcher.rs     the Launcher seam, launches.jsonl and the per-session owner file
+  src/console_audit.rs the console's own append-only action audit
+  src/quota.rs        reading the gateway's ledger for the per-owner spend quota
+  src/retention.rs    pruning disposable ephemeral/ workspace copies, never session records
+  src/assets.rs       static files from ui/dist, with a traversal-proof resolver
+  src/main.rs         the binary: config, bind, print, serve, retention timer
+  tests/common/       fixture home, ephemeral server, hand-written HTTP/1.1 client
+  tests/http.rs       the HTTP contract and the security cases
+  tests/multiuser.rs  identity modes, ownership, quotas, retention, console audit
+  tests/launcher.rs   the launcher contract, with a fake `podman` and a fake `kubectl` shell script
+  tests/security.rs   source checks for the ADR 0006 promises
+  tests/startup.rs    the process: fail closed, then serve for real
 ```
 
 ## Security model
@@ -32,11 +43,16 @@ Everything below is enforced by code and by tests in `tests/`.
 | promise | how |
 |---|---|
 | No credential of its own | The console never uses a provider key for a model call and has no code path that could. Two narrow exceptions are deliberate and tested: `LocalLauncher` reads `ORBIT_PROVIDER_KEY_FILE` at launch time to hand the value to a session's **gateway** container's environment (never an argv); `K8sLauncher` either reads the same file and inlines it into the Pod spec sent to `kubectl` on **stdin**, or — preferred — writes a `secretKeyRef` and never reads the key at all. `tests/security.rs` fails if any module other than `src/launcher.rs` names a provider credential, and `tests/launcher.rs` proves the value is in the gateway's environment only — never an argv, never the agent container, never a log or the launch record. |
-| No open control plane | `ORBIT_CONSOLE_TOKEN` is required and must be non-blank. Unset, blank or whitespace-bearing tokens are a startup failure with instructions, not a warning or a generated default. Nothing starts before the token is validated. |
-| Default deny for data | Bearer auth is one middleware layer on the whole router: every `/api/*` route, including an unknown one (401 before 404, so the difference cannot enumerate the API). Two exemptions, both carrying no session data: `GET /api/health` (a constant) and the page shell (`/`, `/app.js`). |
-| The shell is public on purpose | A browser cannot load a page that demands a header before any of its code exists to send one. The shell is the same bytes for every viewer; every piece of session data is under `/api/*` and still needs the token. The page asks for the token once and keeps it in `sessionStorage`. |
+| No open control plane | Every mode fails closed on its own terms: `token` requires a non-blank `ORBIT_CONSOLE_TOKEN` (unset, blank or whitespace-bearing is a startup failure with instructions); `header` is refused unless the listener is loopback, because trusting a header on a reachable socket delegates authentication to the network; `jwt` requires an HS256 secret and verifies the token. Nothing starts before the mode's rule is satisfied. `ORBIT_CONSOLE_AUTH` itself defaults to `token`, so an existing deployment is unchanged. |
+| One identity object, three modes | `token` (one shared token → `ORBIT_CONSOLE_TOKEN_USER`, administrator), `header` (a trusted loopback proxy's `ORBIT_CONSOLE_USER_HEADER`, with an optional `ORBIT_CONSOLE_PROXY_SECRET` and one `ORBIT_CONSOLE_ADMIN_USER`), `jwt` (an HS256 token from an SSO issuer: `sub` is the user, `roles` decide admin; signature/`exp`/`nbf`/`iss`/`aud` are verified). Every mode yields the same `Identity { user, admin }`, so handlers never branch on the mode. The user name is bounded and control-character-free because it becomes a file's content and an environment value. |
+| Ownership is evidence, not content | The authoritative owner is the `owner` field of the console's own append-only `launches.jsonl` (written outside every directory a launched agent can write). `<session>/owner` is a convenience copy, never consulted for authorization. A regular user sees exactly their own sessions; anything else — another user's session, a CLI session, a record from before multi-user — is a **404** identical to a nonexistent id (no existence oracle), and an administrator sees everything, with `owner: null` where there is none. A supplied session id is never adopted: an existing record, `meta.json` or owner file is a 409 for the owner and a 404 for anyone else. |
+| Quotas fail closed | `ORBIT_MAX_SESSIONS_PER_OWNER` (0 = unlimited) counts the owner's launch records the backend still reports as running, and counts an unanswerable state as active rather than letting a broken runtime bypass it; over the limit is a 409 naming the limit and the count. `ORBIT_MAX_SPEND_USD_PER_OWNER` (0 = unlimited) sums only the gateway-ledger lines that carry the optional `owner` field and refuses a start with 403 when the total is over; unattributed lines are skipped, never guessed. |
+| Retention cannot touch the record | `ORBIT_RETENTION_DAYS` prunes only `$ORBIT_HOME/ephemeral/<session>` disposable workspace copies whose newest modification is older than the threshold, once at startup and every six hours, and at the administrator endpoints. `sessions/` is not in scope: the prune code builds every path below `ephemeral/`, and `tests/security.rs` fails if a module outside the three console-owned writers gains the capability. |
+| Every control action is audited | `launch`, `message` and `stop` append one `{ts,user,action,session,ok}` line to `$ORBIT_HOME/console-audit.jsonl`. It is complementary to the gateway's hash-chained usage ledger (which says what a call cost), not a replacement: the two join on the owner the launcher passes to the gateway as `ORBIT_LEDGER_OWNER`. |
+| Default deny for data | Identity is one middleware layer on the whole router: every `/api/*` route, including an unknown one (401 before 404, so the difference cannot enumerate the API). Two exemptions, both carrying no session data: `GET /api/health` (a constant) and the page shell (`/`, `/app.js`). |
+| The shell is public on purpose | A browser cannot load a page that demands a header before any of its code exists to send one. The shell is the same bytes for every viewer; every piece of session data is under `/api/*` and still needs a valid identity. In `token`/`jwt` mode the page asks for the token once and keeps it in `sessionStorage`; in `header` mode the proxy has already authenticated the person. |
 | Constant-time comparison | The token comparison does not return early on the first mismatching byte (`auth::constant_time_eq`). The token is also redacted from `Config`'s `Debug` output. |
-| Loopback by default | `ORBIT_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has one shared token and no TLS — put it behind a proxy that terminates TLS. |
+| Loopback by default | `ORBIT_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has no TLS, so put it behind a proxy that terminates TLS or on a private network. `header` mode refuses a non-loopback listener outright. |
 | Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$ORBIT_HOME/sessions` (so a symlinked session directory cannot escape either). A launcher validates the id it generated with the same rules. |
 | Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `ui/dist`. |
 | Read-mostly | Session writes are still only `Session::send_human` (append one line to `human/inbox.jsonl`) and `Session::request_stop` (touch `stop`). `meta.json` and `transcript.json` are never written. The console's one own file is `$ORBIT_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
@@ -58,8 +74,21 @@ export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 
 | variable | default | meaning |
 |---|---|---|
-| `ORBIT_CONSOLE_TOKEN` | **required** | Bearer token; every request except `GET /api/health` must send it. Missing or blank refuses startup. |
-| `ORBIT_CONSOLE_LISTEN` | `127.0.0.1:18991` | Socket address to bind (`host:port`, literal IP; not a hostname). |
+| `ORBIT_CONSOLE_AUTH` | `token` | Identity mode: `token` (one shared bearer token, one administrator), `header` (a trusted proxy's user header, **loopback listeners only**) or `jwt` (an HS256 JWT from an SSO issuer). An unknown value refuses startup. |
+| `ORBIT_CONSOLE_TOKEN` | **required in `token` mode** | Bearer token; every request except `GET /api/health` must send it. Missing, blank or whitespace-bearing refuses startup. Ignored in `header`/`jwt` mode. |
+| `ORBIT_CONSOLE_TOKEN_USER` | `operator` | `token` mode's identity: the name sessions are owned by and actions are audited under. It is always an administrator. |
+| `ORBIT_CONSOLE_USER_HEADER` | `X-Forwarded-User` | `header` mode: the header a trusted proxy sets to the authenticated user. |
+| `ORBIT_CONSOLE_PROXY_SECRET` / `_PROXY_SECRET_HEADER` | unset / `X-Proxy-Secret` | `header` mode: when set, the proxy must also send this shared secret (in this header). |
+| `ORBIT_CONSOLE_ADMIN_USER` | unset | `header` mode: the one user who is an administrator. Unset means no administrator in this mode (the proxy authenticates, it cannot promote). |
+| `ORBIT_CONSOLE_JWT_SECRET` | **required in `jwt` mode** | The HS256 shared secret the issuer signs with (at least 16 bytes; 32 recommended). The console verifies, it never mints. |
+| `ORBIT_CONSOLE_JWT_ISSUER` / `_AUDIENCE` | unset | `jwt` mode: when set, `iss` must equal this / `aud` must contain this. |
+| `ORBIT_CONSOLE_ADMIN_ROLE` | `admin` | `jwt` mode: the `roles` entry that makes an identity an administrator. |
+| `ORBIT_CONSOLE_JWT_JWKS_FILE` | unset | RS256/JWKS is **not implemented in this build**: setting this is a startup refusal that says so. Use `ORBIT_CONSOLE_JWT_SECRET`. |
+| `ORBIT_MAX_SESSIONS_PER_OWNER` | `0` (unlimited) | Refuse a start with 409 when the owner already has this many sessions the backend reports running. |
+| `ORBIT_MAX_SPEND_USD_PER_OWNER` | `0` (unlimited) | Refuse a start with 403 when the gateway ledger attributes more than this to the owner. |
+| `ORBIT_AUDIT_FILE` | `$ORBIT_HOME/audit/usage.jsonl` | The gateway's usage ledger the spend quota reads. Lines without an `owner` field are skipped. |
+| `ORBIT_RETENTION_DAYS` | `0` (never prune) | Prune disposable `$ORBIT_HOME/ephemeral/<session>` workspace copies whose newest modification is older than this, once at startup and every 6 hours. Session records are never pruned. |
+| `ORBIT_CONSOLE_LISTEN` | `127.0.0.1:18991` | Socket address to bind (`host:port`, literal IP; not a hostname). `header` mode requires a loopback address. |
 | `ORBIT_HOME` | `./.orbit` | Sessions live at `$ORBIT_HOME/sessions/<id>`, the same rule the host and the TUI use. The launch record is `$ORBIT_HOME/launches.jsonl`. |
 | `ORBIT_UI_DIST` | `ui/dist` | Where the built static UI lives, if it exists. |
 | `ORBIT_LAUNCHER` | `none` | `none` (read-only: start/stop answer 501), `local` (one container pair per session via a runtime) or `k8s` (one Pod per session via `kubectl`). An unknown value refuses startup. |
@@ -86,6 +115,40 @@ cargo run --release            # from console/
 #   auth:     bearer token required for everything except /api/health
 #   launcher: none (read-only; POST /api/sessions answers 501)
 ```
+
+Multi-user deployments pick the identity mode. `header` mode is only allowed on loopback, so
+the proxy lives on the same host (or in the same Pod as a sidecar):
+
+```sh
+export ORBIT_CONSOLE_AUTH=header
+export ORBIT_CONSOLE_LISTEN=127.0.0.1:18991        # required: a header off loopback is refused
+export ORBIT_CONSOLE_USER_HEADER=X-Forwarded-User  # default
+# export ORBIT_CONSOLE_PROXY_SECRET="$(openssl rand -hex 32)"   # optional, but recommended
+# export ORBIT_CONSOLE_ADMIN_USER=ops                          # optional
+cargo run --release
+#   auth:     user from the "X-Forwarded-User" header on the loopback listener
+```
+
+`jwt` mode verifies HS256 tokens an SSO issuer mints (the console never signs):
+
+```sh
+export ORBIT_CONSOLE_AUTH=jwt
+export ORBIT_CONSOLE_JWT_SECRET="$(openssl rand -hex 32)"   # share it with the issuer
+export ORBIT_CONSOLE_JWT_ISSUER=https://sso.example          # optional, checked when set
+export ORBIT_CONSOLE_JWT_AUDIENCE=freeorbit-console          # optional, checked when set
+```
+
+Quotas and retention are opt-in numbers:
+
+```sh
+export ORBIT_MAX_SESSIONS_PER_OWNER=4
+export ORBIT_MAX_SPEND_USD_PER_OWNER=25
+export ORBIT_AUDIT_FILE=/state/audit/usage.jsonl   # the gateway ledger, when it is not $ORBIT_HOME/audit/usage.jsonl
+export ORBIT_RETENTION_DAYS=30
+```
+
+See [docs/multi-user.md](../docs/multi-user.md) for the mode matrix, the ownership rules, how
+each quota is counted, and what the spend quota can and cannot prove.
 
 Starting sessions needs a container runtime and the key file the gateway will receive:
 
@@ -185,22 +248,35 @@ whether the key was in its environment.
 Every successful start appends one JSON line to `$ORBIT_HOME/launches.jsonl`:
 
 ```json
-{"ts":1796971891,"session":"1796971891-a37583","backend":"local","task":"build the e2e artifact","containers":["freeorbit-1796971891-a37583","freeorbit-1796971891-a37583-gateway"]}
+{"ts":1796971891,"session":"1796971891-a37583","backend":"local","task":"build the e2e artifact","containers":["freeorbit-1796971891-a37583","freeorbit-1796971891-a37583-gateway"],"owner":"alice"}
 ```
 
 Both backends share this file; `backend` is `local` or `k8s`, and a Kubernetes record names
 the Pod:
 
 ```json
-{"ts":1796971891,"session":"1796971891-a37583","backend":"k8s","task":"build the e2e artifact","containers":["freeorbit-1796971891-a37583"]}
+{"ts":1796971891,"session":"1796971891-a37583","backend":"k8s","task":"build the e2e artifact","containers":["freeorbit-1796971891-a37583"],"owner":"alice"}
 ```
 
 The file is append-only and is the console's answer to "who started this session" (ADR 0006:
 evidence is the console's launch records plus the gateway ledger, never a model-writable
-file). If the append fails, the containers/Pod are removed and the start fails — a running
+file). Its `owner` field (P2-4) is also the **authoritative owner** every API route uses; a
+record from before multi-user has no owner field and reads as "no owner" (administrator-only).
+`owner` is omitted when the launcher was called with no authenticated caller (a unit test, not
+the API). If the append fails, the containers/Pod are removed and the start fails — a running
 session with no record is an orphan. `DELETE` requires a record, and the object it removes is
 rebuilt from the validated session id and the recorded backend rather than read out of the
 file.
+
+Two more owner artifacts:
+
+- `<session>/owner` — one line, written once and never overwritten, as a convenience for an
+  operator looking at a session directory. **Not** consulted for authorization: the launched
+  agent's session directory is writable, `launches.jsonl` is not.
+- `ORBIT_LEDGER_OWNER` — passed to the session's **gateway** container (`local`: an `-e
+  ORBIT_LEDGER_OWNER=<owner>` argument; `k8s`: an `env` entry in the Pod's gateway container),
+  never to the agent. The gateway's ledger writer records it as the optional `owner` field, so
+  the spend quota can attribute cost.
 
 ## The Kubernetes backend
 
@@ -322,13 +398,20 @@ ever carries the key on argv or in its environment.
 
 ## API
 
-All endpoints are under `/api` and return JSON. Every one requires
-`Authorization: Bearer $ORBIT_CONSOLE_TOKEN`, except `GET /api/health`. Errors have one shape:
-`{"error": "..."}` with 400 (bad input), 401 (auth), 404 (no such session), 409 (a stop of a
-session this console did not start), 413 (message/task too long), 500 (the filesystem, the
-container runtime or `kubectl` refused) or 501 (the deployment has no launcher). An unknown path under
-`/api` is a JSON `{"error": "no such endpoint"}` 404 — after authentication, so paths cannot
-be enumerated without the token.
+All endpoints are under `/api` and return JSON. Every one requires a valid identity — a
+bearer token in `token`/`jwt` mode, the proxy's user header in `header` mode — except
+`GET /api/health`. Errors have one shape: `{"error": "..."}` with 400 (bad input), 401
+(missing/invalid identity), **403** (not an administrator; spend quota reached), 404 (no such
+session **or a session the caller may not see**), 409 (session quota, an existing session id,
+or a stop of a session this console did not start), 413 (message/task too long), 500 (the
+filesystem, the container runtime or `kubectl` refused) or 501 (the deployment has no
+launcher). An unknown path under `/api` is a JSON `{"error": "no such endpoint"}` 404 — after
+authentication, so paths cannot be enumerated without an identity.
+
+**Visibility.** A regular user sees and can act on exactly the sessions they own; another
+user's session and a session with no owner both answer 404 with the same body as a nonexistent
+id (no existence oracle). An administrator sees every session. See
+[docs/multi-user.md](../docs/multi-user.md).
 
 ### `GET /api/health` — public
 
@@ -338,19 +421,21 @@ be enumerated without the token.
 
 ### `GET /api/sessions`
 
-The sessions directory, newest first, as `orbit_session::Session::list` orders it. A row is
-exactly these five fields; directories with no `meta.json` (or no session id) are not sessions
-and are skipped. An unreadable root is `[]`, not an error.
+The sessions the caller may see, newest first, as `orbit_session::Session::list` orders it. A
+row is exactly these six fields; directories with no `meta.json` (or no session id) are not
+sessions and are skipped. An unreadable root is `[]`, not an error.
 
 ```json
 [
-  {"session": "s1765400000-1234", "status": "running", "turns": 3, "cost_usd": 0.25, "task": "tidy the build"},
-  {"session": "bench", "status": "done", "turns": 7, "cost_usd": 0.5, "task": "benchmark it"}
+  {"session": "s1765400000-1234", "status": "running", "turns": 3, "cost_usd": 0.25, "task": "tidy the build", "owner": "alice"},
+  {"session": "bench", "status": "done", "turns": 7, "cost_usd": 0.5, "task": "benchmark it", "owner": null}
 ]
 ```
 
-`status` is what `meta.json` claims. `running` on the detail endpoint is the honest liveness
-signal (the host's lock).
+`owner` is the launch record's owner, or `null` when there is none (a CLI session: visible to
+administrators only). A regular user's list contains only their own sessions. `status` is what
+`meta.json` claims. `running` on the detail endpoint is the honest liveness signal (the host's
+lock).
 
 ### `POST /api/sessions`
 
@@ -383,11 +468,27 @@ message. A runtime (or `kubectl`) that refuses to start is a 500 with its stderr
 session is cleaned up before the error is returned, and a failed Kubernetes launch is never
 recorded.
 
+The caller becomes the session's owner (recorded in `launches.jsonl`, `<session>/owner`, and
+passed to the gateway as `ORBIT_LEDGER_OWNER`). Two quotas can refuse the start before
+anything runs:
+
+- **409** — `ORBIT_MAX_SESSIONS_PER_OWNER` reached. The message names the owner, the number of
+  active sessions, the limit and the variable. "Active" is what the backend reports as
+  running; a session it cannot describe counts as active.
+- **403** — `ORBIT_MAX_SPEND_USD_PER_OWNER` reached, read from the gateway's ledger. The
+  message names the spend it read, the limit and the file; ledger lines without an `owner`
+  field are not counted.
+
+An explicitly supplied `session` id is never reused or adopted: an existing launch record,
+`meta.json` or owner file is a 409 for its owner and a 404 for anyone else.
+
 ### `DELETE /api/sessions/{id}`
 
-Stop a session **this console started**. "Started by this console" is answered by the console's
-own `launches.jsonl`, so a session started by hand with `container/run.sh` (or by another
-console) is a 409 — the console has no handle it can honestly stop. For `local`, containers are
+Stop a session **this console started**. Ownership comes first: a session belonging to
+another user is a 404 (indistinguishable from a nonexistent id) and the caller's own session
+proceeds. "Started by this console" is then answered by the console's own `launches.jsonl`, so
+a session started by hand with `container/run.sh` (or by another console) is a 409 for an
+administrator — the console has no handle it can honestly stop. For `local`, containers are
 removed with `<runtime> rm -f <agent> <gateway>`; for `k8s`, the Pod is deleted only after its
 ownership labels are verified. The names are rebuilt from the validated id and the recorded
 backend, never read out of the record.
@@ -412,9 +513,12 @@ answers.
   "session": "demo", "task": "tidy the build", "status": "done", "turns": 5,
   "in_tokens": 100, "out_tokens": 20, "cached_tokens": 7, "cost_usd": 0.125,
   "started": "epoch:200", "finished": "epoch:300", "summary": "all clean",
-  "running": false
+  "running": false, "owner": "alice"
 }
 ```
+
+`owner` is `null` for a session with no launch record (administrator-only; a regular user
+gets a 404 first).
 
 ### `GET /api/sessions/{id}/events?since=N`
 
@@ -452,6 +556,32 @@ design: the agent may only read the inbox. A blank `text`, an embedded newline, 
 Touches `<session>/stop`. It asks the host to stop the command running now; it does not kill a
 session or a container, and the host removes the file when it acts on it. `{"ok": true}`.
 
+### `GET /api/retention` and `POST /api/retention/prune` — administrators only
+
+The retention sweep, exposed. A regular user gets a 403. `GET` reports what the next sweep
+would remove without removing it:
+
+```json
+{
+  "days": 30, "enabled": true, "cutoff": 1794384000, "root": "/state/ephemeral",
+  "candidates": [
+    {"session": "1793000000-a1b2c3", "path": "ephemeral/1793000000-a1b2c3",
+     "last_modified": 1793000000, "age_days": 61, "bytes": 1048576}
+  ]
+}
+```
+
+`POST` runs the same sweep now and reports what it did:
+
+```json
+{"days": 30, "cutoff": 1794384000, "removed": ["1793000000-a1b2c3"],
+ "bytes_freed": 1048576, "errors": []}
+```
+
+Only `$ORBIT_HOME/ephemeral/<session>` entries are removed. `sessions/` is never in scope. With
+`ORBIT_RETENTION_DAYS=0` the sweep is disabled: `GET` returns no candidates and `POST` removes
+nothing.
+
 ### Static UI
 
 `GET /` serves `$ORBIT_UI_DIST/index.html` (default `ui/dist`), and any other path serves the
@@ -472,7 +602,7 @@ The independent target directory keeps this crate out of `host/`'s and `tui/`'s 
 
 ```sh
 cd console
-CARGO_TARGET_DIR=/tmp/tgt-console cargo test          # 69 tests: unit, HTTP, launcher, security, startup
+CARGO_TARGET_DIR=/tmp/tgt-console cargo test          # 110 tests: unit, HTTP, launcher, multi-user, security, startup
 CARGO_TARGET_DIR=/tmp/tgt-console cargo build --release
 # or from the repository root:
 make console-test
@@ -486,6 +616,13 @@ every argv and every stdin and answers `create`/`get`/`delete` from marker files
 runtime and no cluster are needed to run the suite, and the tests prove the argv shape, the
 Pod manifest, the key isolation, the label check, the phase mapping and the launch record
 rather than trusting them.
+
+`tests/multiuser.rs` drives the real router with the three identity modes, the same fake
+runtime and a real fixture home: ownership (another user's session is a 404 with the same body
+as a nonexistent id), the two quotas, the owner propagation into the gateway argv/Pod `env`,
+the console audit trail, and a retention sweep over a 60-day-old `ephemeral/` copy. It signs
+its own HS256 tokens with the public building blocks in `src/jwt.rs` (`base64url_encode`,
+`hmac_sha256`), so no JOSE crate is needed anywhere.
 
 The static Linux build (what a container image would copy):
 
@@ -513,7 +650,12 @@ linker.
 - **orbit-session (path)** — the shared session reader. Depending on it, rather than parsing
   again, is the point: the TUI and the console cannot drift. No UI or runtime dependency comes
   with it.
-- **serde / serde_json** — request bodies and JSON responses, and the launch record.
+- **serde / serde_json** — request bodies and JSON responses, the launch record, the console
+  audit and the JWT claims.
+- **sha2** — SHA-256 for HS256 verification in `src/jwt.rs`. It is the same pure-Rust
+  RustCrypto crate `host/` and `audit/` already use, so it adds no C dependency and the musl
+  build stays static. HMAC (RFC 2104) and base64url are twenty lines on top of it, which is
+  why there is no `hmac`, `jsonwebtoken` or other JOSE crate.
 - **anyhow** — startup errors with the instructions attached.
 - **No test dependencies.** The tests speak HTTP/1.1 over `std::net::TcpStream` by hand,
   because a high-level client normalizes `..` and `%2f` — exactly the bytes the traversal
@@ -553,11 +695,17 @@ linker.
 - **A workspace picker.** The launcher always uses `$ORBIT_HOME/workspaces/<id>`. Letting a
   caller name a host path would turn the API into a way to mount the operator's filesystem
   into a model-writable container; a real picker needs an allow-list decision, not a parameter.
-- **Multi-user.** The token is one shared secret; there is no SSO, no per-user namespace and
-  no quota. ADR 0006 assigns those to the console later. One consequence today: a launched
-  agent can *read* its siblings' record directories (read-only) because `/state` is the whole
-  `$ORBIT_HOME` mounted read-only. It cannot write them; per-user isolation belongs with the
-  multi-user work.
+- **Runtime multi-tenancy.** The console now has identities, ownership, quotas and retention
+  (P2-4), but it does not partition the runtime: a locally launched agent still mounts
+  `$ORBIT_HOME` read-only and can *read* its siblings' record directories (not write them),
+  and Kubernetes session Pods still share a flat cluster network with no per-user namespace
+  or `NetworkPolicy`. Per-user isolation is a runtime/platform concern that this phase did
+  not decide. See [docs/multi-user.md](../docs/multi-user.md), "Not here yet".
+- **RS256 and key rotation.** `jwt` mode verifies one HS256 secret: no JWKS, no `kid`, no
+  rotation. Rotating invalidates every live token; RS256 is a documented future step, not a
+  half-built verifier.
+- **Per-user storage and cluster quotas.** Retention is time-based, not per-owner; the console
+  quotas are console-level guardrails, not Kubernetes `ResourceQuota`s.
 - **TLS.** The console is built to listen on loopback or behind a proxy. A public listener is
   a warning, not a supported deployment.
 - **A browser token bootstrap.** Because every route but the health probe requires the bearer

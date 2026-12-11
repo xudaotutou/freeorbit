@@ -30,6 +30,7 @@ import {
 ///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
 ///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
 ///   ORBIT_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
+///   ORBIT_LEDGER_OWNER                        attribution written to every line; empty = omitted
 ///   ORBIT_MCP_<SERVER>_URL                    an MCP server to expose (see below)
 ///   ORBIT_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
 ///   ORBIT_MCP_<SERVER>_AUTH_HEADER            header name, default authorization
@@ -57,6 +58,12 @@ import {
 /// implementation that verifies it (`orbitd-audit verify`), and `docs/audit.md` says what
 /// the chain does and does not prove. One writer per file: a second gateway appending to the
 /// same ledger would fork the chain.
+///
+/// Attribution: when ORBIT_LEDGER_OWNER is non-empty, every line carries that string as an
+/// `owner` field between `model` and `input_tokens`. It is a label the gateway copies from
+/// its environment -- attribution, not authentication: nothing proves who set it, and a
+/// modified or misconfigured gateway can write anyone's name. Empty owner = field omitted, so
+/// a ledger written without it keeps the original shape and still verifies.
 
 ///|
 struct Cfg {
@@ -66,6 +73,8 @@ struct Cfg {
   tags : Array[String]
   version : String
   audit : String
+  /// Who to attribute each ledger line to. Empty = do not write an `owner` field.
+  owner : String
 }
 
 ///|
@@ -145,6 +154,12 @@ async fn load_config() -> Result[Cfg, String] {
     Some(p) => if p.trim().length() == 0 { "" } else { p }
     None => "/audit/usage.jsonl"
   }
+  // Attribution, not authentication: the label is copied from the environment as-is, so
+  // whoever configures this process decides what every line says. Empty means omit the field.
+  let owner = match @env.get_env_var("ORBIT_LEDGER_OWNER") {
+    Some(v) => if v.trim().length() == 0 { "" } else { v }
+    None => ""
+  }
   Ok({
     key,
     base,
@@ -152,6 +167,7 @@ async fn load_config() -> Result[Cfg, String] {
     tags,
     version: env_or("ORBIT_ANTHROPIC_VERSION", "2023-06-01"),
     audit,
+    owner,
   })
 }
 
@@ -569,9 +585,12 @@ async fn load_ledger_head(cfg : Cfg) -> Unit {
 /// One ledger line's fields, in the documented order, *without* `prev` and `hash`: those two
 /// turn the line into a link, and `append_ledger` adds them under the chain lock. Field order
 /// is part of the format because the hash covers the bytes of this object, not a reparse of it.
+/// `owner` sits between `model` and `input_tokens`, and is omitted entirely when empty (older
+/// lines, and lines written with no ORBIT_LEDGER_OWNER, have no such field and still verify).
 fn ledger_body(
   ts : UInt64,
   model : String,
+  owner : String,
   usage : Usage,
   status : Int32,
   duration_ms : Int,
@@ -583,6 +602,9 @@ fn ledger_body(
   }
   let mut s = "{\"ts\":" + (ts / 1000).to_string()
   s = s + ",\"model\":" + @json.Json::string(model).stringify()
+  if owner.length() > 0 {
+    s = s + ",\"owner\":" + @json.Json::string(owner).stringify()
+  }
   s = s + ",\"input_tokens\":" + usage.input_tokens.to_string()
   s = s + ",\"output_tokens\":" + usage.output_tokens.to_string()
   s = s + ",\"cached_tokens\":" + usage.cached_tokens.to_string()
@@ -691,7 +713,7 @@ async fn record_usage(
       }
   }
   let duration_ms = (@env.now() - started).to_int()
-  append_ledger(cfg, ledger_body(started, model, usage, status, duration_ms, error))
+  append_ledger(cfg, ledger_body(started, model, cfg.owner, usage, status, duration_ms, error))
 }
 
 ///|
@@ -900,7 +922,7 @@ async fn record_mcp(
   // only `model` (`mcp:<server>/<tool>`) and the zero usage/duration-free cost differ.
   append_ledger(
     cfg,
-    ledger_body(started, "mcp:\{server}/\{tool}", zero, status, duration_ms, error),
+    ledger_body(started, "mcp:\{server}/\{tool}", cfg.owner, zero, status, duration_ms, error),
   )
 }
 

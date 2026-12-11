@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use orbit_console::config::{LauncherBackend, LISTEN_VAR};
+use orbit_console::config::{AuthMode, LauncherBackend, LISTEN_VAR};
 use orbit_console::{serve_with_shutdown, AppState, Config};
 use tokio::net::TcpListener;
 
@@ -69,7 +69,55 @@ async fn run() -> Result<()> {
             state.config.ui_dist.display()
         );
     }
-    println!("  auth:     bearer token required for everything except /api/health");
+    match state.config.auth.mode {
+        AuthMode::Token => println!(
+            "  auth:     bearer token required for everything except /api/health (user {:?}, \
+             administrator)",
+            state.config.auth.token_user
+        ),
+        AuthMode::Header => println!(
+            "  auth:     user from the {:?} header on the loopback listener{}",
+            state.config.auth.user_header,
+            if state.config.auth.proxy_secret.is_some() {
+                format!(
+                    " (proxy secret required in {:?})",
+                    state.config.auth.proxy_secret_header
+                )
+            } else {
+                String::new()
+            }
+        ),
+        AuthMode::Jwt => println!(
+            "  auth:     HS256 JWT required for everything except /api/health (issuer {}, \
+             audience {}, admin role {:?})",
+            state
+                .config
+                .auth
+                .jwt_issuer
+                .as_deref()
+                .unwrap_or("unchecked"),
+            state
+                .config
+                .auth
+                .jwt_audience
+                .as_deref()
+                .unwrap_or("unchecked"),
+            state.config.auth.admin_role
+        ),
+    }
+    if state.config.max_sessions_per_owner > 0 {
+        println!(
+            "  quota:    {} active session(s) per owner",
+            state.config.max_sessions_per_owner
+        );
+    }
+    if state.config.max_spend_usd_per_owner > 0.0 {
+        println!(
+            "  spend:    ${:.2} per owner, from {}",
+            state.config.max_spend_usd_per_owner,
+            state.config.audit_file.display()
+        );
+    }
     match state.config.launcher.backend {
         LauncherBackend::None => {
             println!("  launcher: none (read-only; POST /api/sessions answers 501)")
@@ -95,11 +143,29 @@ async fn run() -> Result<()> {
             }
         ),
     }
+    if state.config.retention_days > 0 {
+        println!(
+            "  retention: {} day(s); pruning ephemeral/ workspace copies now and every 6 hours",
+            state.config.retention_days
+        );
+    }
     if !address.ip().is_loopback() {
         eprintln!(
-            "orbitd-console: warning: listening on a non-loopback address; the console has \
-             one shared token and no TLS, so put it behind a proxy or a private network"
+            "orbitd-console: warning: listening on a non-loopback address in {} mode; the \
+             console has no TLS, so put it behind a TLS-terminating proxy or a private network \
+             (header mode is refused here on purpose: trusting a header off loopback delegates \
+             authentication to the network)",
+            state.config.auth.mode.as_str()
         );
+    }
+
+    // Retention runs in the background: once now (before the first request is likely), then
+    // every six hours. It only touches `$ORBIT_HOME/ephemeral/`, never `sessions/`.
+    if state.config.retention_days > 0 {
+        tokio::spawn(orbit_console::retention::run_periodically(
+            state.config.home.clone(),
+            state.config.retention_days,
+        ));
     }
 
     serve_with_shutdown(listener, state, shutdown_signal()).await?;

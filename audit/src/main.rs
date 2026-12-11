@@ -19,7 +19,7 @@ use anyhow::{Context, Result, anyhow};
 use orbit_audit::chain::{ChainBreak, ChainReport, read_ledger, read_raw_ledger, verify_chain};
 use orbit_audit::export::{export, Filter, Format};
 use orbit_audit::seal::{check_seal, compute_seal, read_key_file, read_seal, write_seal};
-use orbit_audit::summary::{Summary, summarize};
+use orbit_audit::summary::{Spend, Summary, spend, summarize};
 use serde::Serialize;
 
 /// Exit code for a ledger that failed verification.
@@ -75,6 +75,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
             verify_command(verify_args)
         }
         "summary" => summary_command(rest),
+        "spend" => spend_command(rest),
         "export" => export_command(rest),
         "seal" => seal_command(rest),
         other => Err(anyhow!(
@@ -91,7 +92,8 @@ orbitd-audit — verify, summarise, export and seal the gateway's usage ledger
 usage:
   orbitd-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
   orbitd-audit hashchain check <usage.jsonl> [--json]
-  orbitd-audit summary <usage.jsonl> [--json]
+  orbitd-audit summary <usage.jsonl> [--json] [--by-owner]
+  orbitd-audit spend <usage.jsonl> --owner <name> [--json]
   orbitd-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>]
   orbitd-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
 
@@ -100,6 +102,11 @@ line carrying `prev` (the previous line's hash) and `hash` (SHA-256 of the line)
 recomputes both and reports the first line that does not add up. A seal is an HMAC-SHA256
 over the whole file under an operator-held key; it is what catches truncation and edits that
 leave a still-valid chain.
+
+When the gateway runs with ORBIT_LEDGER_OWNER, each line also carries an `owner` field, and
+`summary` groups by it (lines without one are shown as `unowned`) while `spend --owner <name>`
+totals one owner's calls. That label is attribution, not authentication: the gateway copies
+it from its environment, so it is only as trustworthy as the process configuration.
 
 exit codes:
   0  the check passed
@@ -382,6 +389,10 @@ fn summary_command(args: &[String]) -> Result<u8> {
                 json = true;
                 index += 1;
             }
+            // The owner grouping is in the default output (and `by_owner` in --json); the flag
+            // exists so a script written against an explicit request keeps working, and as
+            // documentation of the view.
+            "--by-owner" => index += 1,
             option if option.starts_with('-') => {
                 return Err(anyhow!("unknown option {option:?} for summary"));
             }
@@ -402,6 +413,63 @@ fn summary_command(args: &[String]) -> Result<u8> {
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         print!("{}", summary.render(&ledger.display().to_string()));
+    }
+    Ok(0)
+}
+
+// ---------------------------------------------------------------------------------------
+// spend
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct SpendOutput<'a> {
+    ledger: String,
+    #[serde(flatten)]
+    spend: &'a Spend,
+}
+
+fn spend_command(args: &[String]) -> Result<u8> {
+    let mut ledger = None;
+    let mut owner = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            "--owner" => {
+                let value = take_value(args, &mut index, "--owner")?;
+                owner = Some(value);
+            }
+            option if option.starts_with('-') => {
+                return Err(anyhow!("unknown option {option:?} for spend"));
+            }
+            value => {
+                take_path(&mut ledger, value, "spend")?;
+                index += 1;
+            }
+        }
+    }
+    let ledger = require_path(ledger, "spend", "orbitd-audit spend <usage.jsonl> --owner <name>")?;
+    let owner = owner.ok_or_else(|| {
+        anyhow!(
+            "spend needs --owner <name>: `orbitd-audit spend <usage.jsonl> --owner alice` (the reserved name `unowned` totals the lines with no owner)"
+        )
+    })?;
+    let parsed = read_ledger(&ledger)?;
+    // An owner with no calls is a zero total and exit 0, not an error: "nothing spent yet" is
+    // a legitimate answer and a script has no reason to special-case it.
+    let spend = spend(&parsed, &owner);
+    if json {
+        let output = SpendOutput {
+            ledger: ledger.display().to_string(),
+            spend: &spend,
+        };
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        print!("{}", spend.render(&ledger.display().to_string()));
     }
     Ok(0)
 }
