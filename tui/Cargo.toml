@@ -3,6 +3,7 @@ name = "orbitd-tui"
 version = "0.1.0"
 edition = "2021"
 description = "A terminal view of FreeOrbit sessions, read-mostly: it writes only to a session's inbox and stop file"
+license = "MIT"
 
 [[bin]]
 name = "orbitd-tui"

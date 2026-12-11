@@ -9,7 +9,7 @@ component, and a boundary stack that starts before the container.**
 | checks | **276** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |
-| licence | Apache-2.0 |
+| licence | MIT |
 
 ## What it is
 
@@ -176,4 +176,6 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 
 ## Licence
 
-Apache-2.0. The component embeds MoonBit's async runtime; the host embeds wasmtime.
+MIT, with one vendored exception: `kernel/async-core/` is MoonBit's async runtime, Apache-2.0,
+and keeps its own licence and headers ([why](kernel/async-core/README.md)). The component
+embeds that runtime; the host embeds wasmtime.
