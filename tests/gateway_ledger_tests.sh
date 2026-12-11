@@ -137,8 +137,10 @@ check "completion tokens are recorded" "30" "$(field "$LEDGER" 0 .output_tokens)
 check "cached tokens come from prompt_tokens_details" "7" "$(field "$LEDGER" 0 .cached_tokens)"
 check "status is the upstream status" "200" "$(field "$LEDGER" 0 .status)"
 check "a provider that reports no cost leaves cost_usd null" "null" "$(field "$LEDGER" 0 .cost_usd)"
+# The eight usage fields plus the two chain fields (`prev`, `hash`). Order and exact bytes are
+# part of the format because the hash covers them; `tests/audit_tests.sh` re-derives it.
 check "a success line has exactly the documented fields" \
-  "8" "$(field "$LEDGER" 0 'keys | length')"
+  "10" "$(field "$LEDGER" 0 'keys | length')"
 check "the line carries a unix-seconds timestamp" "true" \
   "$(field "$LEDGER" 0 '(.ts | type == "number") and (.ts > 1700000000) and (.ts < 4102444800)')"
 check "the line carries a non-negative duration" "true" \

@@ -12,6 +12,7 @@ use anyhow::{anyhow, Context, Result};
 
 use crate::agent_host::Runtime;
 use crate::sessions;
+use crate::workspace;
 use crate::skills;
 
 pub fn component_path() -> PathBuf {
@@ -101,6 +102,8 @@ async fn run(args: &[String]) -> Result<()> {
     let mut session = None;
     let mut task_file = None;
     let mut allow_subagents = false;
+    let mut ephemeral = false;
+    let mut apply = false;
     let mut task_parts: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -120,6 +123,17 @@ async fn run(args: &[String]) -> Result<()> {
                 allow_subagents = true;
                 i += 1;
             }
+            // The workspace is copied first and the copy is thrown away: the one part of
+            // "irreversible actions" an approval prompt cannot fix (see docs/roadmap.md).
+            "--ephemeral" => {
+                ephemeral = true;
+                i += 1;
+            }
+            // A person's flag, not the model's: copy the changes back into the real tree.
+            "--apply" => {
+                apply = true;
+                i += 1;
+            }
             "--task-file" => {
                 task_file = Some(
                     args.get(i + 1)
@@ -136,6 +150,14 @@ async fn run(args: &[String]) -> Result<()> {
         }
     }
 
+    if std::env::var_os("ORBIT_EPHEMERAL").is_some_and(|v| !v.is_empty()) {
+        ephemeral = true;
+    }
+    if apply && !ephemeral {
+        return Err(anyhow!(
+            "--apply needs --ephemeral: there is nothing to apply from when the session ran in the real tree"
+        ));
+    }
     if task_file.is_none() && task_parts.len() > 1 {
         return Err(anyhow!(
             "one process runs one session, but {} tasks were given.\n\nStart one process per task, e.g. `orbitd run \"a\" & orbitd run \"b\" &`, quote a task that contains spaces, or pass --task-file.",
@@ -165,8 +187,54 @@ async fn run(args: &[String]) -> Result<()> {
         }
         Err(reason) => eprintln!("orbitd: skills: {reason} (continuing without a skill index)"),
     }
+    // Copy the tree in before the runtime reads ORBIT_WORKDIR, then point the session at the
+    // copy. Nothing else knows: the guest, the prompt and the commands all see a directory.
+    let copy = if ephemeral {
+        let source = std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string());
+        let ws = match workspace::prepare(&id, Path::new(&source)) {
+            Ok(ws) => {
+                let (files, bytes) = ws.size();
+                if std::env::var_os("ORBIT_QUIET").is_none_or(|v| v.is_empty()) {
+                    eprintln!(
+                        "orbitd: ephemeral workspace: {files} file(s), {bytes} bytes copied from {}",
+                        ws.source.display()
+                    );
+                }
+                std::env::set_var("ORBIT_WORKDIR", &ws.workdir);
+                Some(ws)
+            }
+            // No copy means the run would edit the real tree: refuse rather than guess.
+            Err(reason) => return Err(anyhow!("{reason}")),
+        };
+        ws
+    } else {
+        None
+    };
+
     let summary = runtime(allow_subagents)?.run(task, id.clone()).await?;
     println!("{summary}");
+
+    if let Some(ws) = copy {
+        let diff = ws.diff()?;
+        ws.write_diff(&diff)?;
+        let (added, removed, modified) = diff.counts();
+        eprintln!(
+            "orbitd: workspace: {added} added, {removed} removed, {modified} modified (diff at {})",
+            ws.diff_path.display()
+        );
+        if !diff.is_empty() {
+            eprint!("{}", diff.summary());
+        }
+        if apply {
+            ws.apply(&diff)?;
+            eprintln!("orbitd: workspace: changes applied to {}", ws.source.display());
+        } else if !diff.is_empty() {
+            eprintln!(
+                "orbitd: the original tree is untouched; review {} then re-run with --apply, or apply it yourself",
+                ws.diff_path.display()
+            );
+        }
+    }
     Ok(())
 }
 

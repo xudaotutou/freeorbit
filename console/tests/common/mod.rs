@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use orbit_console::config::LauncherSettings;
 use orbit_console::{AppState, Config};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -151,6 +152,23 @@ impl TestServer {
     }
 
     pub fn start_with(fixture: &Fixture, token: &str, ui_dist: Option<PathBuf>) -> Self {
+        Self::start_config(fixture, token, ui_dist, LauncherSettings::default())
+    }
+
+    /// A server whose API may start sessions, with the given launcher settings.
+    ///
+    /// The `LocalLauncher` is pointed at whatever `ORBIT_LAUNCHER_CMD` the settings name, so a
+    /// test can hand it a fake runtime script without a container runtime being installed.
+    pub fn start_with_launcher(fixture: &Fixture, launcher: LauncherSettings) -> Self {
+        Self::start_config(fixture, TOKEN, None, launcher)
+    }
+
+    fn start_config(
+        fixture: &Fixture,
+        token: &str,
+        ui_dist: Option<PathBuf>,
+        launcher: LauncherSettings,
+    ) -> Self {
         let std_listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
         std_listener
@@ -162,6 +180,7 @@ impl TestServer {
             token: token.to_string(),
             listen: addr,
             ui_dist: ui_dist.unwrap_or_else(|| fixture.ui_dist()),
+            launcher,
         };
         let state = Arc::new(AppState::new(config));
         let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -235,6 +254,10 @@ pub fn post(addr: SocketAddr, path: &str, token: Option<&str>) -> HttpResponse {
 
 pub fn post_json(addr: SocketAddr, path: &str, token: Option<&str>, body: &str) -> HttpResponse {
     request(addr, "POST", path, token, Some(body))
+}
+
+pub fn delete(addr: SocketAddr, path: &str, token: Option<&str>) -> HttpResponse {
+    request(addr, "DELETE", path, token, None)
 }
 
 /// One hand-written HTTP/1.1 request. `path` goes on the wire exactly as given.

@@ -5,8 +5,8 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.10.0` (tag `v0.10.0`): the human channel cannot be forged, session state lives outside the workspace, skills catalog, gateway usage ledger |
-| checks | **291** offline — no key, no network, no container (`make check`, ~1 min) |
+| version | `0.10.0` (tag `v0.10.0`): the human channel cannot be forged, session state lives outside the workspace, skills catalog, gateway usage ledger, console control plane, MCP bridge, hash-chained audit |
+| checks | **609** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |
 | licence | MIT |
@@ -173,6 +173,10 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |
 | [Verification](docs/verification.md) | exactly what the 291 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
+| [The console](docs/adr/0006-console-control-plane.md) | why the UI is a separate control plane: no key, a read-only human channel, spend recorded outside the sandbox |
+| [Skills](skills/README.md) | a read-only catalog the model reads only when a task matches |
+| [MCP](docs/mcp.md) | external tools through the gateway: the client holds no credential (Phase 1) |
+| [Audit](docs/audit.md) | the hash-chained usage ledger: what it proves, and what it does not |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
 | [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane |

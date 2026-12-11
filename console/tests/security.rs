@@ -2,7 +2,15 @@
 //!
 //! These are source checks, not behavioural ones: the point is that a future change to the
 //! console cannot quietly start reading a provider key, writing around the session crate, or
-//! growing a launcher. Behaviour is covered by `tests/http.rs` and `tests/startup.rs`.
+//! spawning processes outside the one module that is allowed to. Behaviour is covered by
+//! `tests/http.rs`, `tests/launcher.rs` and `tests/startup.rs`.
+//!
+//! One file is deliberately exempt from three of the checks: `src/launcher.rs`. Starting a
+//! session *is* spawning a process, reading the key file the gateway needs, and appending the
+//! console's own launch record — so those capabilities are concentrated there and each check
+//! below asserts that no other module gained them. The launcher is still held to the rules
+//! that matter: it may not name any provider key other than the gateway's single environment
+//! variable, and it may only append.
 
 use std::path::{Path, PathBuf};
 
@@ -28,8 +36,21 @@ fn sources() -> Vec<PathBuf> {
 
     let mut files = Vec::new();
     walk(&console_root().join("src"), &mut files);
-    assert!(!files.is_empty(), "the source walk found nothing to check");
+    assert!(
+        files.len() > 1,
+        "the source walk found only {} file(s) to check",
+        files.len()
+    );
     files
+}
+
+/// The one module allowed to hold the capabilities a launcher needs.
+fn launcher_source() -> PathBuf {
+    console_root().join("src").join("launcher.rs")
+}
+
+fn is_launcher(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some("launcher.rs")
 }
 
 fn read(path: &Path) -> String {
@@ -37,9 +58,10 @@ fn read(path: &Path) -> String {
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()))
 }
 
-/// ADR 0006: the console names a Secret; the gateway mounts it. No key, no key plumbing.
+/// ADR 0006: the gateway is the only container holding a provider key. The launcher is the
+/// only module allowed to name it, and only to hand it to that container.
 #[test]
-fn the_console_reads_no_provider_key() {
+fn only_the_launcher_may_name_the_gateway_key() {
     // The string is assembled so this test file itself is not a false positive if it is ever
     // scanned; only `src/` is scanned, but the habit keeps the intent obvious.
     let forbidden = [
@@ -50,22 +72,50 @@ fn the_console_reads_no_provider_key() {
         concat!("api", "Key"),
     ];
     for file in sources() {
+        if is_launcher(&file) {
+            continue;
+        }
         let text = read(&file);
         for needle in forbidden {
             assert!(
                 !text.contains(needle),
-                "{} mentions {needle:?}; the console must not read, forward or name a \
-                 provider credential (ADR 0006) — the gateway is the only holder",
+                "{} mentions {needle:?}; only the launcher may name a provider credential, \
+                 and only to hand it to a session's gateway container (ADR 0006)",
                 file.display()
             );
         }
     }
+
+    // Inside the launcher: no provider-specific key names at all, and the one key variable
+    // that is named must be the gateway's. The agent's argv must not mention it.
+    let launcher = read(&launcher_source());
+    for needle in [
+        concat!("OPENAI_", "API_KEY"),
+        concat!("ANTHROPIC_", "API_KEY"),
+        concat!("api", "_key"),
+        concat!("api", "Key"),
+    ] {
+        assert!(
+            !launcher.contains(needle),
+            "src/launcher.rs mentions {needle:?}; it may only name the gateway's own \
+             environment variable, never a provider credential"
+        );
+    }
+    assert!(
+        launcher.contains(concat!("ORBIT_", "API_KEY")),
+        "the launcher must be the module that hands the gateway its key variable"
+    );
+    assert!(
+        launcher.contains("gateway_arguments"),
+        "the key must be assembled into the gateway's arguments, not the agent's"
+    );
 }
 
-/// The two writes are the session crate's append/touch. Nothing here opens a file for
-/// writing or renames state the runtime or the model owns.
+/// The only session writes are the session crate's append/touch and the launcher's own
+/// append-only audit file. Nothing here opens a file for writing or renames state the runtime
+/// or the model owns.
 #[test]
-fn the_console_writes_only_through_the_session_crate() {
+fn only_the_launcher_may_write_and_only_its_own_launch_record() {
     let forbidden = [
         concat!("fs::", "write"),
         concat!("File::", "create"),
@@ -74,35 +124,63 @@ fn the_console_writes_only_through_the_session_crate() {
         concat!("fs::", "remove"),
     ];
     for file in sources() {
+        if is_launcher(&file) {
+            continue;
+        }
         let text = read(&file);
         for needle in forbidden {
             assert!(
                 !text.contains(needle),
                 "{} uses {needle:?}; writing a session is the session crate's append/touch \
-                 only, and everything else is owned by the runtime or the model",
+                 only, everything else is owned by the runtime or the model, and the one \
+                 console-owned file (the launch record) is written in src/launcher.rs",
                 file.display()
             );
         }
     }
+
+    let launcher = read(&launcher_source());
+    assert!(
+        launcher.contains("LAUNCHES_FILE"),
+        "the launcher's write must be the launch record"
+    );
+    assert!(
+        launcher.contains("append(true)"),
+        "the launch record is append-only; it records launches, it never rewrites history"
+    );
 }
 
-/// The launcher is a later task. Until it exists, the console must not start, stop or exec
-/// into an agent container: that is the boundary ADR 0006 refuses to cross.
+/// Starting a session means spawning one process: the operator's container runtime. That is
+/// the launcher's job and no one else's, so a stray `Command` anywhere else fails the build.
 #[test]
-fn the_console_launches_nothing_yet() {
-    let forbidden = [
+fn only_the_launcher_may_spawn_a_process() {
+    let command_needles = [
         concat!("std::process::", "Command"),
         concat!("tokio::process::", "Command"),
-        concat!("docker ", "run"),
-        concat!("kubectl ", "exec"),
     ];
     for file in sources() {
         let text = read(&file);
-        for needle in forbidden {
+        if is_launcher(&file) {
+            assert!(
+                text.contains(concat!("tokio::process::", "Command")),
+                "the launcher is the module that runs the container runtime; if it stops \
+                 doing so, this exemption must be removed"
+            );
+            continue;
+        }
+        for needle in command_needles {
             assert!(
                 !text.contains(needle),
-                "{} uses {needle:?}; the console is a control plane, not a launcher yet \
-                 (ADR 0006 lists the Launcher as later work)",
+                "{} uses {needle:?}; the console starts sessions only through the launcher, \
+                 and the API/UI must stay runtime-agnostic (ADR 0006)",
+                file.display()
+            );
+        }
+        // No shelling out to a container runtime the long way either.
+        for needle in ["docker run", "kubectl exec"] {
+            assert!(
+                !text.contains(needle),
+                "{} uses {needle:?}; the launcher owns every runtime invocation",
                 file.display()
             );
         }

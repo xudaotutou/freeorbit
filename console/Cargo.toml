@@ -26,7 +26,9 @@ serde_json = "1"
 # the console is meant to sit behind a proxy or a private network, and a token over
 # plaintext is only honest when the listener is loopback.
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
+# `process` is for one thing only: the launcher shells out to the operator's container
+# runtime (`podman` by default). No container SDK, no runtime socket client, no new crate.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "process"] }
 
 [profile.release]
 opt-level = "s"

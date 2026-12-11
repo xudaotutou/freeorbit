@@ -36,7 +36,13 @@ fn command() -> Command {
         .env_remove("ORBIT_CONSOLE_TOKEN")
         .env_remove("ORBIT_CONSOLE_LISTEN")
         .env_remove("ORBIT_UI_DIST")
-        .env_remove("ORBIT_HUMAN_DIR");
+        .env_remove("ORBIT_HUMAN_DIR")
+        // A developer with a launcher configured in their shell must still get the default
+        // read-only console: these tests assert the no-launcher behaviour.
+        .env_remove("ORBIT_LAUNCHER")
+        .env_remove("ORBIT_LAUNCHER_CMD")
+        .env_remove("ORBIT_LAUNCHER_IMAGE")
+        .env_remove("ORBIT_PROVIDER_KEY_FILE");
     command
 }
 

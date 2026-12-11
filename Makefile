@@ -59,6 +59,9 @@ check: kernel gateway
 	@sh tests/hygiene_tests.sh
 	@$(MAKE) --no-print-directory session-test
 	@$(MAKE) --no-print-directory console-test
+	@sh tests/workspace_tests.sh
+	@$(MAKE) --no-print-directory mcp-test
+	@$(MAKE) --no-print-directory audit-test
 	@sh scripts/check_imports.sh
 	@sh scripts/check-deploy-state.sh
 
@@ -171,6 +174,50 @@ gateway-test: gateway host
 gateway-ledger-test: gateway
 	@sh tests/gateway_ledger_tests.sh
 
+# The audit side of that ledger: an independent Rust verifier for the hash chain the gateway
+# writes (`verify`, `summary`, `export`, `seal`). It is a separate implementation on purpose --
+# the writer and the checker do not share code -- and `make audit-test` drives a real gateway
+# through tampering, deletion, restart and sealing. Static for the same reason as the host:
+# it ships as a file, not a dependency tree.
+.PHONY: audit audit-test audit-musl
+audit:
+	cd audit && cargo build --release
+	@printf 'built audit/target/release/orbitd-audit (%s bytes)\n' \
+		"$$(wc -c < audit/target/release/orbitd-audit | tr -d ' ')"
+
+audit-musl:
+	rustup target add $(MUSL_TARGET) >/dev/null
+	cd audit && cargo build --release --target $(MUSL_TARGET)
+	@printf 'built audit/target/$(MUSL_TARGET)/release/orbitd-audit (%s bytes, static)\n' \
+		"$$(wc -c < audit/target/$(MUSL_TARGET)/release/orbitd-audit | tr -d ' ')"
+
+audit-test: audit gateway
+	cd audit && cargo test
+	@sh tests/audit_tests.sh
+
+# The MCP client (Phase 1): `orbit-mcp list` reads the mounted catalog, `orbit-mcp call`
+# posts one JSON-RPC tools/call through the credential gateway. The model runs it inside
+# the sandbox, so it holds no credential and speaks only loopback HTTP.
+.PHONY: mcp mcp-musl mcp-test
+mcp:
+	cd mcp && cargo build --release
+	@printf 'built mcp/target/release/orbit-mcp (%s bytes)\n' \
+		"$$(wc -c < mcp/target/release/orbit-mcp | tr -d ' ')"
+
+# The same static-Linux promise as the host and the console: the binary is COPYd into the
+# image, so it must not need a libc.
+mcp-musl:
+	rustup target add $(MUSL_TARGET) >/dev/null
+	cd mcp && cargo build --release --target $(MUSL_TARGET)
+	@printf 'built mcp/target/$(MUSL_TARGET)/release/orbit-mcp (%s bytes, static)\n' \
+		"$$(wc -c < mcp/target/$(MUSL_TARGET)/release/orbit-mcp | tr -d ' ')"
+
+# Offline and key-free: a python mock MCP server, a real gateway that holds the fake
+# credential, and the real client on loopback. Also runs the crate's unit tests.
+mcp-test: gateway mcp
+	@sh tests/mcp_tests.sh
+	cd mcp && cargo test --release
+
 # One session, credential outside the sandbox, hardened container. TASK=... WORKDIR=...
 run-hardened: host-musl gateway
 	@IMAGE=$(IMAGE) WORKDIR=$(WORKDIR) TASK="$(TASK)" SESSION="$(SESSION)" \
@@ -182,7 +229,7 @@ host-agent: host
 	@ORBIT_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) ORBIT_WORKDIR=$(WORKDIR) \
 		host/target/release/orbitd run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
-image: kernel host-musl gateway
+image: kernel host-musl gateway mcp-musl audit-musl
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .
 
 clean:

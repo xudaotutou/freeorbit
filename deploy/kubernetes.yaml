@@ -70,6 +70,18 @@ spec:
         # container, so a session cannot rewrite what it spent.
         - name: ORBIT_AUDIT_FILE
           value: "/audit/usage.jsonl"
+        # External tools (MCP Phase 1). The catalog's server names (github -> GITHUB) key
+        # these variables; the credential lives in this container only, exactly like the
+        # provider key above. Mount the secret file and use *_KEY_FILE where you can.
+        # - name: ORBIT_MCP_GITHUB_URL
+        #   value: "https://api.githubcopilot.com/mcp/"
+        # - name: ORBIT_MCP_GITHUB_KEY
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: freeorbit-mcp-credentials
+        #       key: github
+        # - name: ORBIT_MCP_GITHUB_AUTH_HEADER   # default "authorization"
+        #   value: "authorization"
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -112,6 +124,11 @@ spec:
         # and must not be able to write it.
         - name: ORBIT_HUMAN_DIR
           value: "/human"
+        # External tools (MCP Phase 1): a read-only catalog mounted below. It names the
+        # servers and tools; the credentials for them live in the gateway, so a model
+        # command that calls a tool never possesses the key that authenticates it.
+        - name: ORBIT_MCP_CATALOG
+          value: "/mcp/catalog.json"
         # Ceilings. Delete a line to leave that knob open.
         - { name: ORBIT_MAX_TURNS, value: "60" }
         - { name: ORBIT_MAX_COST, value: "2000000" }   # micro-dollars: $2
@@ -133,6 +150,8 @@ spec:
         - { name: session, mountPath: /session }
         - { name: skills, mountPath: /skills, readOnly: true }
         - { name: human, mountPath: /human, readOnly: true }
+        # The MCP catalog is discovery data the model reads and never edits.
+        - { name: mcp, mountPath: /mcp, readOnly: true }
 
   volumes:
     # Swap emptyDir for a PersistentVolumeClaim to keep the workspace after the Pod is gone.
@@ -156,6 +175,10 @@ spec:
       emptyDir: {}
     # Replace with a ConfigMap or PVC when this cluster actually has skills to serve.
     - name: skills
+      emptyDir: {}
+    # The MCP catalog (catalog.json). Replace with a ConfigMap or PVC holding the real
+    # catalog: an empty one means no external tools, which is the safe default.
+    - name: mcp
       emptyDir: {}
     # The usage ledger, writable only by the gateway and never mounted into the agent.
     # An ephemeral volume matches the session's lifetime; use a PVC when the record must

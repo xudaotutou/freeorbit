@@ -33,8 +33,15 @@ RUN apk add --no-cache bash ca-certificates \
 COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
 COPY gateway/orbit-llm-gateway /usr/local/bin/orbit-llm-gateway
 COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
+# The MCP client the model runs: it speaks loopback HTTP to the gateway and holds no
+# credential, so the key stays in the other container.
+COPY mcp/target/x86_64-unknown-linux-musl/release/orbit-mcp /usr/local/bin/orbit-mcp
+# The ledger verifier. It reads only, so it is safe in the same image; the operator can run
+# `docker run --rm -v <audit-vol>:/audit freeorbit:dev orbitd-audit verify /audit/usage.jsonl`.
+COPY audit/target/x86_64-unknown-linux-musl/release/orbitd-audit /usr/local/bin/orbitd-audit
 COPY container/entry.sh /usr/local/bin/orbit-entrypoint
-RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/bin/orbit-entrypoint
+RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/bin/orbit-mcp \
+    /usr/local/bin/orbitd-audit /usr/local/bin/orbit-entrypoint
 
 # Session state lives outside the workspace: a container can be thrown away and its
 # sessions still read, and a model that wrecks /work cannot rewrite its own record.

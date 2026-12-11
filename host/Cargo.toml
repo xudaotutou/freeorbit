@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 serde_json = "1"
+# Unified diffs for the disposable workspace: pure Rust, no C, no build step.
+similar = "2"
 sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"

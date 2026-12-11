@@ -3,26 +3,36 @@
 //! This crate is the HTTP half of the browser console. It is deliberately small and
 //! deliberately boring:
 //!
-//! - **No provider credential.** It never reads a key, names a key or forwards a model call.
-//!   The only container holding a provider key is the gateway. A source-hygiene test in
-//!   `tests/security.rs` fails if code here ever grows a reference to one.
+//! - **No provider credential of its own.** The console never uses a key for a model call and
+//!   has no code path that could. One exception is deliberate and confined to
+//!   [`launcher`]: an opted-in `LocalLauncher` reads the key file at launch time to hand the
+//!   value to a session's **gateway** container — never to the agent, and never on a command
+//!   line. A source-hygiene test in `tests/security.rs` fails if any other module names a
+//!   provider credential.
 //! - **No authority derived from what the model writes.** `meta.json` and the transcript are
 //!   untrusted content; the console displays them. Liveness is the host's lock, and spend is
 //!   the gateway's ledger — not fields this service is allowed to trust.
-//! - **Read-mostly.** The only two writes are the two the session crate already exposes:
-//!   append one line to `human/inbox.jsonl`, and touch `stop`. No writes to state owned by
-//!   the runtime or the model.
-//! - **No launcher.** Starting a session is a later task (`Launcher`); this crate does not
-//!   exec into an agent, start a container or open a connection to one.
+//! - **Read-mostly, with two narrow writes.** The session crate's append to
+//!   `human/inbox.jsonl` and its `stop` touch are the only writes to a session directory. The
+//!   console also appends its own launch record (`$ORBIT_HOME/launches.jsonl`), because "who
+//!   started this session" must not be answerable from a model-writable file (ADR 0006).
+//! - **Starting a session is a deliberate, pluggable operation.** A read-only deployment gets
+//!   [`launcher::NoopLauncher`] and answers 501 to a start; a deployment that opted in gets
+//!   [`launcher::LocalLauncher`], which starts one agent container and one gateway container
+//!   per session through the operator's own container runtime. The API names no runtime, so a
+//!   future Kubernetes backend is a new implementation of [`launcher::Launcher`] and nothing
+//!   else. The gateway's provider key is read only to hand it to the gateway container; the
+//!   agent container never receives it and no key is ever put on a command line.
 //!
 //! Layout:
 //!
 //! | module | what it owns |
 //! |---|---|
-//! | [`config`] | environment parsing and the fail-closed token rule |
+//! | [`config`] | environment parsing, the fail-closed token rule and the launcher settings |
 //! | [`auth`] | bearer-token middleware for every route but `/api/health` |
 //! | [`ids`] | session id validation (one path component, never escapes the root) |
 //! | [`api`] | the `/api` handlers and their JSON |
+//! | [`launcher`] | the `Launcher` seam: start/status/stop a session, and the launch record |
 //! | [`assets`] | static files from `ui/dist`, with a traversal-proof resolver |
 //!
 //! The binary is [`main`](../src/main.rs): parse config, bind, print the address, serve.
@@ -33,26 +43,43 @@ pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod ids;
+pub mod launcher;
 
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::Router;
 use tokio::net::TcpListener;
 
 pub use config::Config;
 
-/// The state every handler shares. Read-only after startup.
-#[derive(Debug, Clone)]
+/// The state every handler shares. Read-only after startup, apart from the launcher's own
+/// bookkeeping (a container runtime, not memory this process mutates).
+#[derive(Clone)]
 pub struct AppState {
-    /// Home, token, listener and UI directory, resolved once.
+    /// Home, token, listener, UI directory and launcher settings, resolved once.
     pub config: Config,
+    /// The backend that starts sessions. [`launcher::NoopLauncher`] unless the deployment
+    /// opted in, so handlers never need to branch on "is there a launcher at all".
+    pub launcher: Arc<dyn launcher::Launcher>,
+}
+
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `Config`'s own Debug is redacted (see `config.rs`); the launcher has no Debug
+        // contract on purpose, so it is not printed at all.
+        formatter
+            .debug_struct("AppState")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AppState {
     pub fn new(config: Config) -> Self {
-        Self { config }
+        let launcher = launcher::from_config(&config);
+        Self { config, launcher }
     }
 }
 
@@ -71,11 +98,26 @@ impl AppState {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(api::health))
-        .route("/api/sessions", get(api::list_sessions))
-        .route("/api/sessions/{id}", get(api::session_detail))
+        // `POST` is the one route that can start a session; it is a 501 unless the
+        // deployment opted into a launcher. `DELETE` stops only sessions this console
+        // started (proved by its own launch record), never a container it did not name.
+        .route(
+            "/api/sessions",
+            get(api::list_sessions).post(api::create_session),
+        )
+        .route(
+            "/api/sessions/{id}",
+            get(api::session_detail).delete(api::delete_session),
+        )
         .route("/api/sessions/{id}/events", get(api::session_events))
-        .route("/api/sessions/{id}/messages", post(api::send_message))
-        .route("/api/sessions/{id}/stop", post(api::request_stop))
+        .route(
+            "/api/sessions/{id}/messages",
+            axum::routing::post(api::send_message),
+        )
+        .route(
+            "/api/sessions/{id}/stop",
+            axum::routing::post(api::request_stop),
+        )
         .route("/", get(assets::index))
         .route("/{*path}", get(assets::asset))
         .fallback(not_found)

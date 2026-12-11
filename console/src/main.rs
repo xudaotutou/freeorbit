@@ -4,16 +4,19 @@
 //!
 //! 1. read the configuration ([`Config::from_env`] — no token means no process);
 //! 2. bind the listener *before* printing anything, so "listening on" is never a lie;
-//! 3. print the address, the sessions root, whether a UI build was found, and the auth rule;
+//! 3. print the address, the sessions root, whether a UI build was found, the launcher
+//!    (if any) and the auth rule;
 //! 4. serve, with SIGTERM/Ctrl-C draining in-flight requests.
 //!
-//! It never prints the token, never writes it anywhere, and never reads a provider key.
+//! It never prints the token, never writes it anywhere, and never uses a provider key for a
+//! model call. A configured launcher reads the provider key file only to hand the value to a
+//! session's gateway container (see [`orbit_console::launcher`]).
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use orbit_console::config::LISTEN_VAR;
+use orbit_console::config::{LauncherBackend, LISTEN_VAR};
 use orbit_console::{serve_with_shutdown, AppState, Config};
 use tokio::net::TcpListener;
 
@@ -66,6 +69,15 @@ async fn run() -> Result<()> {
         );
     }
     println!("  auth:     bearer token required for everything except /api/health");
+    match state.config.launcher.backend {
+        LauncherBackend::None => {
+            println!("  launcher: none (read-only; POST /api/sessions answers 501)")
+        }
+        LauncherBackend::Local => println!(
+            "  launcher: local ({}; image {})",
+            state.config.launcher.command, state.config.launcher.image
+        ),
+    }
     if !address.ip().is_loopback() {
         eprintln!(
             "orbitd-console: warning: listening on a non-loopback address; the console has \

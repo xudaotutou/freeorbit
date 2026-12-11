@@ -1,11 +1,12 @@
 # orbitd-console — the FreeOrbit control plane
 
 The console is the service the browser UI talks to. It reads a FreeOrbit session directory
-and exposes it as JSON, serves the static UI `make ui` builds, and offers exactly two write
-actions: append a line to the human's inbox, and touch the stop file. It is the implementation
-of [ADR 0006](../docs/adr/0006-console-control-plane.md): **a control plane outside the
-runtime, with its own network, no credential, and no authority derived from anything the
-model can write.**
+and exposes it as JSON, serves the static UI `make ui` builds, appends a line to the human's
+inbox, touches the stop file, and — **when the deployment opts in** — starts and stops whole
+sessions. It is the implementation of
+[ADR 0006](../docs/adr/0006-console-control-plane.md): **a control plane outside the
+runtime, with its own network, no authority derived from anything the model can write, and
+scheduling in the console rather than in the runtime.**
 
 ```
 console/
@@ -14,10 +15,12 @@ console/
   src/auth.rs       bearer-token middleware for every route but /api/health
   src/ids.rs        session id validation (one path component, never escapes the root)
   src/api.rs        the /api handlers and their JSON
+  src/launcher.rs   the Launcher seam: NoopLauncher / LocalLauncher, and launches.jsonl
   src/assets.rs     static files from ui/dist, with a traversal-proof resolver
   src/main.rs       the binary: config, bind, print, serve
   tests/common/     fixture home, ephemeral server, hand-written HTTP/1.1 client
   tests/http.rs     the HTTP contract and the security cases
+  tests/launcher.rs the launcher contract, with a fake `podman` shell script
   tests/security.rs source checks for the ADR 0006 promises
   tests/startup.rs  the process: fail closed, then serve for real
 ```
@@ -28,18 +31,21 @@ Everything below is enforced by code and by tests in `tests/`.
 
 | promise | how |
 |---|---|
-| No provider credential | The crate never reads, names or forwards a key. `tests/security.rs` fails if `src/` grows a reference to one. The gateway stays the only holder. |
+| No credential of its own | The console never uses a provider key for a model call and has no code path that could. One narrow exception is deliberate and tested: a configured `LocalLauncher` reads `ORBIT_PROVIDER_KEY_FILE` at launch time to hand the value to a session's **gateway** container. `tests/security.rs` fails if any module other than `src/launcher.rs` names a provider credential, and `tests/launcher.rs` proves the value is in the gateway's environment only — never an argv, never the agent container, never a log or the launch record. |
 | No open control plane | `ORBIT_CONSOLE_TOKEN` is required and must be non-blank. Unset, blank or whitespace-bearing tokens are a startup failure with instructions, not a warning or a generated default. Nothing starts before the token is validated. |
 | Default deny for data | Bearer auth is one middleware layer on the whole router: every `/api/*` route, including an unknown one (401 before 404, so the difference cannot enumerate the API). Two exemptions, both carrying no session data: `GET /api/health` (a constant) and the page shell (`/`, `/app.js`). |
 | The shell is public on purpose | A browser cannot load a page that demands a header before any of its code exists to send one. The shell is the same bytes for every viewer; every piece of session data is under `/api/*` and still needs the token. The page asks for the token once and keeps it in `sessionStorage`. |
-| Constant-time comparison | The token comparison does not return early on the first mismatching byte (`auth::constant_time_eq`). |
+| Constant-time comparison | The token comparison does not return early on the first mismatching byte (`auth::constant_time_eq`). The token is also redacted from `Config`'s `Debug` output. |
 | Loopback by default | `ORBIT_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has one shared token and no TLS — put it behind a proxy that terminates TLS. |
-| Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$ORBIT_HOME/sessions` (so a symlinked session directory cannot escape either). |
+| Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$ORBIT_HOME/sessions` (so a symlinked session directory cannot escape either). A launcher validates the id it generated with the same rules. |
 | Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `ui/dist`. |
-| Read-mostly | The only writes are `Session::send_human` (append one line to `human/inbox.jsonl`) and `Session::request_stop` (touch `stop`). `meta.json` and `transcript.json` are never written; `tests/security.rs` fails if `src/` opens a file for writing outside those two calls. |
+| Read-mostly | Session writes are still only `Session::send_human` (append one line to `human/inbox.jsonl`) and `Session::request_stop` (touch `stop`). `meta.json` and `transcript.json` are never written. The console's one own file is `$ORBIT_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
+| Starting is opt-in | `ORBIT_LAUNCHER` defaults to `none`. In that mode `POST /api/sessions` and `DELETE /api/sessions/{id}` are 501 and no process is executed — a read-only deployment keeps working, and the API says so instead of pretending. |
+| Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The container names are rebuilt from the validated id, not read out of the record, so a tampered record cannot redirect a stop. |
+| The key stays out of the agent | The launcher assembles the gateway's environment separately from the agent's. The key is set in the **runtime child's environment** and passed as `-e ORBIT_API_KEY` (name only, no `=value`), so it is not on a command line or in `ps`. The agent argv never names it and the agent invocation explicitly removes it from its environment. |
+| The launch record is not model-writable | `$ORBIT_HOME/launches.jsonl` is written by the console only. A launched agent mounts the console home at `/state` **read-only**, with just its own session directory writable — so it can read its record but cannot forge one, and cannot rewrite a sibling session. |
 | One message = one line | A message body with `\n` or `\r` is a 400: the inbox is line-oriented and one request must not become several messages. |
 | Untrusted content stays content | `meta.json` and the transcript are model-influenced. The API displays them; liveness is the host's `.lock` (`running`), never `status`. Spend shown is `meta.json`'s convenience value — the authoritative ledger is the gateway's `usage.jsonl`. |
-| No launcher | This crate does not exec into an agent, start a container or talk to Kubernetes. Starting sessions is the later `Launcher` task; a test asserts no process-spawning code has crept in. |
 
 The token is never printed, logged or written to disk. Generate one with:
 
@@ -53,10 +59,16 @@ export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 |---|---|---|
 | `ORBIT_CONSOLE_TOKEN` | **required** | Bearer token; every request except `GET /api/health` must send it. Missing or blank refuses startup. |
 | `ORBIT_CONSOLE_LISTEN` | `127.0.0.1:18991` | Socket address to bind (`host:port`, literal IP; not a hostname). |
-| `ORBIT_HOME` | `./.orbit` | Sessions live at `$ORBIT_HOME/sessions/<id>`, the same rule the host and the TUI use. |
+| `ORBIT_HOME` | `./.orbit` | Sessions live at `$ORBIT_HOME/sessions/<id>`, the same rule the host and the TUI use. The launch record is `$ORBIT_HOME/launches.jsonl`. |
 | `ORBIT_UI_DIST` | `ui/dist` | Where the built static UI lives, if it exists. |
+| `ORBIT_LAUNCHER` | `none` | `none` (read-only: start/stop answer 501) or `local` (one container pair per session). An unknown value refuses startup. |
+| `ORBIT_LAUNCHER_CMD` | `podman` | The container runtime command the local launcher executes (an absolute path or a name on `PATH`; a wrapper script works). |
+| `ORBIT_LAUNCHER_IMAGE` | `freeorbit:dev` | The image a launched agent/gateway pair runs. |
+| `ORBIT_PROVIDER_KEY_FILE` | **required when `ORBIT_LAUNCHER=local`** | File holding the provider key for a launched session's gateway. Read at launch time; never printed, logged, written or put on a command line. |
 
 ## Running
+
+Read-only (the default; start/stop answer 501):
 
 ```sh
 export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"
@@ -66,21 +78,114 @@ cargo run --release            # from console/
 #   sessions: /path/to/.orbit/sessions
 #   ui:       ui/dist (not built; / says how)
 #   auth:     bearer token required for everything except /api/health
+#   launcher: none (read-only; POST /api/sessions answers 501)
 ```
+
+Starting sessions needs a container runtime and the key file the gateway will receive:
+
+```sh
+export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"
+export ORBIT_HOME="$PWD/.orbit"
+export ORBIT_LAUNCHER=local
+export ORBIT_LAUNCHER_CMD=podman            # default
+export ORBIT_LAUNCHER_IMAGE=freeorbit:dev   # default
+export ORBIT_PROVIDER_KEY_FILE=/run/secrets/orbit-provider-key
+cargo run --release
+#   launcher: local (podman; image freeorbit:dev)
+```
+
+The console runs on the host next to the runtime it drives: `ORBIT_LAUNCHER_CMD` is executed
+as the console's own user, so the console needs the same runtime access an operator has. It
+does not need a runtime socket library, a daemon, or TLS to one — only the command.
 
 `ORBIT_CONSOLE_LISTEN=127.0.0.1:0` binds a kernel-assigned port and the first stdout line
 reports the address actually used (the tests use this).
 
-SIGTERM and Ctrl-C drain in-flight requests before exit.
+SIGTERM and Ctrl-C drain in-flight requests before exit. Sessions already started keep
+running — stopping them is an explicit `DELETE` (or `podman rm -f`), not a side effect of the
+console restarting.
+
+## Starting a session
+
+`LocalLauncher` reproduces the shape of [`container/run.sh`](../container/run.sh) with
+`run -d` instead of `run` + `wait`. One session is two containers that share a network
+namespace:
+
+| container | what it is | what it gets |
+|---|---|---|
+| `freeorbit-<id>` | the agent (`<image> run --session <id> <task>`) | `/work` = a workspace, `/state` = the session record, no credential |
+| `freeorbit-<id>-gateway` | the credential sidecar (`--entrypoint /usr/local/bin/orbit-llm-gateway`, `--network=container:freeorbit-<id>`) | the provider key, and nothing the model can reach |
+
+Both are hardened like `run.sh`: `--userns=keep-id`, all capabilities dropped,
+`no-new-privileges`, a read-only root filesystem, `/tmp` as a small tmpfs, and
+`--pids-limit=256 --memory=1g --cpus=1`.
+
+The mounts are the part worth reading twice:
+
+- `/work` is the workspace the model writes. When the API does not name one (it cannot —
+  a browser must not choose a host path to mount), the launcher creates
+  `$ORBIT_HOME/workspaces/<id>`.
+- `/state` is the agent's `ORBIT_HOME`, mounted **read-only** from the console's `$ORBIT_HOME`,
+  with only `$ORBIT_HOME/sessions/<id>` mounted writable on top of it. The agent therefore
+  writes exactly the session directory the console reads, and nothing else in `$ORBIT_HOME`:
+  it can read `launches.jsonl` but cannot forge it, and it cannot rewrite a sibling session.
+
+The id is `{unix-seconds}-{6 lowercase hex}` when the caller does not supply one, and it is
+validated with `ids::validate_session_id` in both cases. Container names derive from it, so
+`podman ps --filter name=freeorbit-<id>` finds the pair.
+
+### Where the key goes
+
+The key is the gateway's, never the console's and never the agent's:
+
+1. `ORBIT_LAUNCHER=local` requires `ORBIT_PROVIDER_KEY_FILE`; without the variable the
+   console refuses to start. A file that is missing or empty fails the launch before any
+   container is started (the error names it, and no half-session is left behind).
+2. At launch, `LocalLauncher` reads the file and sets `ORBIT_API_KEY` in the **runtime child
+   process's environment**. The gateway argv contains `-e ORBIT_API_KEY` with no `=value`, so
+   podman inherits it — the key is never on a command line, in `ps`, in a log or in
+   `launches.jsonl`.
+3. The agent's argv is assembled from a separate environment list that has no key, and the
+   agent invocation explicitly removes `ORBIT_API_KEY` from the runtime's environment too.
+4. The runtime child also has `ORBIT_CONSOLE_TOKEN` removed: the console's own token is not
+   part of what a container runtime needs.
+
+`tests/launcher.rs` asserts all four points with a fake `podman` that records argv and
+whether the key was in its environment.
+
+### The launch record
+
+Every successful start appends one JSON line to `$ORBIT_HOME/launches.jsonl`:
+
+```json
+{"ts":1796971891,"session":"1796971891-a37583","backend":"local","task":"build the e2e artifact","containers":["freeorbit-1796971891-a37583","freeorbit-1796971891-a37583-gateway"]}
+```
+
+The file is append-only and is the console's answer to "who started this session" (ADR 0006:
+evidence is the console's launch records plus the gateway ledger, never a model-writable
+file). If the append fails, the containers are removed and the start fails — a running session
+with no record is an orphan. `DELETE` requires a record, and the containers it removes are
+rebuilt from the validated session id rather than read out of the file.
+
+### A future `K8sLauncher`
+
+The trait has three methods — `start(SessionSpec) -> SessionHandle`, `status(&SessionHandle)
+-> SessionStatus`, `stop(&SessionHandle)` — and the API names no container runtime. A
+Kubernetes backend creates one Pod from the same spec (agent + gateway sidecar sharing a
+network namespace, the key from a Secret, the session record on a volume), reads the Pod
+phase for `status`, and deletes the Pod for `stop`; the launch record, the 501-when-not-
+configured rule and the API stay as they are. Nothing outside `src/launcher.rs` and a config
+value would change.
 
 ## API
 
 All endpoints are under `/api` and return JSON. Every one requires
 `Authorization: Bearer $ORBIT_CONSOLE_TOKEN`, except `GET /api/health`. Errors have one shape:
-`{"error": "..."}` with 400 (bad input), 401 (auth), 404 (no such session), 413 (message too
-long) or 500 (the filesystem refused a write). An unknown path under `/api` is a JSON
-`{"error": "no such endpoint"}` 404 — after authentication, so paths cannot be enumerated
-without the token.
+`{"error": "..."}` with 400 (bad input), 401 (auth), 404 (no such session), 409 (a stop of a
+session this console did not start), 413 (message/task too long), 500 (the filesystem or the
+container runtime refused) or 501 (the deployment has no launcher). An unknown path under
+`/api` is a JSON `{"error": "no such endpoint"}` 404 — after authentication, so paths cannot
+be enumerated without the token.
 
 ### `GET /api/health` — public
 
@@ -103,6 +208,52 @@ and are skipped. An unreadable root is `[]`, not an error.
 
 `status` is what `meta.json` claims. `running` on the detail endpoint is the honest liveness
 signal (the host's lock).
+
+### `POST /api/sessions`
+
+Start a session through the configured launcher. Body:
+
+```json
+{"task": "build the release artifact", "session": "nightly-1a2b3c", "model": "gpt-4o-mini"}
+```
+
+Only `task` is required; `session` and `model` are optional. A supplied `session` must pass
+the same id rules as a URL id and is used verbatim; otherwise the launcher generates
+`{unix-seconds}-{6 hex}`. The workspace is not caller-controlled — the launcher uses
+`$ORBIT_HOME/workspaces/<id>` (a browser naming a host path would mount the operator's
+filesystem into a container the model can write).
+
+201 returns the handle the other endpoints and `DELETE` use:
+
+```json
+{
+  "session": "1796971891-a37583",
+  "backend": "local",
+  "containers": ["freeorbit-1796971891-a37583", "freeorbit-1796971891-a37583-gateway"]
+}
+```
+
+A blank task, a malformed body or an invalid id is a 400 and starts nothing. A deployment
+with no launcher (`ORBIT_LAUNCHER=none`) is a 501 with an explicit message. A runtime that
+refuses to start the containers is a 500 with its stderr; half a session is cleaned up before
+the error is returned.
+
+### `DELETE /api/sessions/{id}`
+
+Stop a session **this console started**. "Started by this console" is answered by the console's
+own `launches.jsonl`, so a session started by hand with `container/run.sh` (or by another
+console) is a 409 — the console has no handle it can honestly stop. Containers are removed
+with `<runtime> rm -f <agent> <gateway>`; the names are rebuilt from the validated id, never
+read out of the record.
+
+```json
+{"ok": true, "session": "1796971891-a37583", "backend": "local",
+ "stopped": ["freeorbit-1796971891-a37583", "freeorbit-1796971891-a37583-gateway"]}
+```
+
+This removes the containers; it does not delete the session directory or the launch record —
+the record of what happened stays. `POST /api/sessions/{id}/stop` is the softer action that
+asks the running agent to stop its current command.
 
 ### `GET /api/sessions/{id}`
 
@@ -175,12 +326,18 @@ The independent target directory keeps this crate out of `host/`'s and `tui/`'s 
 
 ```sh
 cd console
-CARGO_TARGET_DIR=/tmp/tgt-console cargo test          # 36 tests: unit, HTTP, security, startup
+CARGO_TARGET_DIR=/tmp/tgt-console cargo test          # 56 tests: unit, HTTP, launcher, security, startup
 CARGO_TARGET_DIR=/tmp/tgt-console cargo build --release
 # or from the repository root:
 make console-test
 make console
 ```
+
+`tests/launcher.rs` drives `LocalLauncher` through a fake `podman`: a shell script on
+`ORBIT_LAUNCHER_CMD` that records every argv and whether the gateway key was in its
+environment, then answers `run`/`rm`/`inspect` deterministically. No container runtime is
+needed to run the suite, and the test proves the argv shape, the key isolation and the launch
+record rather than trusting them.
 
 The static Linux build (what a container image would copy):
 
@@ -200,23 +357,33 @@ linker.
 - **axum 0.8 + tokio** — the server itself. axum's router, extractors and middleware give a
   small, typed surface (including the catch-all route and the `from_fn_with_state` auth
   layer) without a framework's config system. Both cross-compile to musl with no C
-  dependencies, which a TLS-based stack would not.
+  dependencies, which a TLS-based stack would not. tokio's `process` feature is enabled for
+  exactly one thing: the launcher executes the operator's container runtime as a child
+  process. There is no container SDK, no runtime socket client and no new crate.
 - **orbit-session (path)** — the shared session reader. Depending on it, rather than parsing
   again, is the point: the TUI and the console cannot drift. No UI or runtime dependency comes
   with it.
-- **serde / serde_json** — request bodies and JSON responses.
+- **serde / serde_json** — request bodies and JSON responses, and the launch record.
 - **anyhow** — startup errors with the instructions attached.
 - **No test dependencies.** The tests speak HTTP/1.1 over `std::net::TcpStream` by hand,
   because a high-level client normalizes `..` and `%2f` — exactly the bytes the traversal
   tests must deliver unchanged — and because an HTTP client would be the only test-only
-  dependency in the crate.
+  dependency in the crate. The launcher tests use a shell script as the runtime and the tokio
+  the crate already depends on.
 
 ## Deliberately not here yet
 
-- **A launcher.** Starting sessions (`LocalLauncher`, `K8sLauncher`, `NoopLauncher`) is its
-  own task; nothing in the runtime depends on this service existing.
+- **A Kubernetes backend.** The `Launcher` trait is the seam for it (see “A future
+  `K8sLauncher`”): `K8sLauncher` is a new implementation plus a config value, not a change to
+  the API. The local backend is the one that ships today.
+- **A workspace picker.** The launcher always uses `$ORBIT_HOME/workspaces/<id>`. Letting a
+  caller name a host path would turn the API into a way to mount the operator's filesystem
+  into a model-writable container; a real picker needs an allow-list decision, not a parameter.
 - **Multi-user.** The token is one shared secret; there is no SSO, no per-user namespace and
-  no quota. ADR 0006 assigns those to the console later.
+  no quota. ADR 0006 assigns those to the console later. One consequence today: a launched
+  agent can *read* its siblings' record directories (read-only) because `/state` is the whole
+  `$ORBIT_HOME` mounted read-only. It cannot write them; per-user isolation belongs with the
+  multi-user work.
 - **TLS.** The console is built to listen on loopback or behind a proxy. A public listener is
   a warning, not a supported deployment.
 - **A browser token bootstrap.** Because every route but the health probe requires the bearer

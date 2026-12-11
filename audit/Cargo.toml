@@ -1,0 +1,29 @@
+[package]
+name = "orbitd-audit"
+version = "0.1.0"
+edition = "2021"
+description = "Verify, summarise, export and seal the gateway's usage ledger: the second, independent implementation of its hash chain"
+license = "MIT"
+
+[lib]
+name = "orbit_audit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orbitd-audit"
+path = "src/main.rs"
+
+[dependencies]
+# The same small dependency set the rest of the project uses. sha2 is already in the host's
+# tree; HMAC is three lines on top of it, so no `hmac` crate is needed and the static build
+# stays pure Rust.
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

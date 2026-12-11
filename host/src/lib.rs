@@ -10,3 +10,4 @@ pub mod reaper;
 pub mod sessions;
 pub mod skills;
 pub mod tasks;
+pub mod workspace;

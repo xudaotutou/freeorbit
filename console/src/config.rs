@@ -5,8 +5,10 @@
 //! bound (or, at best, an unusable one), so an unset, blank or malformed token is a startup
 //! failure with instructions rather than a warning or a generated default.
 //!
-//! Nothing here reads a provider credential. The console names no key, forwards no key and
-//! has no code path that could (ADR 0006: the gateway is the only container holding one).
+//! Nothing here reads a provider credential. This module parses only the *path* of the file a
+//! configured launcher hands to a session's gateway container ([`PROVIDER_KEY_FILE_VAR`]); the
+//! contents are read at launch time by `launcher::LocalLauncher`, are never logged or written,
+//! and never reach the agent container (ADR 0006: the gateway is the only holder).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -31,8 +33,81 @@ pub const HOME_VAR: &str = "ORBIT_HOME";
 /// Optional override for the directory holding the built UI (`ui/dist` by default).
 pub const UI_DIST_VAR: &str = "ORBIT_UI_DIST";
 
+/// Which launch backend to use: `none` (read-only, the default) or `local`.
+///
+/// `none` keeps a read-only deployment working: the console still reads, shows and messages
+/// sessions, but `POST /api/sessions` answers 501 instead of starting anything. Starting a
+/// session is a deliberate operational choice, so it is opt-in.
+pub const LAUNCHER_VAR: &str = "ORBIT_LAUNCHER";
+
+/// The container runtime command the local launcher shells out to (`podman` by default).
+pub const LAUNCHER_CMD_VAR: &str = "ORBIT_LAUNCHER_CMD";
+
+/// The image a locally launched session runs (`freeorbit:dev` by default).
+pub const LAUNCHER_IMAGE_VAR: &str = "ORBIT_LAUNCHER_IMAGE";
+
+/// A file holding the provider key that the *gateway* sidecar of a launched session gets.
+///
+/// Only the gateway container receives this value; the agent container never does. The
+/// console reads the file at launch time and hands it to the runtime's own environment (it
+/// is never put on a command line, logged or written anywhere). Required when
+/// `ORBIT_LAUNCHER=local`.
+pub const PROVIDER_KEY_FILE_VAR: &str = "ORBIT_PROVIDER_KEY_FILE";
+
+/// The default container runtime command.
+pub const DEFAULT_LAUNCHER_CMD: &str = "podman";
+
+/// The default image for a locally launched session.
+pub const DEFAULT_LAUNCHER_IMAGE: &str = "freeorbit:dev";
+
+/// Which launcher the console was configured with.
+///
+/// This is deliberately a tiny enum in `config`: the API uses it to answer 501 for `none`
+/// without having to ask the launcher object, and the HTTP layer and the launcher can never
+/// disagree about which backend was requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherBackend {
+    /// No session can be started here; the console is read-mostly (the default).
+    None,
+    /// One container pair per session, started through `ORBIT_LAUNCHER_CMD`.
+    Local,
+}
+
+impl LauncherBackend {
+    /// The name the API and the startup banner use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Local => "local",
+        }
+    }
+}
+
+/// The launcher part of the configuration: which backend, and the knobs that backend needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LauncherSettings {
+    pub backend: LauncherBackend,
+    /// The runtime command (`podman`, `docker`, or a path to a wrapper script).
+    pub command: String,
+    /// The image a session container runs.
+    pub image: String,
+    /// The file the gateway's provider key is read from. Never its contents, only the path.
+    pub provider_key_file: Option<PathBuf>,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self {
+            backend: LauncherBackend::None,
+            command: DEFAULT_LAUNCHER_CMD.to_string(),
+            image: DEFAULT_LAUNCHER_IMAGE.to_string(),
+            provider_key_file: None,
+        }
+    }
+}
+
 /// Everything the process needs to run. Built once at startup; the HTTP layer only reads it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// `$ORBIT_HOME`: sessions live at `<home>/sessions/<id>`.
     pub home: PathBuf,
@@ -42,6 +117,23 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Where the built static UI lives, if it exists.
     pub ui_dist: PathBuf,
+    /// Which launcher (if any) this deployment has, and its settings.
+    pub launcher: LauncherSettings,
+}
+
+/// Debug prints everything but the token: a `dbg!` or a log line must never leak the one
+/// secret this process holds.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Config")
+            .field("home", &self.home)
+            .field("token", &"<redacted>")
+            .field("listen", &self.listen)
+            .field("ui_dist", &self.ui_dist)
+            .field("launcher", &self.launcher)
+            .finish()
+    }
 }
 
 impl Config {
@@ -76,12 +168,14 @@ impl Config {
             .filter(|value| !value.trim().is_empty())
             .map(|value| PathBuf::from(value.trim()))
             .unwrap_or_else(|| PathBuf::from(DEFAULT_UI_DIST));
+        let launcher = read_launcher(&get)?;
 
         Ok(Self {
             home,
             token,
             listen,
             ui_dist,
+            launcher,
         })
     }
 }
@@ -128,6 +222,62 @@ fn default_listen() -> Result<SocketAddr> {
     DEFAULT_LISTEN
         .parse()
         .map_err(|error| anyhow!("internal: default listen address is invalid ({error})"))
+}
+
+/// Parse the launcher settings, defaulting to `none`.
+///
+/// Starting sessions is opt-in, so an unset or empty `ORBIT_LAUNCHER` means no launcher
+/// rather than the local one. A local launcher without a key file would start a gateway
+/// that cannot talk to a provider, so that combination is refused at startup instead of
+/// failing at the first request.
+fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettings> {
+    let raw = get(LAUNCHER_VAR).unwrap_or_default();
+    let value = raw.trim().to_ascii_lowercase();
+    let backend = match value.as_str() {
+        "" | "none" => LauncherBackend::None,
+        "local" => LauncherBackend::Local,
+        other => {
+            return Err(anyhow!(
+                "{LAUNCHER_VAR} must be `none` or `local`, got {other:?}.\n\n\
+                 `none` (the default) keeps a read-only deployment: the console shows and \
+                 messages sessions but answers 501 to POST /api/sessions.\n\
+                 `local` starts one container pair per session through {LAUNCHER_CMD_VAR} \
+                 (default {DEFAULT_LAUNCHER_CMD}) and needs {PROVIDER_KEY_FILE_VAR}."
+            ))
+        }
+    };
+
+    let command =
+        non_empty(get(LAUNCHER_CMD_VAR)).unwrap_or_else(|| DEFAULT_LAUNCHER_CMD.to_string());
+    let image =
+        non_empty(get(LAUNCHER_IMAGE_VAR)).unwrap_or_else(|| DEFAULT_LAUNCHER_IMAGE.to_string());
+    let provider_key_file = non_empty(get(PROVIDER_KEY_FILE_VAR)).map(PathBuf::from);
+
+    if backend == LauncherBackend::Local && provider_key_file.is_none() {
+        return Err(anyhow!(
+            "{LAUNCHER_VAR}=local needs {PROVIDER_KEY_FILE_VAR}.\n\n\
+             The file holds the provider key for the session's gateway sidecar. Only the \
+             gateway container receives it; the agent container never does, so the model's \
+             commands cannot read it. Point the variable at a file only the console (and \
+             the operator) can read:\n\n    \
+             export {PROVIDER_KEY_FILE_VAR}=/run/secrets/orbit-provider-key\n\n\
+             It is read at launch time and never printed, logged or written by the console."
+        ));
+    }
+
+    Ok(LauncherSettings {
+        backend,
+        command,
+        image,
+        provider_key_file,
+    })
+}
+
+/// A trimmed, non-empty value, or `None`.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|raw| raw.trim().to_string())
+        .filter(|trimmed| !trimmed.is_empty())
 }
 
 fn missing_token_message() -> String {
@@ -254,5 +404,69 @@ mod tests {
         .unwrap();
         assert_eq!(config.home, PathBuf::from("/state"));
         assert_eq!(config.ui_dist, PathBuf::from("/srv/ui"));
+    }
+
+    #[test]
+    fn the_launcher_defaults_to_none() {
+        let config = parse(&[(TOKEN_VAR, "t")]).unwrap();
+        assert_eq!(config.launcher.backend, LauncherBackend::None);
+        assert_eq!(config.launcher.command, DEFAULT_LAUNCHER_CMD);
+        assert_eq!(config.launcher.image, DEFAULT_LAUNCHER_IMAGE);
+        assert_eq!(config.launcher.provider_key_file, None);
+
+        // An empty value means the default, not "start local sessions".
+        let config = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_VAR, "  ")]).unwrap();
+        assert_eq!(config.launcher.backend, LauncherBackend::None);
+    }
+
+    #[test]
+    fn local_parses_its_command_image_and_key_file() {
+        let config = parse(&[
+            (TOKEN_VAR, "t"),
+            (LAUNCHER_VAR, " LOCAL "),
+            (LAUNCHER_CMD_VAR, " /usr/local/bin/podman "),
+            (LAUNCHER_IMAGE_VAR, " freeorbit:test "),
+            (PROVIDER_KEY_FILE_VAR, "/run/secrets/key\n"),
+        ])
+        .unwrap();
+        assert_eq!(config.launcher.backend, LauncherBackend::Local);
+        assert_eq!(config.launcher.command, "/usr/local/bin/podman");
+        assert_eq!(config.launcher.image, "freeorbit:test");
+        assert_eq!(
+            config.launcher.provider_key_file,
+            Some(PathBuf::from("/run/secrets/key"))
+        );
+    }
+
+    #[test]
+    fn local_without_a_key_file_fails_closed() {
+        let error = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_VAR, "local")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(PROVIDER_KEY_FILE_VAR), "{error}");
+        assert!(
+            error.contains("never"),
+            "it must say the agent never receives the key: {error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_launcher_names_the_variable_and_the_two_values() {
+        let error = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_VAR, "kubernetes")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(LAUNCHER_VAR));
+        assert!(error.contains("none") && error.contains("local"), "{error}");
+    }
+
+    #[test]
+    fn debug_never_prints_the_token() {
+        let config = parse(&[(TOKEN_VAR, "s3cret-token")]).unwrap();
+        let debug = format!("{config:?}");
+        assert!(
+            !debug.contains("s3cret-token"),
+            "Config's Debug must redact the token: {debug}"
+        );
+        assert!(debug.contains("redacted"), "{debug}");
     }
 }

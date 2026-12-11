@@ -17,3 +17,5 @@ gateway/_build/
 gateway/orbit-llm-gateway
 console/target/
 session/target/
+mcp/target/
+audit/target/

@@ -30,9 +30,13 @@ import {
 ///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
 ///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
 ///   ORBIT_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
+///   ORBIT_MCP_<SERVER>_URL                    an MCP server to expose (see below)
+///   ORBIT_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
+///   ORBIT_MCP_<SERVER>_AUTH_HEADER            header name, default authorization
 ///
 /// Contract:
 ///   POST /v1/chat/completions, POST /v1/messages, GET /v1/models  -> forwarded
+///   POST /mcp/<server>/<tool>                                    -> JSON-RPC tools/call
 ///   GET  /health                                                 -> {"ok":true,...}
 ///   anything else                                                -> 404 / 405
 /// Upstream status and body are passed through unchanged, including 429: retrying is the
@@ -43,6 +47,16 @@ import {
 /// response, so this file -- not anything the model can write -- is the authoritative record
 /// of what was spent. Appends are one write per line with O_APPEND, so concurrent requests
 /// never interleave; a failed append is printed to stderr and never touches the response.
+///
+/// Each line is also one link in a hash chain, so the ledger's *past* is as trustworthy as
+/// its present: `prev` is the previous line's `hash` (64 zeros on the first line) and `hash`
+/// is the SHA-256 of the line's canonical text up to and including that `prev`. Editing,
+/// reordering or dropping a line breaks the link the following line carries. The head is
+/// kept in this process and read back from the last line at startup, so a restart continues
+/// the chain instead of starting a second one. `audit/` is the second, independent
+/// implementation that verifies it (`orbitd-audit verify`), and `docs/audit.md` says what
+/// the chain does and does not prove. One writer per file: a second gateway appending to the
+/// same ledger would fork the chain.
 
 ///|
 struct Cfg {
@@ -336,8 +350,226 @@ fn request_model(body : String) -> String {
 }
 
 ///|
-/// One ledger line: the JSON object, ending in a newline so a single append is a whole line.
-fn ledger_line(
+/// SHA-256 (FIPS 180-4), the one cryptographic primitive the ledger chain needs. MoonBit's
+/// core library ships no SHA-256 and the gateway is built as one static file, so the ~120
+/// lines it takes live here rather than in a dependency. A second, independent
+/// implementation in `audit/` recomputes every hash these produce, so a bug in either shows
+/// up as a broken chain rather than as a silently weaker one.
+let sha256_k : Array[UInt] = [
+  0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U,
+  0x923f82a4U, 0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+  0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U,
+  0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+  0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U,
+  0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+  0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
+  0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+  0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU,
+  0x5b9cca4fU, 0x682e6ff3U, 0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+  0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+]
+
+///|
+fn rotr32(x : UInt, n : Int) -> UInt {
+  (x >> n) | (x << (32 - n))
+}
+
+///|
+let hex_chars : Array[String] = [
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+]
+
+///|
+fn hex_u32(word : UInt) -> String {
+  let sb = StringBuilder()
+  let mut shift = 28
+  while shift >= 0 {
+    sb.write_string(hex_chars[((word >> shift) & 0xFU).reinterpret_as_int()])
+    shift = shift - 4
+  }
+  sb.to_string()
+}
+
+///|
+/// The lowercase hex SHA-256 of `data`. The ledger hashes its own ASCII/UTF-8 text, and
+/// `audit/` re-derives the same bytes, so text encoding is part of the format: UTF-8, no BOM.
+fn sha256_hex(data : Bytes) -> String {
+  let n = data.length()
+  let bit_len : UInt64 = n.to_uint64() * 8UL
+  // 0x80, zero padding, then the 64-bit big-endian bit length: one or two blocks of tail.
+  let blocks = (n + 9 + 63) / 64
+  let total = blocks * 64
+  let buf = Array::make(total, b'\x00')
+  let mut i = 0
+  while i < n {
+    buf[i] = data[i]
+    i = i + 1
+  }
+  buf[n] = b'\x80'
+  let mut j = 0
+  while j < 8 {
+    let shift = (7 - j) * 8
+    buf[total - 8 + j] = ((bit_len >> shift) & 0xFFUL).to_uint().to_byte()
+    j = j + 1
+  }
+  let h : Array[UInt] = [
+    0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU,
+    0x1f83d9abU, 0x5be0cd19U,
+  ]
+  let w = Array::make(64, 0U)
+  let mut block = 0
+  while block < blocks {
+    let off = block * 64
+    let mut t = 0
+    while t < 16 {
+      let p = off + t * 4
+      w[t] = (buf[p].to_uint() << 24) | (buf[p + 1].to_uint() << 16) |
+        (buf[p + 2].to_uint() << 8) | buf[p + 3].to_uint()
+      t = t + 1
+    }
+    while t < 64 {
+      let x = w[t - 15]
+      let y = w[t - 2]
+      let s0 = rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3)
+      let s1 = rotr32(y, 17) ^ rotr32(y, 19) ^ (y >> 10)
+      w[t] = w[t - 16] + s0 + w[t - 7] + s1
+      t = t + 1
+    }
+    let mut a = h[0]
+    let mut b = h[1]
+    let mut c = h[2]
+    let mut d = h[3]
+    let mut e = h[4]
+    let mut f = h[5]
+    let mut g = h[6]
+    let mut hh = h[7]
+    let mut r = 0
+    while r < 64 {
+      let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+      let ch = (e & f) ^ (e.lnot() & g)
+      let t1 = hh + s1 + ch + sha256_k[r] + w[r]
+      let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+      let maj = (a & b) ^ (a & c) ^ (b & c)
+      let t2 = s0 + maj
+      hh = g
+      g = f
+      f = e
+      e = d + t1
+      d = c
+      c = b
+      b = a
+      a = t1 + t2
+      r = r + 1
+    }
+    h[0] = h[0] + a
+    h[1] = h[1] + b
+    h[2] = h[2] + c
+    h[3] = h[3] + d
+    h[4] = h[4] + e
+    h[5] = h[5] + f
+    h[6] = h[6] + g
+    h[7] = h[7] + hh
+    block = block + 1
+  }
+  let sb = StringBuilder()
+  for word in h {
+    sb.write_string(hex_u32(word))
+  }
+  sb.to_string()
+}
+
+///|
+/// The `hash` a chain starts from: 64 zeros, so the first line's `prev` is a constant and
+/// cannot be confused with a real predecessor.
+let genesis_hash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+///|
+/// The chain head, in process. Kept here rather than read from disk per append: the gateway
+/// is the only writer, and one `write` with O_APPEND per line is what keeps concurrent
+/// appends from interleaving.
+struct LedgerChain {
+  mut prev : String
+  lock : @async.Mutex
+}
+
+///|
+let ledger_chain : LedgerChain = {
+  prev: genesis_hash,
+  lock: @async.Mutex::Mutex(),
+}
+
+///|
+fn is_hex_hash(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  let mut i = 0
+  let mut ok = true
+  while i < 64 && ok {
+    let c = s[i].to_int()
+    ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    i = i + 1
+  }
+  ok
+}
+
+///|
+/// Read the ledger's last line once, at startup, and continue the chain from its `hash`.
+/// A missing or unreadable file is a fresh chain: an operator's ledger problem must never
+/// stop the gateway from starting. A last line with no usable `hash` is an older (or
+/// truncated) ledger; that is a loud warning, and the chain restarts from genesis after it,
+/// so `verify` reports the boundary instead of pretending the old lines were chained.
+async fn load_ledger_head(cfg : Cfg) -> Unit {
+  if cfg.audit.length() == 0 {
+    return
+  }
+  let text = try {
+    @fs.read_text(cfg.audit)
+  } catch {
+    _ => return
+  }
+  let lines : Array[StringView] = []
+  for line in text.split("\n") {
+    lines.push(line)
+  }
+  let mut idx = lines.length() - 1
+  while idx >= 0 && lines[idx].to_owned().trim().length() == 0 {
+    idx = idx - 1
+  }
+  if idx < 0 {
+    return
+  }
+  let last = lines[idx].to_owned()
+  let parsed = try {
+    Some(@json.parse(last))
+  } catch {
+    _ => None
+  }
+  let found = match parsed {
+    Some(@json.Json::Object(m)) =>
+      match json_str(m, "hash") {
+        Some(h) => if is_hex_hash(h) { Some(h) } else { None }
+        None => None
+      }
+    _ => None
+  }
+  match found {
+    Some(h) => {
+      ledger_chain.prev = h
+      eprintln("orbit-llm-gateway: ledger chain continues from \{h}")
+    }
+    None =>
+      eprintln(
+        "orbit-llm-gateway: warning: \{cfg.audit} does not end in a chained line; starting a new chain from genesis (archive or rotate the file if that was not intended)",
+      )
+  }
+}
+
+///|
+/// One ledger line's fields, in the documented order, *without* `prev` and `hash`: those two
+/// turn the line into a link, and `append_ledger` adds them under the chain lock. Field order
+/// is part of the format because the hash covers the bytes of this object, not a reparse of it.
+fn ledger_body(
   ts : UInt64,
   model : String,
   usage : Usage,
@@ -345,37 +577,57 @@ fn ledger_line(
   duration_ms : Int,
   error : String?,
 ) -> String {
-  let m : Map[String, @json.Json] = Map([])
-  m["ts"] = @json.Json::number((ts / 1000).to_double())
-  m["model"] = @json.Json::string(model)
-  m["input_tokens"] = @json.Json::number(usage.input_tokens.to_double())
-  m["output_tokens"] = @json.Json::number(usage.output_tokens.to_double())
-  m["cached_tokens"] = @json.Json::number(usage.cached_tokens.to_double())
-  m["cost_usd"] = match usage.cost_usd {
-    Some(c) => @json.Json::number(c)
-    None => @json.Json::null()
+  let cost = match usage.cost_usd {
+    Some(c) => @json.Json::number(c).stringify()
+    None => "null"
   }
-  m["status"] = @json.Json::number(status.to_int().to_double())
-  m["duration_ms"] = @json.Json::number(duration_ms.to_double())
+  let mut s = "{\"ts\":" + (ts / 1000).to_string()
+  s = s + ",\"model\":" + @json.Json::string(model).stringify()
+  s = s + ",\"input_tokens\":" + usage.input_tokens.to_string()
+  s = s + ",\"output_tokens\":" + usage.output_tokens.to_string()
+  s = s + ",\"cached_tokens\":" + usage.cached_tokens.to_string()
+  s = s + ",\"cost_usd\":" + cost
+  s = s + ",\"status\":" + status.to_string()
+  s = s + ",\"duration_ms\":" + duration_ms.to_string()
   // Only a failure carries an error; a success line is exactly the documented shape.
   match error {
-    Some(e) => m["error"] = @json.Json::string(e)
+    Some(e) => s = s + ",\"error\":" + @json.Json::string(e).stringify()
     None => ()
   }
-  @json.Json::object(m).stringify() + "\n"
+  s + "}"
+}
+
+///|
+/// Turn a body into a chained line: append `prev`, hash the whole object text with that field
+/// in it, then append the hash. The returned pair is the bytes to write (newline included)
+/// and the new chain head.
+fn ledger_line(body : String, prev : String) -> (String, String) {
+  let inner = body[:body.length() - 1].to_owned()
+  let hashed = inner + ",\"prev\":\"" + prev + "\"}"
+  let hash = sha256_hex(@utf8.encode(hashed))
+  let line = hashed[:hashed.length() - 1].to_owned() +
+    ",\"hash\":\"" + hash + "\"}\n"
+  (line, hash)
 }
 
 ///|
 /// Append one line to the ledger. One write with O_APPEND is what makes the file safe for
 /// concurrent writers: the kernel places each line whole, so lines never interleave.
+/// The chain head is process state, so the hash-and-write sequence runs under one lock:
+/// two concurrent calls must not both chain to the same `prev`.
 /// A dead ledger must not break a call, so every failure here goes to stderr and nowhere
-/// else; the response is sent after this and is never changed by it.
-async fn append_ledger(cfg : Cfg, line : String) -> Unit {
+/// else; the head stays where the last successful append put it, so the next line chains to
+/// what is actually on disk.
+async fn append_ledger(cfg : Cfg, body : String) -> Unit {
   if cfg.audit.length() == 0 {
     return
   }
+  ledger_chain.lock.acquire()
+  defer ledger_chain.lock.release()
+  let (line, hash) = ledger_line(body, ledger_chain.prev)
   try {
     @fs.write_text(cfg.audit, line, append=true)
+    ledger_chain.prev = hash
   } catch {
     e =>
       eprintln(
@@ -439,7 +691,301 @@ async fn record_usage(
       }
   }
   let duration_ms = (@env.now() - started).to_int()
-  append_ledger(cfg, ledger_line(started, model, usage, status, duration_ms, error))
+  append_ledger(cfg, ledger_body(started, model, usage, status, duration_ms, error))
+}
+
+///|
+/// ---------------------------------------------------------------------------------------
+/// MCP tool calls (Phase 1: HTTP transport through this gateway)
+///
+/// The model runs `orbit-mcp call <server> <tool>` inside the sandbox; that command posts
+/// here on loopback with no credential. This process reads the server's URL and key from
+/// ITS OWN environment, wraps the call in one JSON-RPC `tools/call`, forwards it, and
+/// returns the upstream body. The key is therefore never in the sandbox's environment, its
+/// filesystem or the model's response -- the same arrangement as the provider key.
+///
+/// <SERVER> is the catalog name uppercased with every non-alphanumeric character folded to
+/// "_": `github` -> ORBIT_MCP_GITHUB_URL, `my-server.v2` -> ORBIT_MCP_MY_SERVER_V2_URL.
+/// A server is "configured" when its URL is set; with no key it is called unauthenticated
+/// (a public MCP endpoint), which is why the absence of a key is not an error here.
+/// ---------------------------------------------------------------------------------------
+struct McpServer {
+  url : String
+  key : String
+  auth_header : String
+}
+
+///|
+/// What the environment says about one catalog server. Three states rather than a
+/// `Result[Option[...]]` because the caller acts differently on each.
+enum McpLookup {
+  McpNotConfigured
+  McpMisconfigured(String)
+  McpConfigured(McpServer)
+}
+
+///|
+/// `ORBIT_MCP_` plus the normalized server name. The same function exists in `mcp/`; the
+/// two are the contract between the catalog's names and the deployment's variables.
+fn mcp_env_stem(server : String) -> String {
+  let buf = StringBuilder()
+  buf.write_string("ORBIT_MCP_")
+  for c in server {
+    if c.is_ascii_alphabetic() || c.is_ascii_digit() {
+      buf.write_char(c.to_ascii_uppercase())
+    } else {
+      buf.write_char('_')
+    }
+  }
+  buf.to_string()
+}
+
+///|
+/// Read one server's configuration from this process's environment.
+async fn mcp_configured(server : String) -> McpLookup {
+  let stem = mcp_env_stem(server)
+  let url = match @env.get_env_var(stem + "_URL") {
+    Some(value) => value.trim().to_owned()
+    None => ""
+  }
+  if url.length() == 0 {
+    return McpNotConfigured
+  }
+  // The key may arrive inline (a Compose/Kubernetes env var) or as a file (a mounted
+  // secret). The file form is the one to prefer: the key is then not in the env at all.
+  let key = match @env.get_env_var(stem + "_KEY") {
+    Some(value) => value.trim().to_owned()
+    None =>
+      match @env.get_env_var(stem + "_KEY_FILE") {
+        Some(path) =>
+          match path.trim() {
+            "" => ""
+            trimmed => {
+              let text = try {
+                @fs.read_text(trimmed)
+              } catch {
+                _ => return McpMisconfigured("reading \{stem}_KEY_FILE failed")
+              }
+              text.trim().to_owned()
+            }
+          }
+        None => ""
+      }
+  }
+  let auth_header = match @env.get_env_var(stem + "_AUTH_HEADER") {
+    Some(value) =>
+      match value.trim() {
+        "" => "authorization"
+        header => header.to_owned()
+      }
+    None => "authorization"
+  }
+  McpConfigured({ url, key, auth_header })
+}
+
+///|
+/// The JSON-RPC body for one `tools/call`. The id is generated here: the client does not
+/// need to track request ids across process invocations.
+fn mcp_call_body(id : Double, tool : String, arguments : @json.Json) -> String {
+  let params : Map[String, @json.Json] = Map([])
+  params["name"] = @json.Json::string(tool)
+  params["arguments"] = arguments
+  let body : Map[String, @json.Json] = Map([])
+  body["jsonrpc"] = @json.Json::string("2.0")
+  body["id"] = @json.Json::number(id)
+  body["method"] = @json.Json::string("tools/call")
+  body["params"] = @json.Json::object(params)
+  @json.Json::object(body).stringify()
+}
+
+///|
+/// The arguments out of the caller's body. Two shapes are accepted, and the envelope is
+/// always rebuilt here so this process is the one place that speaks JSON-RPC:
+///   {"arguments": {...}}                     the documented shim from `orbit-mcp`
+///   {"jsonrpc":"2.0","method":"tools/call",...}  a full envelope, checked for agreement
+/// A body that is not an object, or that has no arguments, is a caller error (400).
+fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
+  let parsed = try {
+    Some(@json.parse(body))
+  } catch {
+    _ => None
+  }
+  match parsed {
+    Some(@json.Json::Object(m)) =>
+      if m.contains("jsonrpc") {
+        let params = match json_obj(m, "params") {
+          Some(params) => params
+          None => return Err("the JSON-RPC body has no \"params\" object")
+        }
+        let name = match json_str(params, "name") {
+          Some(name) => name
+          None => return Err("the JSON-RPC body has no \"params.name\"")
+        }
+        if name != tool {
+          return Err("the JSON-RPC \"params.name\" does not match the tool in the path")
+        }
+        match params.get("arguments") {
+          Some(arguments) => Ok(arguments)
+          None => Err("the JSON-RPC body has no \"params.arguments\"")
+        }
+      } else {
+        match m.get("arguments") {
+          Some(arguments) => Ok(arguments)
+          None => Err("the request body has no \"arguments\" field")
+        }
+      }
+    Some(_) => Err("the request body must be a JSON object like {\"arguments\": {...}}")
+    None => Err("the request body is not valid JSON")
+  }
+}
+
+///|
+/// The auth headers for one server. The default header is `Authorization: Bearer <key>`;
+/// a custom header gets the key verbatim (the `x-api-key` style). No key configured means
+/// no auth header at all, which is what a public MCP endpoint wants.
+fn mcp_headers(srv : McpServer) -> Map[@http.CaseInsensitiveString, String] {
+  let headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  headers["content-type"] = "application/json"
+  headers["accept"] = "application/json, text/event-stream"
+  if srv.key.length() > 0 {
+    let name = @http.CaseInsensitiveString(srv.auth_header)
+    if srv.auth_header.to_lower() == "authorization" {
+      headers[name] = "Bearer \{srv.key}"
+    } else {
+      headers[name] = srv.key
+    }
+  }
+  headers
+}
+
+///|
+/// The message of a failed MCP upstream response: the server's own error text when it sent
+/// JSON, else the status. Never the request body and never the credential.
+fn mcp_error_message(text : String, status : Int32) -> String {
+  let parsed = try {
+    Some(@json.parse(text))
+  } catch {
+    _ => None
+  }
+  match parsed {
+    Some(@json.Json::Object(m)) => parse_error(m, status, None)
+    _ => "upstream status \{status}"
+  }
+}
+
+///|
+/// One MCP call, recorded in the same usage ledger as a model call: `model` is
+/// `mcp:<server>/<tool>`, tokens are 0 and cost is null. The ledger's purpose is to show
+/// everything the model caused and what it cost; an external tool call belongs there even
+/// though it spends nothing at the provider.
+async fn record_mcp(
+  cfg : Cfg,
+  started : UInt64,
+  server : String,
+  tool : String,
+  status : Int32,
+  error : String?,
+) -> Unit {
+  if cfg.audit.length() == 0 {
+    return
+  }
+  let zero : Usage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
+  let duration_ms = (@env.now() - started).to_int()
+  // The same body the model calls use, so the ledger's chain and shape stay one format;
+  // only `model` (`mcp:<server>/<tool>`) and the zero usage/duration-free cost differ.
+  append_ledger(
+    cfg,
+    ledger_body(started, "mcp:\{server}/\{tool}", zero, status, duration_ms, error),
+  )
+}
+
+///|
+/// Handle `POST /mcp/<server>/<tool>`: add the credential, forward as JSON-RPC, ledger it.
+async fn handle_mcp(
+  cfg : Cfg,
+  server : String,
+  tool : String,
+  body : String,
+  conn : @http.ServerConnection,
+) -> Unit {
+  let srv = match mcp_configured(server) {
+    McpNotConfigured => {
+      respond(
+        conn,
+        404,
+        "application/json",
+        json_error("gateway: MCP server '\{server}' is not configured"),
+      )
+      return
+    }
+    McpMisconfigured(reason) => {
+      respond(
+        conn,
+        500,
+        "application/json",
+        json_error("gateway: MCP server '\{server}' is not usable: \{reason}"),
+      )
+      return
+    }
+    McpConfigured(srv) => srv
+  }
+  let arguments = match mcp_arguments(body, tool) {
+    Ok(arguments) => arguments
+    Err(reason) => {
+      respond(conn, 400, "application/json", json_error("gateway: \{reason}"))
+      return
+    }
+  }
+  let payload = mcp_call_body(@env.now().to_double(), tool, arguments)
+  let started = @env.now()
+  let result = try {
+    Some(@http.post_text(srv.url, payload, headers=mcp_headers(srv)))
+  } catch {
+    _ => None
+  }
+  match result {
+    Some((head, msg)) => {
+      let bytes = msg.binary()
+      let text = @utf8.decode_lossy(bytes)
+      if head.code >= 200 && head.code < 300 {
+        // A success is passed through byte for byte: the JSON-RPC envelope is the
+        // upstream's, and the client prints it as the tool's output.
+        record_mcp(cfg, started, server, tool, head.code, None)
+        let content_type = head.headers.get("content-type").unwrap_or("application/json")
+        conn.send_response(
+          head.code,
+          head.reason,
+          extra_headers={ "content-type": content_type },
+        )
+        conn.write(bytes)
+        conn.end_response()
+      } else {
+        // A failure becomes this gateway's error shape, so the client needs one parser.
+        let message = mcp_error_message(text, head.code)
+        record_mcp(cfg, started, server, tool, head.code, Some(message))
+        respond(
+          conn,
+          head.code,
+          "application/json",
+          json_error("gateway: MCP \{server}/\{tool} failed: \{message}"),
+        )
+      }
+    }
+    None => {
+      record_mcp(cfg, started, server, tool, 502, Some("upstream unreachable"))
+      respond(
+        conn,
+        502,
+        "application/json",
+        json_error("gateway: the MCP upstream for '\{server}' is unreachable"),
+      )
+    }
+  }
 }
 
 ///|
@@ -538,6 +1084,39 @@ async fn handle(cfg : Cfg, req : @http.RequestHeader, conn : @http.ServerConnect
     respond(conn, 200, "application/json", "{\"ok\":true,\"style\":\"\{cfg.style}\"}")
     return
   }
+  // MCP tool calls: loopback, one POST, no credential from the caller. The gateway is the
+  // only process that knows which upstream belongs to a catalog name and how to auth to it.
+  if bare == "/mcp" || bare.has_prefix("/mcp/") {
+    if meth != "POST" {
+      respond(conn, 405, "application/json", json_error("gateway: method not allowed"))
+      return
+    }
+    let parts : Array[String] = []
+    for part in bare.split("/") {
+      parts.push(part.to_owned())
+    }
+    // "/mcp/<server>/<tool>" splits into ["", "mcp", server, tool].
+    let path_ok = parts.length() == 4 &&
+      parts[1] == "mcp" &&
+      parts[2].length() > 0 &&
+      parts[3].length() > 0
+    if !path_ok {
+      respond(
+        conn,
+        404,
+        "application/json",
+        json_error("gateway: an MCP path is /mcp/<server>/<tool>"),
+      )
+      return
+    }
+    let body = try {
+      conn.text.read_all()
+    } catch {
+      _ => ""
+    }
+    handle_mcp(cfg, parts[2], parts[3], body, conn)
+    return
+  }
   let known = bare == "/health" ||
     bare == "/v1/chat/completions" ||
     bare == "/v1/messages" ||
@@ -591,6 +1170,8 @@ async fn main {
   eprintln("orbit-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
   if cfg.audit.length() > 0 {
     eprintln("orbit-llm-gateway: usage ledger -> \{cfg.audit}")
+    // Before the first append, so the chain continues where the last process left it.
+    load_ledger_head(cfg)
   }
   // A one-shot deployment must be able to finish: the agent writes its done file when the
   // session ends, and the gateway leaves right after it.

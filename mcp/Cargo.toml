@@ -1,0 +1,24 @@
+[package]
+name = "orbit-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "FreeOrbit MCP client: discover external tools from the catalog and call them through the credential gateway"
+license = "MIT"
+
+[[bin]]
+name = "orbit-mcp"
+path = "src/main.rs"
+
+[dependencies]
+# The catalog and the JSON-RPC envelope are JSON, nothing else.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The only network peer is the local credential gateway, so TLS is off: this keeps the
+# binary small and statically linkable, and there is no provider key here to protect.
+ureq = { version = "2", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
