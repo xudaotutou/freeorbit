@@ -4,6 +4,7 @@
 
 pub mod agent_host;
 pub mod cli;
+pub mod exec_log;
 pub mod kernel_host;
 pub mod llm;
 pub mod reaper;

@@ -57,9 +57,13 @@ check: kernel gateway
 	@sh tests/gateway_tests.sh
 	@sh tests/deploy_tests.sh
 	@sh tests/hygiene_tests.sh
+	# The host's own unit tests (exec record, workspace, sessions). They were reachable only
+	# by hand before, which is the same as not having them.
+	@cd host && cargo test --release --lib --quiet
 	@$(MAKE) --no-print-directory session-test
 	@$(MAKE) --no-print-directory console-test
 	@sh tests/workspace_tests.sh
+	@sh tests/exec_log_tests.sh
 	@$(MAKE) --no-print-directory mcp-test
 	@$(MAKE) --no-print-directory audit-test
 	@sh scripts/check_imports.sh

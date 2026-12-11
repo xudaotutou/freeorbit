@@ -64,6 +64,11 @@ impl Session {
         self.dir.join("log").join("tasks").join("index.jsonl")
     }
 
+    /// `exec.jsonl`: what the host actually ran, chained. Written by the host, not the model.
+    pub fn exec_log_path(&self) -> PathBuf {
+        self.dir.join("exec.jsonl")
+    }
+
     /// `human/inbox.jsonl` (or wherever `ORBIT_HUMAN_DIR` moved it).
     pub fn human_inbox_path(&self) -> PathBuf {
         human_inbox_path(&self.dir)
@@ -88,16 +93,19 @@ impl Session {
     }
 
     /// A cheap fingerprint of the files the timeline is built from: `(len, mtime_ms)` for
-    /// the transcript, then for the task ledger. Used to skip re-parsing an unchanged
+    /// the transcript, the task ledger, and the exec record. Used to skip re-parsing an unchanged
     /// session; missing files fingerprint as zeroes.
-    pub fn source_stamp(&self) -> (u64, u64, u64, u64) {
+    pub fn source_stamp(&self) -> (u64, u64, u64, u64, u64, u64) {
         let (transcript_len, transcript_mtime) = stamp(&self.transcript_path());
         let (ledger_len, ledger_mtime) = stamp(&self.ledger_path());
+        let (exec_len, exec_mtime) = stamp(&self.exec_log_path());
         (
             transcript_len,
             transcript_mtime,
             ledger_len,
             ledger_mtime,
+            exec_len,
+            exec_mtime,
         )
     }
 

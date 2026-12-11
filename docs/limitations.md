@@ -65,6 +65,15 @@
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
+- **The exec record is the host's word, not a proof against the model.** Every command the host
+  starts is written to `<session>/exec.jsonl` as a hash-chained line, so a person can see what
+  ran instead of what the model says it ran, and an edit breaks the chain where it happened.
+  But the file lives in the session directory, which must be writable (the transcript is
+  there), and the host and the model's commands share one container and one uid: a model that
+  deliberately rewrites the record can. It catches accidents and after-the-fact edits; it is
+  not accountability against a hostile model. That needs the executor outside the sandbox —
+  [ADR 0004](adr/0004-execution-boundary.md)'s second boundary, with its four triggers.
+
 - **The audit chain proves the ledger was not edited after the fact, and nothing more.** Each
   line carries `prev`/`hash`, so a changed digit or a deleted line is reported where it
   happened; `orbitd-audit seal` catches the tail truncation a chain cannot. It does not prove

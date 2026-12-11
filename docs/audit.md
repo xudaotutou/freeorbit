@@ -135,6 +135,47 @@ already called, so it does not undo the spend; it stops the *next* call from bei
 makes the failure impossible to miss. MCP calls are ledgered the same way and honour the same
 setting.
 
+## The exec record: what actually ran
+
+The ledger answers "how much was spent". It does not answer "what did it do on my machine" —
+the transcript is the model's own memory (it may rewrite it), and `meta.json` records the
+outcome, not the commands. So the host also keeps its own record.
+
+Every command the host starts appends one line to `<session>/exec.jsonl` (`ORBIT_EXEC_LOG`
+moves it):
+
+```json
+{"ts":1796998992,"seq":1,"kind":"exec","shell":"printf hi > a.txt && cat a.txt","workdir":"/work","exit":0,"duration_ms":14,"truncated":false,"stopped_early":false,"prev":"0000…","hash":"3f63…"}
+```
+
+- `kind` is `exec` (one command), `batch` (execute-many) or `background` (a task's spawn; the
+  task's own log has the outcome).
+- `stopped_early` marks a command that `stop_on` cut short, so it is not mistaken for a
+  failure, and `truncated` marks one whose output was capped.
+- Sub-agents write their own `<session>/agents/<name>/exec.jsonl`; the timeline a person reads
+  merges them (prefixed `[agent-N]`), sorted by the record's own timestamp.
+- The format is the ledger's: `prev`/`hash` at the end of each line, SHA-256 over the line's
+  bytes. So the same tool checks it — `orbitd-audit verify <session>/exec.jsonl` works
+  unchanged, and reports a rewritten command at the line it happened.
+
+```sh
+orbitd-audit verify "$ORBIT_HOME/sessions/<id>/exec.jsonl"
+orbitd-audit verify "$ORBIT_HOME/sessions/<id>/agents/agent-1/exec.jsonl"
+```
+
+**What it proves, and what it does not.** The transcript is what the model says happened; this
+is what the host saw happen, written by the host as the command ran, and it is what the TUI and
+the console show. The chain makes an edit visible: changing a command, removing a line or
+reordering them breaks at that line.
+
+It is **not** proof against a hostile model. The host and the model's commands share one
+container and one uid, and the file is in the session directory (which must be writable, since
+the transcript lives there). A model that deliberately rewrites `exec.jsonl` can — and can
+rewrite the transcript too. So this closes the "we keep nothing" hole and catches accidental
+damage and after-the-fact edits; actual accountability needs the executor outside the sandbox,
+which is [ADR 0004](adr/0004-execution-boundary.md)'s second boundary, deliberately not built
+until one of its triggers fires.
+
 ## What the chain proves
 
 Given a ledger file and its genesis:

@@ -390,3 +390,43 @@ fn the_timeline_cache_refreshes_only_when_a_source_changed() {
     );
     assert_eq!(cache.events(&session).len(), 3, "a new ledger invalidates the cache");
 }
+
+/// The host's own record of what ran is part of the timeline: a person should be able to see
+/// the commands, not only what the model said it ran.
+#[test]
+fn the_exec_record_appears_in_the_timeline() {
+    let fixture = Fixture::new("exec-timeline");
+    let dir = fixture.session_dir("s");
+    std::fs::write(
+        dir.join("exec.jsonl"),
+        concat!(
+            "{\"ts\":1700000000,\"seq\":1,\"kind\":\"exec\",\"shell\":\"make -j4\",",
+            "\"workdir\":\"/work\",\"exit\":0,\"duration_ms\":1200,\"truncated\":false,",
+            "\"stopped_early\":false,\"prev\":\"00\",\"hash\":\"11\"}\n",
+            "{\"ts\":1700000001,\"seq\":2,\"kind\":\"background\",\"shell\":\"tail -f log\",",
+            "\"workdir\":\"/work\",\"exit\":null,\"duration_ms\":0,\"truncated\":false,",
+            "\"stopped_early\":false,\"prev\":\"11\",\"hash\":\"22\"}\n"
+        ),
+    )
+    .expect("write the exec record");
+
+    let session = Session::open(&dir).expect("open");
+    let events = session.timeline(None);
+    let commands: Vec<&str> = events
+        .iter()
+        .filter(|event| event.detail.starts_with("$ "))
+        .map(|event| event.detail.as_str())
+        .collect();
+    assert_eq!(
+        commands,
+        vec!["$ make -j4 → exit 0, 1200 ms", "$ tail -f log → started in the background"],
+        "the host's record is in the timeline"
+    );
+    // A command records when it ran; the transcript and the task ledger do not.
+    let at: Vec<Option<&str>> = events
+        .iter()
+        .filter(|event| event.detail.starts_with("$ "))
+        .map(|event| event.at.as_deref())
+        .collect();
+    assert_eq!(at, vec![Some("epoch:1700000000"), Some("epoch:1700000001")]);
+}

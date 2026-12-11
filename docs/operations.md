@@ -284,6 +284,11 @@ manifests set it to `/state`), `ORBIT_WORKDIR`,
 `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`, `ORBIT_SKILLS`, `ORBIT_AUDIT_FILE`,
 `ORBIT_HUMAN_DIR`.
 
+`ORBIT_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it
+started: one chained line per command with the shell, its working directory, exit code and
+duration. It is what the TUI and the console show as the commands of a turn, and
+`orbitd-audit verify` checks it with the same code it uses for the usage ledger.
+
 `ORBIT_HUMAN_DIR` (default `<session>/human`) is where the host reads the human side of a
 conversation from. It is **not** passed to the model's commands: the human channel is a write
 surface with one owner, and the write owner is a person, not the session.

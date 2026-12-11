@@ -50,6 +50,10 @@ pub struct HostState {
     inbox: PathBuf,
     /// How far into the inbox this session has read.
     inbox_offset: u64,
+    /// What this session actually ran, chained so the record cannot be edited in hindsight.
+    /// Written by the host, not the model; see `crate::exec_log` for what that does and does
+    /// not prove.
+    exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
     /// A file whose appearance asks the host to stop the command that is running.
     stop_file: PathBuf,
     /// Groups with a command in flight, so an interrupt can stop them too.
@@ -978,12 +982,26 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
                 return Err("this session has no task table".to_string());
             };
             match kind {
-                bindings::freeorbit::agent::tasks::TaskKind::Shell => tasks.spawn_shell(
-                    spec,
-                    timeout_s.unwrap_or(120),
-                    state.session.clone(),
-                    state.workdir.clone(),
-                ),
+                bindings::freeorbit::agent::tasks::TaskKind::Shell => {
+                    let spawned = tasks.spawn_shell(
+                        spec.clone(),
+                        timeout_s.unwrap_or(120),
+                        state.session.clone(),
+                        state.workdir.clone(),
+                    );
+                    if spawned.is_ok() {
+                        state.exec_log.record(&crate::exec_log::Entry {
+                            kind: "background",
+                            shell: spec,
+                            workdir: state.workdir.display().to_string(),
+                            exit: None,
+                            duration_ms: 0,
+                            truncated: false,
+                            stopped_early: false,
+                        });
+                    }
+                    spawned
+                }
                 bindings::freeorbit::agent::tasks::TaskKind::Agent => {
                     if !state.settings.subagents {
                         // Keep the switch's name out of the transcript: the model cannot set
@@ -1061,21 +1079,32 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         shell: String,
         timeout_s: u32,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
-        let (workdir, session, inflight) = accessor.with(|mut access| {
+        let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
             (
                 state.workdir.clone(),
                 state.session.clone(),
                 state.inflight.clone(),
+                state.exec_log.clone(),
             )
         });
         async move {
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
             progress(&format!("$ {}", command_preview(&shell)));
+            let started = std::time::Instant::now();
             let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight, &session)
                 .await
                 .map_err(|e| e.to_string())?;
+            exec_log.record(&crate::exec_log::Entry {
+                kind: "exec",
+                shell: shell.clone(),
+                workdir: workdir.display().to_string(),
+                exit: Some(code as i32),
+                duration_ms: started.elapsed().as_millis() as u64,
+                truncated: false,
+                stopped_early: false,
+            });
             // A command can leave a `setsid` escapee behind; it has no owner, so take it.
             let known = accessor.with(|mut access| known_pids(access.data_mut()));
             sweep_with(known).await;
@@ -1098,12 +1127,13 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         timeout_s: u32,
         stop_on: String,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
-        let (workdir, session, inflight) = accessor.with(|mut access| {
+        let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
             (
                 state.workdir.clone(),
                 state.session.clone(),
                 state.inflight.clone(),
+                state.exec_log.clone(),
             )
         });
         async move {
@@ -1112,10 +1142,20 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
                 command_preview(&shell),
                 stop_on
             ));
+            let started = std::time::Instant::now();
             let (code, output, stopped_early) =
                 run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight, &session)
                     .await
                     .map_err(|e| e.to_string())?;
+            exec_log.record(&crate::exec_log::Entry {
+                kind: "exec",
+                shell: shell.clone(),
+                workdir: workdir.display().to_string(),
+                exit: Some(code as i32),
+                duration_ms: started.elapsed().as_millis() as u64,
+                truncated: false,
+                stopped_early,
+            });
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
@@ -1137,12 +1177,13 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
         accessor: &Accessor<HostState, Self>,
         commands: Vec<bindings::freeorbit::agent::executor::Command>,
     ) -> impl std::future::Future<Output = Vec<Result<ExecResult, String>>> + Send {
-        let (workdir, session, inflight) = accessor.with(|mut access| {
+        let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
             (
                 state.workdir.clone(),
                 state.session.clone(),
                 state.inflight.clone(),
+                state.exec_log.clone(),
             )
         });
         async move {
@@ -1159,13 +1200,26 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
                 let workdir = workdir.clone();
                 let inflight = inflight.clone();
                 let session = session.clone();
+                let exec_log = exec_log.clone();
                 set.spawn(async move {
+                    let started = std::time::Instant::now();
                     let result = run_shell(&workdir, &command.shell, command.timeout_s, &inflight, &session)
                         .await
-                        .map(|(code, output)| ExecResult {
+                        .map(|(code, output)| {
+                            exec_log.record(&crate::exec_log::Entry {
+                                kind: "batch",
+                                shell: command.shell.clone(),
+                                workdir: workdir.display().to_string(),
+                                exit: Some(code as i32),
+                                duration_ms: started.elapsed().as_millis() as u64,
+                                truncated: false,
+                                stopped_early: false,
+                            });
+                            ExecResult {
                             exit_code: code,
                             output,
                             stopped_early: false,
+                            }
                         })
                         .map_err(|e| e.to_string());
                     (i, command.shell, result)
@@ -1394,6 +1448,7 @@ fn state_for(
 ) -> HostState {
     let inbox = session_inbox(&session);
     let stop_file = session_stop(&session);
+    let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
     HostState {
         session,
         session_id,
@@ -1435,6 +1490,7 @@ fn state_for(
         tasks: None,
         inbox,
         inbox_offset: 0,
+        exec_log,
         stop_file,
         inflight: Inflight::default(),
         depth: 0,

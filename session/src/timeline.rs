@@ -90,6 +90,7 @@ impl std::fmt::Display for EventKind {
 pub(crate) fn build(session: &Session, since: Option<usize>) -> Vec<Event> {
     let mut events = Vec::new();
     events.extend(transcript_events(session.dir()));
+    events.extend(exec_events(session.dir()));
     events.extend(ledger_events(session.dir()));
     for (seq, event) in events.iter_mut().enumerate() {
         event.seq = seq;
@@ -103,6 +104,98 @@ pub(crate) fn build(session: &Session, since: Option<usize>) -> Vec<Event> {
     }
 }
 
+/// What the host actually ran, from `exec.jsonl`.
+///
+/// The transcript says what the model *believed* it did; this is the host's own record, in the
+/// order it ran things. It goes after the transcript events and before task bookkeeping because
+/// a command is what a turn does, and a task's start/end is bookkeeping about it.
+///
+/// The file is line-oriented JSON with `prev`/`hash` (see the host's `exec_log`); a line that
+/// does not parse is skipped rather than failing the whole timeline, because a timeline that
+/// disappears is worse than one that is short.
+fn exec_events(dir: &Path) -> Vec<Event> {
+    let mut events = Vec::new();
+    // The session's own commands first, then each sub-agent's, merged below by timestamp.
+    collect_exec(dir, None, &mut events);
+    if let Ok(entries) = std::fs::read_dir(dir.join("agents")) {
+        let mut agents: Vec<_> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        agents.sort();
+        for agent in agents {
+            let name = agent
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "agent".to_string());
+            collect_exec(&agent, Some(&name), &mut events);
+        }
+    }
+    // Chronological, because two agents run at once: the record's own timestamp decides, and
+    // the insertion order above breaks ties deterministically.
+    events.sort_by_key(|event| {
+        let stamp = event
+            .at
+            .as_deref()
+            .and_then(|at| at.strip_prefix("epoch:"))
+            .and_then(|secs| secs.parse::<u64>().ok())
+            .unwrap_or(0);
+        (stamp, event.seq)
+    });
+    for (seq, event) in events.iter_mut().enumerate() {
+        event.seq = seq;
+    }
+    events
+}
+
+/// One file's lines, with an optional `[agent-N] ` prefix so a reader knows who ran it.
+fn collect_exec(dir: &Path, who: Option<&str>, events: &mut Vec<Event>) {
+    let Ok(text) = std::fs::read_to_string(dir.join("exec.jsonl")) else {
+        return;
+    };
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let shell = value
+            .get("shell")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let exit = value.get("exit").and_then(serde_json::Value::as_i64);
+        let duration = value
+            .get("duration_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let mut detail = format!("$ {shell}");
+        if let Some(code) = exit {
+            detail.push_str(&format!(" → exit {code}, {duration} ms"));
+        } else {
+            detail.push_str(" → started in the background");
+        }
+        if value
+            .get("stopped_early")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            detail.push_str(", stopped early");
+        }
+        let detail = match who {
+            Some(who) => format!("[{who}] {detail}"),
+            None => detail,
+        };
+        events.push(Event {
+            seq: 0,
+            kind: EventKind::Tool,
+            detail,
+            at: value
+                .get("ts")
+                .and_then(serde_json::Value::as_u64)
+                .map(|ts| format!("epoch:{ts}")),
+        });
+    }
+}
+
 /// The merged timeline, re-read only when the transcript or the ledger changed.
 ///
 /// A session is a stat + a parse per tick in the TUI, and the console polls the same way;
@@ -110,7 +203,7 @@ pub(crate) fn build(session: &Session, since: Option<usize>) -> Vec<Event> {
 /// wrongly because length *and* mtime are both part of the fingerprint.
 #[derive(Debug, Default)]
 pub struct TimelineCache {
-    stamp: Option<(u64, u64, u64, u64)>,
+    stamp: Option<(u64, u64, u64, u64, u64, u64)>,
     events: Vec<Event>,
 }
 
