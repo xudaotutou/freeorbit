@@ -125,6 +125,43 @@ pub const STATE_ROOT_IN_CONTAINER: &str = "/state";
 /// The workspace inside the agent container.
 pub const WORKDIR_IN_CONTAINER: &str = "/work";
 
+/// The person's side of a conversation, inside the agent container.
+///
+/// Mounted **read-only**: the session may read what a person said and must not be able to
+/// write it. Both launchers set `ORBIT_HUMAN_DIR` to this path, so the host reads the human
+/// channel from here instead of falling back to `<session>/human/inbox.jsonl` — which lives
+/// in the one directory the model can write (it has to, to keep the transcript). That
+/// fallback is how the forgery hole came back through the launcher path.
+pub const HUMAN_ROOT_IN_CONTAINER: &str = "/human";
+
+/// Where the console keeps each session's human channel on the console's own filesystem.
+pub const HUMAN_ROOT_DIR: &str = "human";
+
+/// Append one line to a session's human channel, creating the directory if the launch did.
+///
+/// One message is one line (the inbox is line-oriented), and the file is opened for appending:
+/// a console restart must never truncate a conversation.
+pub fn append_human(dir: &Path, text: &str) -> Result<()> {
+    ensure_dir(dir)?;
+    let path = dir.join("inbox.jsonl");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("could not open {}", path.display()))?;
+    use std::io::Write;
+    writeln!(file, "{text}").with_context(|| format!("could not append to {}", path.display()))?;
+    Ok(())
+}
+
+/// The host directory of one session's human channel: `<home>/human/<session>`.
+///
+/// One definition for both backends and for the API that writes messages, so the reader and
+/// the writer cannot disagree about where a person's words live.
+pub fn human_dir(home: &Path, session: &str) -> PathBuf {
+    home.join(HUMAN_ROOT_DIR).join(session)
+}
+
 /// Container names are `<prefix><session>` and `<prefix><session>-gateway`, matching
 /// `container/run.sh`'s naming so an operator can find a session with `podman ps`.
 pub const CONTAINER_PREFIX: &str = "freeorbit-";
@@ -319,6 +356,11 @@ impl LocalLauncher {
         let state_dir = std::fs::canonicalize(&state_dir)
             .with_context(|| format!("could not resolve {}", state_dir.display()))?;
 
+        // 2a. The two directories the agent mounts: the person's side (read-only) and the
+        //     workspace copy (writable, but outside the session record).
+        let human = ensure_dir(&human_dir(&home, &session))?;
+        let ephemeral = ensure_dir(&home.join("ephemeral").join(&session))?;
+
         // 2b. The console's ownership metadata. Written before anything runs so a launch that
         //     fails halfway still says whose session directory it is; never overwritten, so a
         //     retry cannot change the owner of an existing record.
@@ -339,6 +381,8 @@ impl LocalLauncher {
             &workspace,
             &home,
             &state_dir,
+            &human,
+            &ephemeral,
             &spec,
             agent,
         );
@@ -935,6 +979,11 @@ pub fn pod_manifest(
         env_pair("ORBIT_SKILLS", "/skills".to_string()),
         env_pair("ORBIT_MCP_CATALOG", "/mcp/catalog.json".to_string()),
         env_pair("ORBIT_DONE_FILE", "/session/agent.done".to_string()),
+        // The workspace below is a read-only seed; the session works on a copy in `/state`.
+        env_pair("ORBIT_EPHEMERAL", "1".to_string()),
+        // The person's side, read-only. Nothing mounts it writable, so a Pod's human channel
+        // cannot be written by the session even if it finds the path.
+        env_pair("ORBIT_HUMAN_DIR", HUMAN_ROOT_IN_CONTAINER.to_string()),
     ];
     if let Some(model) = spec
         .model
@@ -963,8 +1012,10 @@ pub fn pod_manifest(
             "limits": { "cpu": settings.cpu_limit, "memory": settings.memory_limit },
         },
         "volumeMounts": [
-            { "name": "workspace", "mountPath": WORKDIR_IN_CONTAINER },
+            // A seed, not the workspace: the session copies it and works on the copy.
+            { "name": "workspace", "mountPath": WORKDIR_IN_CONTAINER, "readOnly": true },
             { "name": "state", "mountPath": STATE_ROOT_IN_CONTAINER },
+            { "name": "human", "mountPath": HUMAN_ROOT_IN_CONTAINER, "readOnly": true },
             { "name": "tmp", "mountPath": "/tmp" },
             { "name": "session", "mountPath": "/session" },
             { "name": "skills", "mountPath": "/skills", "readOnly": true },
@@ -993,12 +1044,19 @@ pub fn pod_manifest(
     let mut volumes = vec![
         json!({ "name": "workspace", "emptyDir": {} }),
         // The session record on a volume of its own: the model's commands cannot rewrite it.
-        json!({ "name": "state", "emptyDir": {} }),
+        // A PersistentVolumeClaim keeps it after the Pod (and lets the console read it); an
+        // emptyDir dies with the Pod, which is fine only when nobody needs the record again.
+        durable_volume("state", settings.state_pvc.as_deref()),
         json!({ "name": "tmp", "emptyDir": {} }),
         // The two containers' handshake, not part of the workspace.
         json!({ "name": "session", "emptyDir": {} }),
-        // The usage ledger, writable by the gateway and never mounted into the agent.
-        json!({ "name": "audit", "emptyDir": {} }),
+        // The usage ledger, writable by the gateway and never mounted into the agent. With a
+        // claim it outlives the Pod; without one, the "authoritative" spend record dies with
+        // the session it describes — which is exactly what a shared claim is for.
+        durable_volume("audit", settings.audit_pvc.as_deref()),
+        // The person's side. Read-only where it is mounted, so nothing inside the Pod can
+        // write it; a console that needs to talk to a Pod session needs a claim it can see.
+        json!({ "name": "human", "emptyDir": {} }),
     ];
     volumes.push(read_only_volume(
         "skills",
@@ -1054,6 +1112,17 @@ fn container_security_context() -> Value {
 /// One environment variable as Kubernetes spells it.
 fn env_pair(name: &str, value: impl Into<String>) -> Value {
     json!({ "name": name, "value": value.into() })
+}
+
+/// A volume that survives the Pod when a claim is configured, and an `emptyDir` otherwise.
+fn durable_volume(name: &str, claim: Option<&str>) -> Value {
+    match claim {
+        Some(claim) => json!({
+            "name": name,
+            "persistentVolumeClaim": { "claimName": claim },
+        }),
+        None => json!({ "name": name, "emptyDir": {} }),
+    }
 }
 
 /// A read-only volume for discovery data: a ConfigMap when one is configured, else empty.
@@ -1538,12 +1607,15 @@ fn hardening_arguments() -> Vec<String> {
 
 /// The agent container: workspace at `/work`, session record at `/state`, model knobs, then
 /// `<image> run --session <id> <task>`.
+#[allow(clippy::too_many_arguments)]
 fn agent_arguments(
     image: &str,
     session: &str,
     workspace: &Path,
     home: &Path,
     state_dir: &Path,
+    human: &Path,
+    ephemeral: &Path,
     spec: &SessionSpec,
     name: &str,
 ) -> Vec<String> {
@@ -1554,9 +1626,12 @@ fn agent_arguments(
         name.to_string(),
     ];
     args.extend(hardening_arguments());
-    // The workspace the model writes.
+    // The workspace is a **seed**, mounted read-only. The session copies it into its own
+    // state and works on the copy (`ORBIT_EPHEMERAL`), so `rm -rf` costs the copy and the
+    // real tree comes back as a diff. A writable mount here is how the console path used to
+    // hand out the one irreversible action the runtime cannot take back.
     args.push("-v".to_string());
-    args.push(format!("{}:{WORKDIR_IN_CONTAINER}:z", workspace.display()));
+    args.push(format!("{}:{WORKDIR_IN_CONTAINER}:ro,z", workspace.display()));
     // The agent's ORBIT_HOME (`/state`) is the console home *read-only*, so the model can
     // read its own session (and the audit record) but cannot forge either. Its own session
     // directory is the one writable mount, so `/state/sessions/<id>` is exactly the console's
@@ -1569,6 +1644,17 @@ fn agent_arguments(
         "{}:{STATE_ROOT_IN_CONTAINER}/sessions/{session}:z",
         state_dir.display()
     ));
+    // The workspace copy needs a writable place inside ORBIT_HOME; everything else under
+    // `/state` stays read-only, so a session can write its copy but not its own record.
+    args.push("-v".to_string());
+    args.push(format!(
+        "{}:{STATE_ROOT_IN_CONTAINER}/ephemeral/{session}:z",
+        ephemeral.display()
+    ));
+    // The human's side, read-only and outside the session directory: even a model that
+    // guesses the path cannot speak in a person's voice.
+    args.push("-v".to_string());
+    args.push(format!("{}:{HUMAN_ROOT_IN_CONTAINER}:ro,z", human.display()));
     for (name, value) in agent_environment(spec) {
         args.push("-e".to_string());
         args.push(format!("{name}={value}"));
@@ -1622,6 +1708,11 @@ fn agent_environment(spec: &SessionSpec) -> Vec<(&'static str, String)> {
         ),
         ("ORBIT_HOME", STATE_ROOT_IN_CONTAINER.to_string()),
         ("ORBIT_WORKDIR", WORKDIR_IN_CONTAINER.to_string()),
+        // The workspace is a copy; the diff comes back with the session.
+        ("ORBIT_EPHEMERAL", "1".to_string()),
+        // Where the person's words are, read-only. The host reads this path instead of the
+        // session directory, which the model can write.
+        ("ORBIT_HUMAN_DIR", HUMAN_ROOT_IN_CONTAINER.to_string()),
     ];
     if let Some(model) = spec
         .model
@@ -1782,13 +1873,25 @@ mod tests {
             Path::new("/srv/work"),
             Path::new("/srv/home"),
             Path::new("/srv/home/sessions/1a2b3c-abcdef"),
+            Path::new("/srv/home/human/1a2b3c-abcdef"),
+            Path::new("/srv/home/ephemeral/1a2b3c-abcdef"),
             &spec,
             "freeorbit-1a2b3c-abcdef",
         );
         assert_eq!(args.first().map(String::as_str), Some("run"));
         assert!(args.contains(&"-d".to_string()));
         assert!(args.contains(&"freeorbit:test".to_string()));
-        assert!(args.contains(&"/srv/work:/work:z".to_string()));
+        // The seed is read-only and the copy has its own writable mount: a launcher session
+        // cannot destroy the real tree any more than a CLI one can.
+        assert!(args.contains(&"/srv/work:/work:ro,z".to_string()));
+        assert!(args.contains(&"ORBIT_EPHEMERAL=1".to_string()));
+        assert!(args.contains(
+            &"/srv/home/ephemeral/1a2b3c-abcdef:/state/ephemeral/1a2b3c-abcdef:z".to_string()
+        ));
+        // The human's side is read-only and outside the session directory: the model cannot
+        // write it even by guessing the path.
+        assert!(args.contains(&"/srv/home/human/1a2b3c-abcdef:/human:ro,z".to_string()));
+        assert!(args.contains(&"ORBIT_HUMAN_DIR=/human".to_string()));
         assert!(args.contains(&"/srv/home:/state:ro,z".to_string()));
         assert!(args.contains(
             &"/srv/home/sessions/1a2b3c-abcdef:/state/sessions/1a2b3c-abcdef:z".to_string()
@@ -1894,6 +1997,8 @@ mod tests {
             Path::new("/srv/work"),
             Path::new("/srv/home"),
             Path::new("/srv/home/sessions/1a2b3c-abcdef"),
+            Path::new("/srv/home/human/1a2b3c-abcdef"),
+            Path::new("/srv/home/ephemeral/1a2b3c-abcdef"),
             &spec,
             "freeorbit-1a2b3c-abcdef",
         );

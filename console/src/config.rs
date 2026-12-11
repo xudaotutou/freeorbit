@@ -87,6 +87,19 @@ pub const LAUNCHER_SKILLS_CONFIGMAP_VAR: &str = "ORBIT_LAUNCHER_SKILLS_CONFIGMAP
 /// A ConfigMap to mount read-only at `/mcp` instead of an emptyDir (the `catalog.json`).
 pub const LAUNCHER_MCP_CONFIGMAP_VAR: &str = "ORBIT_LAUNCHER_MCP_CONFIGMAP";
 
+/// A PersistentVolumeClaim for the session record (`/state`) instead of an `emptyDir`.
+///
+/// Without it, a session Pod's record — transcript, meta, logs — dies with the Pod, so the
+/// console cannot show the session and nobody can read it afterwards. With it, the record
+/// outlives the Pod exactly as it does in the single-host deployment.
+pub const LAUNCHER_STATE_PVC_VAR: &str = "ORBIT_LAUNCHER_STATE_PVC";
+
+/// A PersistentVolumeClaim for the gateway's usage ledger (`/audit`) instead of an `emptyDir`.
+///
+/// The ledger is the authoritative record of what a session spent. An `emptyDir` makes that
+/// claim false for Kubernetes sessions: the record disappears when the Pod does.
+pub const LAUNCHER_AUDIT_PVC_VAR: &str = "ORBIT_LAUNCHER_AUDIT_PVC";
+
 /// A file holding the provider key that the *gateway* sidecar of a launched session gets.
 ///
 /// Only the gateway container receives this value; the agent container never does. The
@@ -434,6 +447,10 @@ pub struct LauncherSettings {
     pub skills_config_map: Option<String>,
     /// A ConfigMap to mount at `/mcp` (read-only) instead of an emptyDir.
     pub mcp_config_map: Option<String>,
+    /// A claim for `/state` when the backend is `k8s`: the record outlives the Pod.
+    pub state_pvc: Option<String>,
+    /// A claim for `/audit` when the backend is `k8s`: the ledger outlives the Pod.
+    pub audit_pvc: Option<String>,
 }
 
 impl Default for LauncherSettings {
@@ -452,6 +469,8 @@ impl Default for LauncherSettings {
             memory_limit: DEFAULT_MEMORY_LIMIT.to_string(),
             skills_config_map: None,
             mcp_config_map: None,
+            state_pvc: None,
+            audit_pvc: None,
         }
     }
 }
@@ -881,6 +900,8 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
         .unwrap_or_else(|| DEFAULT_MEMORY_LIMIT.to_string());
     let skills_config_map = non_empty(get(LAUNCHER_SKILLS_CONFIGMAP_VAR));
     let mcp_config_map = non_empty(get(LAUNCHER_MCP_CONFIGMAP_VAR));
+    let state_pvc = non_empty(get(LAUNCHER_STATE_PVC_VAR));
+    let audit_pvc = non_empty(get(LAUNCHER_AUDIT_PVC_VAR));
 
     if backend == LauncherBackend::Local && provider_key_file.is_none() {
         return Err(anyhow!(
@@ -922,6 +943,8 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
         memory_limit,
         skills_config_map,
         mcp_config_map,
+        state_pvc,
+        audit_pvc,
     })
 }
 

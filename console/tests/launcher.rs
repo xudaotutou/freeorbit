@@ -18,7 +18,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{delete, post_json, Fixture, TestServer, TOKEN};
+use common::{delete, post, post_json, Fixture, TestServer, TOKEN};
 use orbit_console::config::{Config, LauncherBackend, LauncherSettings};
 use orbit_console::ids::validate_session_id;
 use orbit_console::launcher::{
@@ -262,21 +262,32 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
         "the gateway is the second container"
     );
 
-    // Mounts: the workspace at /work, and /state from the console home read-only with the
-    // session directory writable — so the console can read what the agent wrote while the
-    // agent cannot rewrite the launch record or a sibling session.
+    // Mounts: the workspace as a read-only **seed** (the session works on a copy), /state
+    // from the console home read-only with the session directory and the workspace copy
+    // writable, and the human's side read-only outside both — so the console can read what
+    // the agent wrote while the agent cannot rewrite the launch record, a sibling session, or
+    // a message in a person's voice.
     let home = fixture.home().canonicalize().expect("fixture home");
     let session_dir = home.join("sessions").join(&id);
     let workspace = home.join("workspaces").join(&id);
+    let human = home.join("human").join(&id);
     for needle in [
         format!(
-            "{}:/work:z",
+            "{}:/work:ro,z",
             workspace.canonicalize().expect("workspace").display()
         ),
         format!("{}:/state:ro,z", home.display()),
         format!(
             "{}:/state/sessions/{id}:z",
             session_dir.canonicalize().expect("session dir").display()
+        ),
+        format!(
+            "{}:/state/ephemeral/{id}:z",
+            home.join("ephemeral").join(&id).canonicalize().expect("ephemeral").display()
+        ),
+        format!(
+            "{}:/human:ro,z",
+            human.canonicalize().expect("human dir").display()
         ),
     ] {
         assert!(
@@ -287,6 +298,10 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
     }
     assert!(agent.has_arg("ORBIT_HOME=/state"), "{:?}", agent.args);
     assert!(agent.has_arg("ORBIT_WORKDIR=/work"), "{:?}", agent.args);
+    // The two properties the console path used to lose: a copy instead of the real tree, and
+    // a human channel the session cannot write.
+    assert!(agent.has_arg("ORBIT_EPHEMERAL=1"), "{:?}", agent.args);
+    assert!(agent.has_arg("ORBIT_HUMAN_DIR=/human"), "{:?}", agent.args);
     assert!(agent.has_arg("freeorbit:test"), "{:?}", agent.args);
     // The agent command is `<image> run --session <id> <task>`.
     assert_eq!(
@@ -765,6 +780,16 @@ esac
         }
     }
 
+    /// Settings for a `k8s` launcher whose session record and ledger live on claims, so they
+    /// outlive the Pod instead of vanishing with an `emptyDir`.
+    fn durable_settings(&self, state_pvc: &str, audit_pvc: &str) -> LauncherSettings {
+        LauncherSettings {
+            state_pvc: Some(state_pvc.to_string()),
+            audit_pvc: Some(audit_pvc.to_string()),
+            ..self.settings()
+        }
+    }
+
     /// Settings for a `k8s` launcher that references an existing Secret instead.
     fn secret_settings(&self, secret: &str) -> LauncherSettings {
         LauncherSettings {
@@ -1035,6 +1060,36 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     assert_eq!(agent["env"][0]["name"], json!("ORBIT_LLM_PROXY"));
     assert_eq!(env_value(agent, "ORBIT_HOME").as_deref(), Some("/state"));
     assert_eq!(env_value(agent, "ORBIT_WORKDIR").as_deref(), Some("/work"));
+    // The same two properties the local backend now has: the workspace is a read-only seed
+    // and the person's side is read-only, so a Pod session cannot destroy the tree or speak
+    // in a person's voice.
+    assert_eq!(
+        env_value(agent, "ORBIT_EPHEMERAL").as_deref(),
+        Some("1"),
+        "the session must work on a copy"
+    );
+    assert_eq!(
+        env_value(agent, "ORBIT_HUMAN_DIR").as_deref(),
+        Some("/human"),
+        "the host must read the human channel from the read-only mount"
+    );
+    let agent_mounts = agent["volumeMounts"].as_array().expect("mounts");
+    let mount = |name: &str| {
+        agent_mounts
+            .iter()
+            .find(|mount| mount["name"] == json!(name))
+            .unwrap_or_else(|| panic!("no {name} mount: {agent_mounts:?}"))
+    };
+    assert_eq!(
+        mount("workspace")["readOnly"],
+        json!(true),
+        "the workspace is a seed, never a writable mount of the real tree"
+    );
+    assert_eq!(
+        mount("human")["readOnly"],
+        json!(true),
+        "nothing inside the Pod may write the human's side"
+    );
     assert_eq!(
         env_value(agent, "ORBIT_MODEL").as_deref(),
         Some("test-model")
@@ -1158,6 +1213,152 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     assert_eq!(record.backend, BACKEND_K8S);
     assert_eq!(record.task, "tidy the build");
     assert_eq!(record.containers, vec![pod]);
+}
+
+/// The record and the ledger must not die with the Pod.
+///
+/// An `emptyDir` makes "the session is data you can read afterwards" false on Kubernetes, and
+/// it makes the ledger — the authoritative record of what a session spent — disappear with the
+/// session it describes. A claim is how the operator keeps the promise the single-host
+/// deployment keeps for free.
+#[test]
+fn k8s_volumes_become_claims_when_the_operator_configures_them() {
+    let fixture = Fixture::new("k8s-durable");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(
+        &fixture,
+        fake.durable_settings("session-records", "usage-ledger"),
+    );
+
+    let response = start_session(&server, r#"{"task":"keep the record"}"#);
+    assert_eq!(response.status, 201, "body: {}", response.body);
+
+    let manifest = fake.manifest();
+    let volumes = manifest["spec"]["volumes"].as_array().expect("volumes");
+    let volume = |name: &str| {
+        volumes
+            .iter()
+            .find(|volume| volume["name"] == json!(name))
+            .unwrap_or_else(|| panic!("no {name} volume: {volumes:?}"))
+    };
+    assert_eq!(
+        volume("state")["persistentVolumeClaim"]["claimName"],
+        json!("session-records"),
+        "the session record needs a claim, or it dies with the Pod"
+    );
+    assert_eq!(
+        volume("audit")["persistentVolumeClaim"]["claimName"],
+        json!("usage-ledger"),
+        "the ledger is the spend record; an emptyDir would erase it"
+    );
+    // The defaults still work for a deployment that does not want to keep anything.
+    let plain = Fixture::new("k8s-empty-ok");
+    let fake_plain = FakeKubectl::install(&plain);
+    fake_plain.write_key();
+    let plain_server = TestServer::start_with_launcher(&plain, fake_plain.settings());
+    assert_eq!(
+        start_session(&plain_server, r#"{"task":"nothing durable"}"#).status,
+        201
+    );
+    let plain_manifest = fake_plain.manifest();
+    let plain_state = plain_manifest["spec"]["volumes"]
+        .as_array()
+        .expect("volumes")
+        .iter()
+        .find(|volume| volume["name"] == json!("state"))
+        .expect("a state volume");
+    assert_eq!(
+        plain_state["emptyDir"],
+        json!({}),
+        "without a claim the default is still an emptyDir: {plain_state}"
+    );
+}
+
+/// The person's words must land where the agent reads them read-only, not in the one
+/// directory the model can write.
+///
+/// This is the property the launcher path used to lose: the host falls back to
+/// `<session>/human/inbox.jsonl` (the session directory is writable, because the transcript
+/// lives there), so a launched session could speak in a person's voice.
+#[test]
+fn a_launched_session_has_its_human_channel_outside_the_session_directory() {
+    let fixture = Fixture::new("launcher-human");
+    let fake = FakePodman::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    let started = start_session(&server, r#"{"task":"listen to a person"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    let home = fixture.home();
+    let human = home.join("human").join(&id);
+    assert!(
+        human.is_dir(),
+        "the launch must create the human channel: {}",
+        human.display()
+    );
+    assert!(
+        home.join("ephemeral").join(&id).is_dir(),
+        "the launch must create the workspace copy's directory"
+    );
+
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"use make -j4"}"#,
+    );
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    let written = std::fs::read_to_string(human.join("inbox.jsonl")).expect("the message");
+    assert_eq!(written, "use make -j4\n", "one message is one line");
+
+    // The session directory has no human inbox: the writable directory holds the transcript,
+    // and the model must not be able to write the other side of the conversation.
+    assert!(
+        !fixture
+            .session_dir(&id)
+            .join("human")
+            .join("inbox.jsonl")
+            .exists(),
+        "the human channel must not live in the model-writable session directory"
+    );
+}
+
+/// A Pod's human channel and stop file are inside the Pod, so pretending to write them on
+/// this host would report success and reach nobody.
+#[test]
+fn k8s_messages_and_stop_are_refused_with_the_reason() {
+    let fixture = Fixture::new("k8s-file-channel");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    let started = start_session(&server, r#"{"task":"run in a Pod"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"are you there"}"#,
+    );
+    assert_eq!(response.status, 501, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or_default().to_string();
+    assert!(
+        error.contains("Kubernetes") && error.contains("inside the Pod"),
+        "the refusal must say where the channel is: {error}"
+    );
+
+    let response = post(server.addr, &format!("/api/sessions/{id}/stop"), Some(TOKEN));
+    assert_eq!(response.status, 501, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or_default().to_string();
+    assert!(
+        error.contains("DELETE") && error.contains("Kubernetes"),
+        "the refusal must point at the operation that works: {error}"
+    );
 }
 
 #[test]

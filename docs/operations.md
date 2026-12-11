@@ -312,6 +312,13 @@ symlinks instead of following them.
 For the guarantee to be physical rather than procedural, mount the seed **read-only** and let
 the copy be the only writable place (see `deploy/compose.ephemeral.yaml`).
 
+A session the console starts always gets this shape, whether it is a container or a Pod: the
+seed is read-only, the copy is `$ORBIT_HOME/ephemeral/<session>/work`, and the person's side is
+`$ORBIT_HOME/human/<session>/inbox.jsonl`, mounted at `/human` read-only inside the agent. The
+console writes messages there and the host reads them from there, so the model can read what a
+person said and cannot write it — the same property the manifests have, for the path that
+starts sessions from the UI.
+
 `ORBIT_SKILLS` (default `/skills`) is a **read-only** directory of `SKILL.md` files. The host
 scans it once per run and writes `<session>/skills/index.json`; the prompt points at that
 index, and the model reads whichever skill it decides it needs. Nothing is injected into the

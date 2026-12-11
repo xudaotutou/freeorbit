@@ -247,6 +247,11 @@ spec:
             - { name: ORBIT_LAUNCHER_IMAGE, value: "freeorbit:dev" }
             - { name: ORBIT_LAUNCHER_PULL_POLICY, value: "IfNotPresent" }
             # Session Pod ceilings (the console's requests are below).
+            # Without a claim, a session Pod's record and its usage ledger die with the Pod:
+            # the console cannot show the session afterwards and the authoritative spend
+            # record disappears. Point these at RWX (or per-session) claims to keep both.
+            # - { name: ORBIT_LAUNCHER_STATE_PVC, value: "freeorbit-session-records" }
+            # - { name: ORBIT_LAUNCHER_AUDIT_PVC, value: "freeorbit-usage-ledger" }
             # - { name: ORBIT_LAUNCHER_CPU_REQUEST, value: "250m" }
             # - { name: ORBIT_LAUNCHER_CPU_LIMIT, value: "2" }
             # - { name: ORBIT_LAUNCHER_MEMORY_REQUEST, value: "256Mi" }

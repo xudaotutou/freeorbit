@@ -26,7 +26,15 @@ MEMORY=${MEMORY:-1g}
 CPUS=${CPUS:-1}
 PIDS=${PIDS:-256}
 GATEWAY_PORT=${GATEWAY_PORT:-18990}
-NAME=${NAME:-freeorbit-$(date +%s)-$$}
+# The session id decides two host directories, so run.sh generates one when the caller does
+# not name a session. It is the same shape the runtime makes: `<unix seconds>-<6 hex>`.
+SESSION=${SESSION:-$(date +%s)-$(od -An -N3 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || printf '%06x' $$)}
+NAME=${NAME:-freeorbit-$SESSION}
+# The person's side of the conversation: one directory per session, mounted read-only into
+# the agent. Without this the host falls back to `<session>/human/inbox.jsonl`, which lives in
+# the one directory the model can write (it has to, for the transcript) — and then a session
+# could put words in a person's mouth.
+HUMAN_DIR=${HUMAN_DIR:-$STATE_DIR/human/$SESSION}
 
 if [ -z "$TASK" ]; then
   echo "usage: $0 \"<task>\"   (or set TASK=...)" >&2
@@ -40,6 +48,11 @@ if [ ! -d "$WORKDIR" ]; then
   echo "WORKDIR is not a directory: $WORKDIR" >&2
   exit 2
 fi
+
+mkdir -p "$STATE_DIR/human" "$STATE_DIR/ephemeral" "$STATE_DIR/sessions"
+mkdir -p "$HUMAN_DIR"
+# Podman would create these as root; the image runs as uid 1000 and has to write them.
+mkdir -p "$STATE_DIR/sessions/$SESSION" "$STATE_DIR/ephemeral/$SESSION"
 
 # What the model can read is decided here, not by the container: a `.env` in the workspace is
 # a live credential for every command. Warn by default; STRICT=1 refuses to start.
@@ -77,7 +90,15 @@ AGENT_ENV=(
   -e ORBIT_API_BASE="http://127.0.0.1:$GATEWAY_PORT/v1"
   -e ORBIT_HOME=/state
   -e ORBIT_WORKDIR=/work
+  # Read-only in the agent: it may read what a person said, never write it.
+  -e ORBIT_HUMAN_DIR=/human
 )
+# EPHEMERAL=1 gives the session a copy of the workspace and returns a diff, so the real tree
+# is never written. Off by default here: this script's job is "let the agent work in this
+# directory", and a copy is a different bargain.
+if [ "${EPHEMERAL:-0}" = "1" ]; then
+  AGENT_ENV+=(-e ORBIT_EPHEMERAL=1)
+fi
 for var in ORBIT_MODEL ORBIT_API_STYLE ORBIT_MAX_TOKENS ORBIT_TEMPERATURE \
            ORBIT_RESPONSE_FORMAT ORBIT_LLM_RETRIES ORBIT_LLM_MIN_INTERVAL_MS \
            ORBIT_CTX_LIMIT ORBIT_MAX_COST; do
@@ -103,10 +124,19 @@ if [ -n "$SESSION" ]; then SESSION_ARGS=(--session "$SESSION"); fi
 
 # The agent waits for the gateway's port before it execs orbitd (container/entry.sh), so the
 # start order below is not a race.
+# The workspace is mounted read-only exactly when the session works on a copy; /state is
+# read-only with only this session's record and copy-workspace writable, so the model can
+# write its own transcript but not its record, a sibling session, or the human's side.
+WORK_MOUNT="$WORKDIR":/work:z
+if [ "${EPHEMERAL:-0}" = "1" ]; then WORK_MOUNT="$WORKDIR":/work:ro,z; fi
+
 podman run -d --name "$NAME" \
   "${HARDEN[@]}" \
-  -v "$WORKDIR":/work:z \
-  -v "$STATE_DIR":/state:z \
+  -v "$WORK_MOUNT" \
+  -v "$STATE_DIR":/state:ro,z \
+  -v "$STATE_DIR/sessions/$SESSION":/state/sessions/"$SESSION":z \
+  -v "$STATE_DIR/ephemeral/$SESSION":/state/ephemeral/"$SESSION":z \
+  -v "$HUMAN_DIR":/human:ro,z \
   "${AGENT_ENV[@]}" \
   "$IMAGE" run "${SESSION_ARGS[@]}" "$TASK" >/dev/null
 

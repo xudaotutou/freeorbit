@@ -669,13 +669,19 @@ linker.
   wired to an HTTP route yet). `kubectl get --watch` would give a much better dashboard, and
   a long-running process or an in-cluster informer is the next step if latency matters. The
   command-based backend was chosen for its dependency cost; that is the price paid here.
-- **Shared session state for Kubernetes.** Each session Pod keeps its record in its own
-  `emptyDir`, so the console cannot read a Pod's session directory, and `POST
-  /api/sessions/{id}/messages` / the soft `POST .../stop` write the console's local
-  `$ORBIT_HOME`, not the Pod's. Until an RWX volume (or an inbox the console owns and the Pod
-  reads) is added, `k8s` sessions can be started, inspected as a Pod and deleted, but not
-  conversed with through the file-based human channel. The launch record and `DELETE` are
-  unaffected. This is the main piece of the Kubernetes backend still missing.
+- **Talking to a Kubernetes session.** A Pod's human channel and `stop` file are volumes only
+  the Pod sees, so the console cannot write them. Rather than touch a file on the wrong host
+  and report success, `POST /api/sessions/{id}/messages` and the soft `POST .../stop` answer
+  **501** and name the operation that does work (`DELETE /api/sessions/{id}`). Making the file
+  channel reach a Pod needs an inbox the console owns and the Pod reads — an RWX claim, or an
+  API-mediated inbox — and is the next Kubernetes piece. The launch record, `GET` reads and
+  `DELETE` are unaffected.
+- **The record and the ledger need a claim to outlive the Pod.** `ORBIT_LAUNCHER_STATE_PVC`
+  and `ORBIT_LAUNCHER_AUDIT_PVC` switch `/state` and `/audit` from `emptyDir` to a
+  `persistentVolumeClaim`; without them the session record dies with the Pod and the
+  "authoritative" usage ledger dies with the session it describes. The defaults stay
+  `emptyDir` because a cluster may have no default StorageClass, and a manifest that fails to
+  schedule is worse than one that keeps nothing.
 - **Kubernetes network isolation and tenancy.** Session Pods share a flat cluster network:
   there is no `NetworkPolicy` restricting egress, no Multus/secondary network and no per-user
   namespace in the shipped manifests. `deploy/console.yaml` gives the console the minimum
@@ -692,9 +698,11 @@ linker.
   `command: ["/usr/local/bin/orbit-entrypoint"]` + `args: ["run","--session",...]` (the shape
   `deploy/kubernetes.yaml` already uses) restores both and makes `Succeeded`/`Failed`
   observable with `restartPolicy: Never`.
-- **A workspace picker.** The launcher always uses `$ORBIT_HOME/workspaces/<id>`. Letting a
-  caller name a host path would turn the API into a way to mount the operator's filesystem
-  into a model-writable container; a real picker needs an allow-list decision, not a parameter.
+- **A workspace picker.** The API does not accept a host path: the launcher uses
+  `$ORBIT_HOME/workspaces/<id>` unless a caller of the library names one. A path from HTTP
+  would turn the API into a way to mount the operator's filesystem into a container, so a real
+  picker needs an allow-list decision, not a parameter. When a path *is* named by an embedding
+  caller it is mounted **read-only as a seed** and the session works on a copy (`ORBIT_EPHEMERAL`).
 - **Runtime multi-tenancy.** The console now has identities, ownership, quotas and retention
   (P2-4), but it does not partition the runtime: a locally launched agent still mounts
   `$ORBIT_HOME` read-only and can *read* its siblings' record directories (not write them),

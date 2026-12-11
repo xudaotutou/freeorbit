@@ -363,6 +363,18 @@ fn record_owner(
     records.get(session).and_then(|record| record.owner.clone())
 }
 
+/// The backend that launched a session, from the console's own record.
+///
+/// It decides where the human channel lives: a `local` session's inbox is a directory on this
+/// host (the console writes it, the container reads it read-only), while a `k8s` session's is
+/// inside its Pod and unreachable from here.
+fn record_backend(
+    records: &HashMap<String, launcher::LaunchRecord>,
+    session: &str,
+) -> Option<String> {
+    records.get(session).map(|record| record.backend.clone())
+}
+
 /// Whether `identity` may see a session with this owner.
 ///
 /// Administrators see everything; everyone else sees exactly the sessions they own. A session
@@ -738,8 +750,28 @@ pub async fn send_message(
         ))
     })?;
     validate_message(&body.text)?;
-    let (session, _dir, _owner) = open_session_for(&state, &identity, &id)?;
-    let outcome = session.send_human(&body.text);
+    ensure_visible(&state, &identity, &id)?;
+
+    let records = launch_records(&state);
+    let backend = record_backend(&records, &id);
+    if backend.as_deref() == Some("k8s") {
+        // The Pod's human channel is a volume only the Pod sees. Writing a file on this host
+        // would look like it worked and reach nobody, so refuse and say where the door is.
+        return Err(ApiError::not_implemented(format!(
+            "session {id:?} runs as a Kubernetes Pod: its human channel is inside the Pod and              is not reachable from the console. Mount a claim the console and the Pod share              (ORBIT_LAUNCHER_HUMAN_PVC) — until then this session can be stopped, not talked to."
+        )));
+    }
+
+    let outcome = match backend.as_deref() {
+        // A session the console started: the person's words go to the directory the agent
+        // mounts read-only at /human, which is outside everything the model can write.
+        Some(_) => launcher::append_human(&launcher::human_dir(&state.config.home, &id), &body.text),
+        // A session started by hand: its human channel is the session's own inbox.
+        None => {
+            let (session, _dir, _owner) = open_session_for(&state, &identity, &id)?;
+            session.send_human(&body.text)
+        }
+    };
     console_audit::record(
         &state.config.home,
         &identity.user,
@@ -747,8 +779,9 @@ pub async fn send_message(
         &id,
         outcome.is_ok(),
     );
-    outcome
-        .map_err(|error| ApiError::internal(format!("could not write the human inbox: {error}")))?;
+    outcome.map_err(|error| {
+        ApiError::internal(format!("could not write the human inbox: {error:#}"))
+    })?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -761,6 +794,15 @@ pub async fn request_stop(
     Path(id): Path<String>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Json<Value>, ApiError> {
+    ensure_visible(&state, &identity, &id)?;
+    let records = launch_records(&state);
+    if record_backend(&records, &id).as_deref() == Some("k8s") {
+        // The host reads `stop` from its own session directory; a Pod's is its own volume, so
+        // touching one here would be a no-op that reported success.
+        return Err(ApiError::not_implemented(format!(
+            "session {id:?} runs as a Kubernetes Pod: its stop file is inside the Pod. Use              DELETE /api/sessions/{id} to stop the session itself."
+        )));
+    }
     let (session, _dir, _owner) = open_session_for(&state, &identity, &id)?;
     let outcome = session.request_stop();
     console_audit::record(

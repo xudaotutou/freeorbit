@@ -42,17 +42,21 @@
   and both inbox names are stripped even when the deployment exports them), the host reads
   `<session>/human/inbox.jsonl` or `$ORBIT_HUMAN_DIR/inbox.jsonl`, and the shipped manifests
   mount that directory **read-only** into the agent container. So a model that guesses the path
-  still cannot write it. What remains: a deployment that mounts nothing and leaves
-  `ORBIT_HUMAN_DIR` unset falls back to the session directory, where the model can write — the
-  default is safe for the shipped manifests, not a property of the binary alone.
+  still cannot write it. Every path sets it: both manifests, `container/run.sh` (one directory
+  per session under `$STATE_DIR/human/<session>`), and both launchers (a per-session directory
+  mounted at `/human:ro`). What remains: a deployment that starts the runtime by hand with no
+  `ORBIT_HUMAN_DIR` falls back to the session directory, where the model can write — the
+  binary alone cannot tell a careful deployment from a careless one.
 
-- **A disposable workspace is opt-in, and a copy is not a sandbox.** `run --ephemeral` copies
+- **A disposable workspace is the default only where the console starts the session.** `run --ephemeral` copies
   the tree in and returns a diff, so `rm -rf` costs the copy. But the *source* is still mounted
   where the session can reach it by absolute path unless the deployment mounts it read-only,
   and a copy is a copy: a large tree pays the copy cost, and a session that ignores `$PWD` and
   writes to `/work/...` writes to the real tree when that mount is writable. The shipped
   `compose.ephemeral.yaml` mounts the seed read-only, which is the version with a physical
-  guarantee rather than a procedural one.
+  guarantee rather than a procedural one. The console's launchers always mount the seed
+  read-only; `container/run.sh` keeps the writable mount by default (`EPHEMERAL=1` switches
+  it), because "work in this directory" is that script's bargain.
 - **Workspace hygiene is a step, not a boundary.** `scripts/workspace-scan.sh` reports the
   credential files it knows about (`.env*`, private keys, `.npmrc`, `.git-credentials`, cloud
   credential files, key material, tokens in `.git/config`, sockets) before a container starts,

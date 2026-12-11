@@ -109,7 +109,9 @@ services:
       # Read-only on purpose: a skill is data the model reads, never something it edits.
       - ${SKILLS_DIR:-./skills}:/skills:ro
       # Read-only, and outside the session directory on purpose: even a model that guesses
-      # this path cannot forge a message in a person's voice.
+      # this path cannot forge a message in a person's voice. One directory per stack — a
+      # shared HUMAN_DIR would deliver one person's words to every session in it, and the
+      # console keeps `$ORBIT_HOME/human/<session>` for the sessions it starts.
       - ${HUMAN_DIR:-./human}:/human:ro
       # The session's own record (transcript, meta, logs) is not part of the workspace.
       - orbit-state:/state
