@@ -1,7 +1,7 @@
 //! The `/api` surface: a JSON view of the sessions directory, plus the two control actions.
 //!
-//! Reads go through the shared `orbit-session` crate, so the console, the TUI and the CLI
-//! parse a session the same way. The writes here are small and each has one owner:
+//! Reads go through the shared `orbit-session` crate, so the console and the CLI parse a
+//! session the same way. The writes here are small and each has one owner:
 //! [`Session::send_human`] (append one line to `human/inbox.jsonl`), [`Session::request_stop`]
 //! (touch `stop`), and — when a launcher is configured — [`crate::launcher::Launcher::start`]
 //! / [`crate::launcher::Launcher::stop`], which write the console's own
@@ -136,7 +136,7 @@ pub struct SessionDetail {
     pub started: String,
     pub finished: Option<String>,
     pub summary: Option<String>,
-    /// True while the host holds the session's `.lock` (the same signal the TUI uses).
+    /// True while the host holds the session's `.lock` (the same signal `orbitd watch` uses).
     pub running: bool,
     /// The authenticated owner from the launch record; `null` when there is none.
     pub owner: Option<String>,
@@ -767,8 +767,8 @@ pub async fn send_message(
     if backend.is_none() {
         open_session_for(&state, &identity, &id)?;
     }
-    // One resolution for every door: the console, `orbitd say` and the TUI all write where the
-    // host reads. It used to be decided here (launched vs by hand), and the terminal wrote
+    // One resolution for every door: the console and `orbitd say` both write where the host
+    // reads. It used to be decided here (launched vs by hand), and the terminal wrote
     // somewhere else, so a person's message to a launched session vanished while the terminal
     // said it had been sent.
     let outcome = orbit_session::send_human(&state.config.home, &id, &body.text);

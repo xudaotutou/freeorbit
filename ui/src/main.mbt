@@ -7,8 +7,15 @@
 /// - `GET  /api/sessions`                       the list on the left;
 /// - `GET  /api/sessions/{id}/events?since=N`   the timeline on the right, polled by the
 ///                                              absolute `seq` it has already seen;
+/// - `POST /api/sessions`                       start a session from the New form;
+/// - `DELETE /api/sessions/{id}`                stop and forget the selected session;
 /// - `POST /api/sessions/{id}/messages`         one line to the agent's inbox;
 /// - `POST /api/sessions/{id}/stop`             ask the host to stop the running command.
+///
+/// Two actions can fail in ways the page must not disguise: a deployment with no launcher
+/// answers `501` to both starting and deleting a session (that is the read-only default, not
+/// a broken network), and `403`/`409`/`400` answers carry the console's own `{"error": "…"}`
+/// sentence, which is shown verbatim.
 ///
 /// A 401 sends the page back to the token form: the token is a shared console secret, and
 /// nothing is guessed when it goes stale.
@@ -33,6 +40,7 @@ using @element {
   span,
   button,
   input,
+  textarea,
   text,
   render_to,
   events,
@@ -82,6 +90,17 @@ struct App {
   detail : @resource.Signal[String]
   meta : @resource.Signal[SessionDetail?]
   notice : @resource.Signal[String]
+  /// The inline New-session form is open, and its task draft (a `Ref`: typing does not
+  /// repaint). `creating` is a signal because the Create/Cancel buttons must render disabled
+  /// while the request is in flight.
+  new_open : @resource.Signal[Bool]
+  new_task : Ref[String]
+  creating : @resource.Signal[Bool]
+  /// The Delete button's two-step confirmation. `delete_timer` is the 3 s timer that puts it
+  /// back to "Delete"; `deleting` disables it while the DELETE is in flight.
+  confirm_delete : @resource.Signal[Bool]
+  deleting : @resource.Signal[Bool]
+  delete_timer : Ref[@js.Timer?]
   token_draft : Ref[String]
   draft : Ref[String]
   last_seq : Ref[Int]
@@ -313,6 +332,13 @@ fn message_body(text : String) -> String {
   Json::object(Map::Map(entries)).stringify()
 }
 
+/// The JSON body of `POST /api/sessions`: only the task. The id and model are optional on
+/// the wire and the form has no fields for them (the console picks the id).
+fn new_session_body(task : String) -> String {
+  let entries : Array[(String, Json)] = [("task", Json::string(task))]
+  Json::object(Map::Map(entries)).stringify()
+}
+
 // ---------------------------------------------------------------------------------------
 // App methods
 // ---------------------------------------------------------------------------------------
@@ -336,6 +362,7 @@ fn App::connect(self : App) -> Unit {
 fn App::disconnect(self : App) -> Unit {
   clear_token()
   self.stop_polling()
+  self.reset_delete()
   self.token.set("")
   self.phase.set("need-token")
   self.sessions.set([])
@@ -350,6 +377,7 @@ fn App::disconnect(self : App) -> Unit {
 fn App::reject_token(self : App) -> Unit {
   clear_token()
   self.stop_polling()
+  self.reset_delete()
   self.token.set("")
   self.phase.set("need-token")
   self.sessions.set([])
@@ -394,6 +422,8 @@ fn App::load_sessions(self : App) -> Unit {
 /// Pick a session: reset its timeline, load it from the beginning, then poll for more.
 fn App::select(self : App, id : String) -> Unit {
   self.stop_polling()
+  // A pending "Confirm delete?" belongs to the session that was selected before.
+  self.reset_delete()
   self.selected.set(id)
   self.events.set([])
   self.detail.set("loading")
@@ -609,6 +639,197 @@ fn App::stop_session(self : App) -> Unit {
   )
 }
 
+// --- new session -------------------------------------------------------------------------
+//
+// The New button swaps itself for an inline form (one task textarea + Create/Cancel). The
+// form is a signal-driven shape change rendered by the same root effect, not a dialog: a
+// browser modal (`window.confirm`, `alert`) would block the page and cannot be driven from a
+// test, and the server's refusals have sentences worth showing in place.
+
+/// Show the inline task form.
+fn App::open_new(self : App) -> Unit {
+  self.new_task.val = ""
+  self.creating.set(false)
+  self.new_open.set(true)
+  self.notice.set("")
+}
+
+/// Close the form without starting anything.
+fn App::cancel_new(self : App) -> Unit {
+  self.new_open.set(false)
+  self.new_task.val = ""
+  self.creating.set(false)
+}
+
+/// `POST /api/sessions` — start one session from the inline form.
+///
+/// The statuses the console documents are handled by their meaning, not as "an HTTP error":
+/// `201` closes the form and selects the new session, `501` says the deployment is read-only
+/// in the console's own words (the form stays open for an edited retry), and `400`/`403`/
+/// `409` show the `error` sentence verbatim. `creating` guards against a double submit.
+fn App::create_new(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.creating.get() {
+    return
+  }
+  let task = self.new_task.val.trim().to_owned()
+  if task == "" {
+    self.notice.set("Describe the task first.")
+    return
+  }
+  self.creating.set(true)
+  self.notice.set("")
+  request("POST", "/api/sessions", token, Some(new_session_body(task)), fn(status, body) {
+    self.creating.set(false)
+    if status == 401 {
+      self.reject_token()
+      return
+    }
+    if status == 201 {
+      let id = json_string(parse_json(body), "session")
+      self.new_open.set(false)
+      self.new_task.val = ""
+      if id == "" {
+        // A 201 without an id is not worth guessing about: the list refresh is the way in.
+        self.load_sessions()
+      } else {
+        self.after_create(id)
+      }
+      return
+    }
+    if status == 501 {
+      // A read-only deployment answers 501 on purpose. Show its sentence; do not classify
+      // this as "could not reach the console" and do not close the form.
+      self.notice.set("read-only deployment: " + api_error(body))
+      return
+    }
+    self.notice.set(
+      "could not start a session (HTTP " + status.to_string() + "): " + api_error(body),
+    )
+  }, fn(message) {
+    self.creating.set(false)
+    self.notice.set("could not reach the console: " + message)
+  })
+}
+
+/// Refresh the list after a `201`, then select the new session: its timeline starts from an
+/// empty `since` (the list refresh deliberately does not blank the page with the loading
+/// view — the current list is still usable).
+fn App::after_create(self : App, id : String) -> Unit {
+  let token = self.token.get()
+  request("GET", "/api/sessions", token, None, fn(status, body) {
+    if status == 401 {
+      self.reject_token()
+      return
+    }
+    if status == 200 {
+      self.sessions.set(parse_sessions(body))
+    }
+    self.phase.set("ready")
+    self.select(id)
+    // `select` clears the notice; the start confirmation is the one thing this path has to
+    // say, so it goes last.
+    self.notice.set("started " + id)
+  }, fn(_message) {
+    // The POST already succeeded; the list refresh failing must not erase that fact.
+    self.phase.set("ready")
+    self.select(id)
+    self.notice.set("started " + id)
+  })
+}
+
+// --- delete session ----------------------------------------------------------------------
+
+/// Drop the delete confirmation and cancel its timer, if one is pending.
+fn App::reset_delete(self : App) -> Unit {
+  self.confirm_delete.set(false)
+  match self.delete_timer.val {
+    Some(timer) => {
+      @js.clearTimeout(timer)
+      self.delete_timer.val = None
+    }
+    None => ()
+  }
+}
+
+/// The Delete button. The first click only asks ("Confirm delete?"); a second click within
+/// 3 s sends the DELETE, and the timer puts the button back to "Delete" otherwise. This is a
+/// repaint instead of `window.confirm`, which jsdom cannot test and which blocks the page.
+fn App::request_delete(self : App) -> Unit {
+  if self.selected.get() == "" || self.deleting.get() {
+    return
+  }
+  if self.confirm_delete.get() {
+    self.delete_selected()
+    return
+  }
+  self.reset_delete()
+  self.confirm_delete.set(true)
+  let timer = @js.setTimeout(fn() {
+    self.confirm_delete.set(false)
+    self.delete_timer.val = None
+  }, 3000)
+  self.delete_timer.val = Some(timer)
+}
+
+/// `DELETE /api/sessions/{id}` — stop the selected session, then forget it locally.
+///
+/// On `200` the row goes, the detail pane is cleared and the timeline polling is stopped
+/// *before* any repaint, so no request goes out for a session that no longer exists. On
+/// `404`/`409`/`501`/`403` the console's `error` sentence is shown and the list is untouched.
+fn App::delete_selected(self : App) -> Unit {
+  let token = self.token.get()
+  let id = self.selected.get()
+  if token == "" || id == "" || self.deleting.get() {
+    return
+  }
+  self.reset_delete()
+  self.deleting.set(true)
+  request(
+    "DELETE",
+    "/api/sessions/" + encode_component(id),
+    token,
+    None,
+    fn(status, body) {
+      self.deleting.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status != 200 {
+        self.notice.set(
+          "could not delete the session (HTTP " + status.to_string() + "): " +
+          api_error(body),
+        )
+        return
+      }
+      // 200: the row goes. If the person has already selected another session while the
+      // DELETE was in flight, that selection and its polling are left alone.
+      let kept : Array[SessionInfo] = []
+      for session in self.sessions.get() {
+        if session.id != id {
+          kept.push(session)
+        }
+      }
+      self.sessions.set(kept)
+      if self.selected.get() == id {
+        self.stop_polling()
+        self.selected.set("")
+        self.events.set([])
+        self.detail.set("idle")
+        self.meta.set(None)
+        self.last_seq.val = -1
+        self.polling.val = false
+      }
+      self.notice.set("stopped " + id)
+    },
+    fn(message) {
+      self.deleting.set(false)
+      self.notice.set("could not delete the session: " + message)
+    },
+  )
+}
+
 /// Repaint the whole page from the current signals.
 ///
 /// One root effect renders the whole screen: the panes are small, and shape-changing
@@ -696,6 +917,53 @@ fn session_rows(app : App) -> Array[DomNode] {
     )
   }
   rows
+}
+
+/// The top of the session list: the New button, or the inline form it opens.
+fn new_session_zone(app : App) -> DomNode {
+  if app.new_open.get() {
+    let creating = app.creating.get()
+    let create_label = if creating {
+      "Creating…"
+    } else {
+      "Create"
+    }
+    div(class="new-form") <|
+      [
+        textarea(
+          id="new-task",
+          class="new-task",
+          placeholder="What should this session do?",
+          on=events().input(fn(ev) {
+            app.new_task.val = ev.target().as_any()._get("value").to_string()
+          }),
+        ) <|
+          [text(app.new_task.val)],
+        div(class="new-actions") <|
+          [
+            button(
+              id="create-session",
+              class="create",
+              disabled=creating,
+              on=events().click(fn(_) { app.create_new() }),
+            ) <|
+              [text(create_label)],
+            button(
+              id="cancel-new",
+              class="cancel",
+              disabled=creating,
+              on=events().click(fn(_) { app.cancel_new() }),
+            ) <|
+              [text("Cancel")],
+          ],
+      ]
+  } else {
+    div(class="new-zone") <|
+      [
+        button(id="new-session", class="new", on=events().click(fn(_) { app.open_new() })) <|
+          [text("New session")],
+      ]
+  }
 }
 
 ///|
@@ -800,7 +1068,33 @@ fn detail_view(app : App) -> DomNode {
   if selected == "" {
     body.push(p(class="hint") <| [text("Select a session on the left.")])
   } else {
-    body.push(h2() <| [text(session_title(sessions, selected))])
+    let confirming = app.confirm_delete.get()
+    let deleting = app.deleting.get()
+    let delete_label = if deleting {
+      "Deleting…"
+    } else if confirming {
+      "Confirm delete?"
+    } else {
+      "Delete"
+    }
+    let delete_class = if confirming {
+      "delete armed"
+    } else {
+      "delete"
+    }
+    body.push(
+      div(class="detail-head") <|
+        [
+          h2() <| [text(session_title(sessions, selected))],
+          button(
+            id="delete-session",
+            class=delete_class,
+            disabled=deleting,
+            on=events().click(fn(_) { app.request_delete() }),
+          ) <|
+            [text(delete_label)],
+        ],
+    )
     let task = session_task(sessions, selected)
     if task != "" {
       body.push(p(class="task") <| [text(task)])
@@ -853,6 +1147,7 @@ fn main_view(app : App) -> DomNode {
       section(class="list") <|
         [
           h1() <| [text("Sessions")],
+          new_session_zone(app),
           ul(id="sessions") <| session_rows(app),
           span(class="hint") <|
             [text(sessions.length().to_string() + " total")],
@@ -914,6 +1209,12 @@ fn main {
         detail: signal("idle"),
         meta: signal(None),
         notice: signal(""),
+        new_open: signal(false),
+        new_task: Ref(""),
+        creating: signal(false),
+        confirm_delete: signal(false),
+        deleting: signal(false),
+        delete_timer: Ref(None),
         token_draft: Ref(restored),
         draft: Ref(""),
         last_seq: Ref(-1),

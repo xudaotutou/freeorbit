@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 609 shell checks + 120 Rust tests, all offline
+make check   # 727 shell checks + 205 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -41,9 +41,6 @@ make check   # 609 shell checks + 120 Rust tests, all offline
   `ORBIT_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
   prints the hash.
 - **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
-- **4 TUI checks** (`make tui-test`, separate because they pull ratatui): the session list
-  and transcript pane, the input line, and that sending to a live session writes the inbox
-  while sending to an idle one starts a run instead of touching the transcript.
 - **21 model-layer checks**: a 429 is retried and `Retry-After` honoured, a 400 is not
   retried and is classified, a truncated reply becomes a correction instead of a dead run, a
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
@@ -107,8 +104,8 @@ make check   # 609 shell checks + 120 Rust tests, all offline
   has exactly one owner.
 
 Every one of those suites is wired into `make check`; none is a side script someone has to
-remember. The Rust tests are run by the same target (`session`, `console`, `mcp`, `audit`,
-`tui`), so a change that breaks one fails the loop.
+remember. The Rust tests are run by the same target (`session`, `console`, `mcp`, `audit`), so a
+change that breaks one fails the loop.
 
 The offline suite never calls a model. For that there is `make smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.

@@ -5,7 +5,7 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.13.0` (tag `v0.13.0`): the terminal door is three small commands instead of a full-screen application, and one function decides where a person's message goes |
+| version | `0.14.0` (tag `v0.14.0`): the browser can start and stop sessions, and the full-screen TUI is gone — the terminal door is `watch`/`say`/`stop` |
 | checks | **727** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 11.6 MB compressed (Alpine + four static binaries + a 196 KB component) |
@@ -124,7 +124,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 291 checks, no key, no network, no container (~1 min)
+make check                                   # 727 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -140,7 +140,7 @@ ORBIT_MOCK=/tmp/mock.txt ORBIT_AGENT_COMPONENT=$PWD/dist/orbit-agent.component.w
 ```
 
 `orbitd doctor` says where the credential lives and which component is loaded; `orbitd
-sessions` lists what a machine has run; `make tui` steers a live session.
+sessions` lists what a machine has run; `orbitd watch` follows a live one.
 
 ## What's implemented
 
@@ -176,14 +176,19 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 - **A ledger you can check** — every model call is one hash-chained line in the gateway's
   `usage.jsonl`; `orbitd-audit verify` recomputes the chain from raw bytes, `summary`/`spend`
   aggregate by model and owner, and `seal` catches the tail truncation a chain cannot.
-- **A terminal door that does not need a service** — `orbitd watch` follows a session's
-  timeline (and stops when it ends), `orbitd say` writes one line to the person's side, and
-  `orbitd stop` interrupts the command in flight. No daemon, no token, no browser; the same
-  actions the console API exposes, through the same channel resolution.
+- **A browser that can start and stop work** — the page lists sessions, shows a timeline with
+  incremental polling, sends a message, requests a stop, and now creates a session (task in,
+  `POST /api/sessions`) and deletes one it started. A read-only deployment answers 501 and the
+  page says so in the server's own words, so the same build is honest in both modes.
+- **A terminal door that needs no service** — `orbitd watch` follows a session's timeline (and
+  stops when it ends), `orbitd say` writes one line to the person's side, and `orbitd stop`
+  interrupts the command in flight. No daemon, no token, no browser. This replaced the
+  full-screen TUI: the same three actions, one binary, and the same channel resolution.
 - **A record of what actually ran** — every command the host starts is one hash-chained line in
   `<session>/exec.jsonl`, which `orbitd-audit verify` checks with the same code it uses for the
-  usage ledger, and which the TUI and console show. It is the host's word, not the model's:
-  the limitation that follows from a shared container is written down rather than papered over.
+  usage ledger, and which the console (and `orbitd watch`) show. It is the host's word, not
+  the model's: the limitation that follows from a shared container is written down rather
+  than papered over.
 - **Measurement** — 716 offline shell checks and 205 Rust tests in one `make check`, plus a
   benchmark suite that measures the harness rather than the model.
 
@@ -195,7 +200,7 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
 | [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |
-| [Verification](docs/verification.md) | exactly what the 291 checks cover |
+| [Verification](docs/verification.md) | exactly what the 727 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [The console](docs/adr/0006-console-control-plane.md) | why the UI is a separate control plane: no key, a read-only human channel, spend recorded outside the sandbox |
 | [Multi-user console](docs/multi-user.md) | identity modes (token/header/jwt), session ownership, per-owner quotas, retention, and the console's own audit trail |

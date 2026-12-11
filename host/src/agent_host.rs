@@ -78,8 +78,8 @@ const HUMAN_DIR: &str = "human";
 /// This path is deliberately never handed to a model command. `$ORBIT_INBOX` used to name it,
 /// which let a command append a line the host then read back as `[human] ...` — an instruction
 /// from the model to itself wearing a person's voice. Now the reader knows the path and the
-/// writer (TUI/console) is told it out of band; a command only has to guess it, and
-/// `ORBIT_HUMAN_DIR` plus the read-only mount (P0-3) takes even that away.
+/// writer (the console or `orbitd say`) is told it out of band; a command only has to guess
+/// it, and `ORBIT_HUMAN_DIR` plus the read-only mount (P0-3) takes even that away.
 ///
 /// New sessions keep the inbox at `<session>/human/inbox.jsonl`; sessions that predate that
 /// layout keep being drained from the legacy `<session>/inbox.jsonl`, so resuming an old

@@ -12,9 +12,10 @@
 //!   log/tasks/index.jsonl     append-only record of background tasks (start/end lines)
 //! ```
 //!
-//! The TUI and the console API both need to read this, and the whole point of this crate
-//! is that they do it *once*. It has no UI dependency — only `serde_json` and `anyhow` —
-//! so the console can depend on it without dragging ratatui in.
+//! The console API and the host's terminal commands (`orbitd watch`, `orbitd say`) both
+//! need to read this, and the whole point of this crate is that they do it *once*. It has
+//! no UI dependency — only `serde_json` and `anyhow` — so the console can depend on it
+//! without dragging a terminal toolkit in.
 //!
 //! Two rules hold everywhere here:
 //!

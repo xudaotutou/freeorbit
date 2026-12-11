@@ -2,6 +2,9 @@
 
 Status: accepted
 Date: 2026-12-11
+Update (same day): the TUI named in the context has since been removed. `orbitd watch`,
+`orbitd say` and `orbitd stop` are the terminal door, so the console is the only full-screen
+UI and the terminal view lives in the one binary rather than a second application.
 
 ## Context
 
@@ -88,5 +91,6 @@ shell/data split does not already give.
   toolchain is pinned because luna is pre-1.0.
 - Multi-user is a console concern (SSO, one namespace per user, quotas), not a runtime one:
   the runtime keeps refusing to schedule.
-- A deployment without a console is unchanged: the CLI and the TUI still work, and nothing in
-  the runtime depends on the console existing.
+- A deployment without a console is unchanged: the CLI — including the terminal commands
+  `orbitd watch`, `say` and `stop` — still works, and nothing in the runtime depends on the
+  console existing.

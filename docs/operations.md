@@ -13,7 +13,8 @@ project tree is `/work`. That split is the point — the model's commands can wr
 workspace, so a session record kept under `/work` could be rewritten by the model, and
 deleting the workspace would delete the record. Deleting `workspace/` therefore does not
 delete session records: `orbitd sessions`, `show`, `ship` and `adopt` read the state volume,
-and a record can be read from the host with `orbitd-tui --home <the mounted state volume>`.
+and a record can be read from the host with `ORBIT_HOME=<the mounted state volume>` and
+`orbitd sessions` (then `orbitd show <id>`), or followed live with `orbitd watch`.
 
 The manual `podman run` below and `container/run.sh` still keep session state inside the
 mounted workspace; use the manifests for the separated layout.
@@ -164,8 +165,8 @@ the decisions, measurements and rejected alternatives are in
 ## Watching and steering a run
 
 `orbitd run` writes progress to stderr while it works, and every session keeps its state on
-disk. The terminal UI reads that same session directory and adds the one thing a reader
-cannot do: talk back.
+disk. The console and the terminal commands below read that same session directory and add
+the one thing a reader cannot do: talk back.
 
 The split is a contract: **stdout carries the summary and nothing else**, so
 `orbitd run "…" > summary.txt` is safe to script; **stderr carries what is happening**, one
@@ -183,24 +184,6 @@ Commands are folded onto one line and bounded, so a heredoc shows what it builds
 reads the summary. In a container the same lines arrive in `podman logs`, because they are
 not gated on a terminal.
 
-```bash
-make tui                                # build it once
-orbitd-tui                              # reads $ORBIT_HOME, or ./.orbit
-orbitd-tui --home /mnt/state            # the container's /state volume, mounted on the host
-```
-
-```
-┌ sessions ────────────────┬ rebuild ──────────────────────────────────────┐
-│ ▶ probe     running  3   │ 3 turns · $0.0003 · tidy the build            │
-│   bench     done     7   │ model  {"action":"exec","shell":"cargo build"}│
-│   fix-ci    failed   2   │ tool   finished in 4.2s, exit 0               │
-│                          │ human  use make -j4                           │
-├──────────────────────────┴───────────────────────────────────────────────┤
-│ say something: use make -j4_                                             │
-└──────────────────────────────────────────────────────────────────────────┘
-↑↓ select · Enter send · Esc stop command · Tab scroll · q quit
-```
-
 Two write surfaces, one owner each — this is the point, not a detail:
 
 | who | file | why |
@@ -209,18 +192,14 @@ Two write surfaces, one owner each — this is the point, not a detail:
 | a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
 | a person | `stop` | touch it to end the command that is running now: the host kills its process group and returns exit 130 as a normal tool result, so the run continues |
 
-**Enter** appends to the inbox when the session is live, and starts `orbitd run --session`
-when it is idle. **Esc** touches `stop`. The UI never writes a transcript, never starts a
-session twice, and opens no port — it can run on your laptop against a mounted volume.
+The console's message endpoint and `orbitd say` append to the inbox; its stop action and
+`orbitd stop` touch `stop`. No reader writes a transcript, and a session is started only by a
+person — with `orbitd run`, or by the console through its configured launcher.
 
-The TUI is a separate crate: `ratatui` is not a dependency of `orbitd`, the binary is not in
-the image, and `cargo build --bin orbitd` never compiles it.
+### The terminal door: watch, say, stop
 
-### The same three actions without a full-screen UI
-
-The TUI needs a terminal with a size, cursor keys and a redraw loop. For a run over SSH, in a
-script, or on a machine where only files and `orbitd` exist, the same three things are small
-commands:
+The console needs a browser and a token. For a run over SSH, in a script, or on a machine
+where only files and `orbitd` exist, the same three things are small commands:
 
 ```bash
 orbitd watch <id>          # the timeline, printed and followed; exits when the session ends
@@ -282,7 +261,9 @@ orbitd show <id>                                        a session's record and r
 orbitd ship <id> [file]                                 bundle a session for another node
 orbitd adopt <file>                                     unpack and verify a bundle
 orbitd models                                           what the endpoint offers (context, price)
-orbitd-tui [--home <path>]                              watch sessions and talk to them
+orbitd watch [<id>] [--json]                            follow a session's timeline
+orbitd say <id> <text>                                  append a line to the human channel
+orbitd stop <id>                                        stop the command in flight
 orbitd prompt                                           the model-facing prompt
 orbitd version                                          driver and component versions
 orbitd doctor                                           what this process can do
@@ -307,7 +288,7 @@ manifests set it to `/state`), `ORBIT_WORKDIR`,
 
 `ORBIT_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it
 started: one chained line per command with the shell, its working directory, exit code and
-duration. It is what the TUI and the console show as the commands of a turn, and
+duration. It is what the console (and `orbitd watch`) show as the commands of a turn, and
 `orbitd-audit verify` checks it with the same code it uses for the usage ledger.
 
 `ORBIT_HUMAN_DIR` (default `<session>/human`) is where the host reads the human side of a

@@ -48,6 +48,18 @@
  .row{display:flex;gap:8px;margin-top:12px}
  .token-input{flex:1;padding:8px;background:#151821;border:1px solid #2a2d34;color:#e6e6e6;border-radius:6px}
  .connect{padding:8px 14px;background:#16324f;border:1px solid #2e5c8a;color:#cfe4ff;border-radius:6px;cursor:pointer}
+ .new-zone{margin:0 0 2px}
+ .new{padding:6px 10px;background:#16324f;border:1px solid #2e5c8a;color:#cfe4ff;border-radius:6px;cursor:pointer;font-size:12px}
+ .new-form{display:flex;flex-direction:column;gap:6px;padding:8px;background:#12151b;border:1px solid #2a2d34;border-radius:8px}
+ .new-task{width:100%;min-height:62px;resize:vertical;padding:8px;background:#151821;border:1px solid #2a2d34;color:#e6e6e6;border-radius:6px;font:inherit;font-size:12px}
+ .new-actions{display:flex;gap:6px}
+ .create{padding:6px 10px;background:#16324f;border:1px solid #2e5c8a;color:#cfe4ff;border-radius:6px;cursor:pointer;font-size:12px}
+ .cancel{padding:6px 10px;background:none;border:1px solid #2a2d34;color:#9aa3b2;border-radius:6px;cursor:pointer;font-size:12px}
+ .create:disabled,.cancel:disabled,.new:disabled,.delete:disabled{opacity:.45;cursor:default}
+ .detail-head{display:flex;align-items:center;gap:10px;margin:0 0 2px}
+ .detail-head h2{flex:1;margin:0}
+ .delete{padding:5px 10px;background:#3a1d22;border:1px solid #6b2b33;color:#f0b4b4;border-radius:6px;cursor:pointer;font-size:12px}
+ .delete.armed{background:#6b2b33;border-color:#a83a44;color:#fff}
 </style></head>
 <body><div id="app"></div>
 <script type="module" src="./app.js"></script>

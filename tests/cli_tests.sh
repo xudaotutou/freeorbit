@@ -225,12 +225,11 @@ case $clean in
   *) ok "gateway mode prints no exposure warning" ;;
 esac
 
-# ---- the terminal door: watch, say, stop (what the full-screen TUI was for) ------------
+# ---- the terminal door: watch, say, stop ------------------------------------------------
 #
-# Three small commands instead of a 548-line ratatui application: they need no service, no token
-# and no browser, so they work over SSH where only files and `orbitd` exist — and they write the
-# human channel through the same function the console API uses, so a message cannot land in a
-# file the host never reads.
+# Three small commands: they need no service, no token and no browser, so they work over SSH
+# where only files and `orbitd` exist — and they write the human channel through the same
+# function the console API uses, so a message cannot land in a file the host never reads.
 WATCH_HOME="$TMP/terminal"
 mkdir -p "$WATCH_HOME"
 cat > "$TMP/terminal-mock.txt" <<'MOCK'

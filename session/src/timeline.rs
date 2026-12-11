@@ -198,9 +198,9 @@ fn collect_exec(dir: &Path, who: Option<&str>, events: &mut Vec<Event>) {
 
 /// The merged timeline, re-read only when the transcript or the ledger changed.
 ///
-/// A session is a stat + a parse per tick in the TUI, and the console polls the same way;
-/// this keeps that cheap without hiding a change. A torn read is impossible to cache
-/// wrongly because length *and* mtime are both part of the fingerprint.
+/// The console and `orbitd watch` poll the same way — a stat + a parse per tick — and this
+/// keeps that cheap without hiding a change. A torn read is impossible to cache wrongly
+/// because length *and* mtime are both part of the fingerprint.
 #[derive(Debug, Default)]
 pub struct TimelineCache {
     stamp: Option<(u64, u64, u64, u64, u64, u64)>,

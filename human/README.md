@@ -14,4 +14,4 @@ echo "use make -j4" >> human/inbox.jsonl          # say something
 touch human/../state/sessions/<id>/stop            # ask the current command to stop
 ```
 
-The console (ADR 0006) and the TUI write here. `orbitd` only reads.
+The console (ADR 0006) and `orbitd say` write here; a running `orbitd` only reads.

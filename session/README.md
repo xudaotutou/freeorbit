@@ -1,8 +1,9 @@
 # orbit-session
 
-The shared reader for a FreeOrbit session directory, used by the TUI and the console API
-(and available to any future CLI). No UI dependency: only `serde_json` and `anyhow`, so the
-console can read sessions without dragging ratatui in.
+The shared reader for a FreeOrbit session directory, used by the console API and the host's
+terminal commands `orbitd watch` and `orbitd say` (and available to any future CLI). No UI
+dependency: only `serde_json` and `anyhow`, so the console can read sessions without dragging
+a terminal toolkit in.
 
 A session is a plain directory under `$ORBIT_HOME/sessions/<id>`:
 
@@ -28,8 +29,8 @@ session.send_human("please run the tests")?;    // appends to human/inbox.jsonl
 session.request_stop()?;                        // touches stop
 ```
 
-`TimelineCache` wraps the same timeline with the `(len, mtime)` fingerprint the TUI uses, so
-a poller does not re-parse an unchanged transcript.
+`TimelineCache` wraps the same timeline with the `(len, mtime)` fingerprint the console and
+`orbitd watch` poll with, so a poller does not re-parse an unchanged transcript.
 
 ## The two rules
 

@@ -164,9 +164,9 @@ orbitd-audit verify "$ORBIT_HOME/sessions/<id>/agents/agent-1/exec.jsonl"
 ```
 
 **What it proves, and what it does not.** The transcript is what the model says happened; this
-is what the host saw happen, written by the host as the command ran, and it is what the TUI and
-the console show. The chain makes an edit visible: changing a command, removing a line or
-reordering them breaks at that line.
+is what the host saw happen, written by the host as the command ran, and it is what the
+console (and `orbitd watch`) show. The chain makes an edit visible: changing a command,
+removing a line or reordering them breaks at that line.
 
 It is **not** proof against a hostile model. The host and the model's commands share one
 container and one uid, and the file is in the session directory (which must be writable, since

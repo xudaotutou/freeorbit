@@ -9,7 +9,6 @@ host/target/aarch64-unknown-linux-musl
 kernel/_build
 kernel/.mooncakes
 gateway/_build
-tui/target
 bench
 docs
 # Only the final static binary is needed from the musl target tree, not its dependency cache.

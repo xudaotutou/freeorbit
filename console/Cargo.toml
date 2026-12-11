@@ -14,9 +14,9 @@ name = "orbitd-console"
 path = "src/main.rs"
 
 [dependencies]
-# The same session reader the TUI uses, so a session directory is parsed exactly once in
+# The same session reader the host uses, so a session directory is parsed exactly once in
 # the project. It carries no UI and no runtime, which is why the control plane can depend
-# on it without pulling wasmtime or ratatui in.
+# on it without pulling wasmtime or a terminal toolkit in.
 orbit-session = { path = "../session" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

@@ -11,7 +11,6 @@ ui/_build/
 ui/dist/
 ui/site/app.js
 ui/.mooncakes/
-tui/target/
 gateway/target/
 gateway/_build/
 gateway/orbit-llm-gateway

@@ -323,10 +323,10 @@ fn show(args: &[String]) -> Result<()> {
 
 /// `orbitd watch [<id>|--json]` — follow a session's timeline in the terminal.
 ///
-/// This is what the full-screen TUI was for, without the TUI: it needs no service, no token and
-/// no browser, so it works over SSH on a machine where only files and `orbitd` exist. It prints
-/// the existing timeline, then polls for new rows and stops when the session has finished and
-/// there is nothing left to print — so it also composes: `orbitd watch x | grep '^\$ '`.
+/// The terminal view of a session: it needs no service, no token and no browser, so it works
+/// over SSH on a machine where only files and `orbitd` exist. It prints the existing timeline,
+/// then polls for new rows and stops when the session has finished and there is nothing left
+/// to print — so it also composes: `orbitd watch x | grep '^\$ '`.
 fn watch(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "--json");
     let id = args.iter().find(|a| !a.starts_with('-')).cloned();

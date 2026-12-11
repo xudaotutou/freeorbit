@@ -28,7 +28,7 @@ pub const TOKEN_VAR: &str = "ORBIT_CONSOLE_TOKEN";
 /// Where to listen (`host:port`; the default is `127.0.0.1:18991`).
 pub const LISTEN_VAR: &str = "ORBIT_CONSOLE_LISTEN";
 
-/// The sessions root's parent, resolved exactly as the host and the TUI resolve it.
+/// The sessions root's parent, resolved exactly as the host resolves it.
 pub const HOME_VAR: &str = "ORBIT_HOME";
 
 /// Optional override for the directory holding the built UI (`ui/dist` by default).
@@ -523,7 +523,7 @@ impl Config {
     /// Read the configuration from the process environment.
     ///
     /// `$ORBIT_HOME` defaults to `./.orbit` through [`orbit_session::default_home`], so the
-    /// console, the host and the TUI agree on where sessions are without a flag.
+    /// console and the host agree on where sessions are without a flag.
     pub fn from_env() -> Result<Self> {
         let home = orbit_session::default_home();
         Self::from_source(|name| std::env::var(name).ok(), Some(home))

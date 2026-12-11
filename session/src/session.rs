@@ -231,11 +231,11 @@ pub fn human_inbox_path(session_dir: &Path) -> PathBuf {
 
 /// Where a person's words go for a session identified by id, from the *outside*.
 ///
-/// Three doors write here — the TUI, `orbitd say`, and the console API — and they used to
-/// disagree, which is worse than either choice: the console wrote `<home>/human/<id>/` (the
-/// directory a launched agent mounts read-only at `/human`) while everything else wrote
-/// `<session>/human/`. A message sent from the terminal to a console-launched session landed in
-/// a file the host never reads, and the terminal said it was delivered.
+/// Two doors write here — the console API and `orbitd say` — and they used to disagree,
+/// which is worse than either choice: the console wrote `<home>/human/<id>/` (the directory a
+/// launched agent mounts read-only at `/human`) while everything else wrote
+/// `<session>/human/`. A message sent from the terminal to a console-launched session landed
+/// in a file the host never reads, and the terminal said it was delivered.
 ///
 /// The rule, in order:
 ///

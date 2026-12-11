@@ -1,5 +1,5 @@
-//! Print a session's timeline as plain text — the same events the TUI shows and the console
-//! API will serve, with no terminal involved.
+//! Print a session's timeline as plain text — the same events the console API serves and
+//! `orbitd watch` prints, with no terminal involved.
 //!
 //! ```text
 //! cargo run --example timeline -- /path/to/.orbit/sessions/<id>

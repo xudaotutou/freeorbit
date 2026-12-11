@@ -18,7 +18,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check tui tui-test session-test gateway gateway-test run-hardened
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened
 
 all: kernel
 
@@ -97,8 +97,6 @@ host-run: host
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
-# The terminal UI: a separate crate, so ratatui never enters the runtime's dependency graph
-# and the image stays without a TUI.
 # The console UI: one static ES module, no Node, no bundler. `ui/dist/app.js` is what the
 # console service serves; `ui/site/index.html` is the page that loads it.
 ui:
@@ -113,21 +111,14 @@ ui:
 ui-check:
 	cd ui && $(MOON) check --target js
 
-tui:
-	cd tui && cargo build --release
-	@printf 'built tui/target/release/orbitd-tui\n'
-
-tui-test:
-	cd tui && cargo test --release
-
-# The shared session reader, with no UI dependency: the TUI and the console API parse a
-# session's meta, transcript and task ledger through the same crate.
+# The shared session reader, with no UI dependency: the console API and `orbitd watch` parse
+# a session's meta, transcript and task ledger through the same crate.
 session-test:
 	cd session && cargo test
 
 # The console control plane (ADR 0006): a read-mostly JSON API over the same session reader
-# the TUI uses, plus the static UI. It holds no provider key and refuses to start without
-# ORBIT_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ and tui/ builds.
+# the host uses, plus the static UI. It holds no provider key and refuses to start without
+# ORBIT_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ build.
 .PHONY: console console-test console-musl
 
 console:

@@ -1,13 +1,13 @@
 # FreeOrbit console UI
 
-The browser front end of the console control plane: a session list, a live timeline, a
-message box and a stop button, compiled from MoonBit with
+The browser front end of the console control plane: a session list (with start and delete),
+a live timeline, a message box and a stop button, compiled from MoonBit with
 [luna.mbt](https://github.com/mizchi/luna) to **one self-contained ES module**. No Node, no
 bundler, no npm in production; the console service serves two static files:
 
 ```
 ui/dist/index.html   the page shell (public: a browser cannot send a header before it loads)
-ui/dist/app.js       one ES module, no imports, ~530 KB release
+ui/dist/app.js       one ES module, no imports, ~550 KB release
 ```
 
 The page talks to the JSON API in [`console/`](../console/README.md):
@@ -17,11 +17,20 @@ The page talks to the JSON API in [`console/`](../console/README.md):
 | `GET /api/sessions` | the session list on the left |
 | `GET /api/sessions/{id}` | liveness, counters and the model's summary above the timeline |
 | `GET /api/sessions/{id}/events?since=N` | the timeline on the right; `N` is the last `seq` already shown, polled every 1.5 s |
+| `POST /api/sessions` `{"task":"…"}` | the **New session** form (start one session) |
+| `DELETE /api/sessions/{id}` | the **Delete** button (stop and forget the selected session) |
 | `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into the agent's inbox) |
 | `POST /api/sessions/{id}/stop` | the Stop button |
 
 Every request carries `Authorization: Bearer <token>`. A `401` clears the token and returns
 to the token form with *"invalid or expired token"* instead of retrying or white-screening.
+
+Starting and deleting are the two actions that can be refused by policy, and each refusal is
+shown in the console's own words rather than as a generic HTTP error: a `501` means the
+deployment is read-only (`ORBIT_LAUNCHER=none`; the New form stays open so the task can be
+edited and retried elsewhere), while `400`/`403`/`409`/`404` show the server's `{"error":…}`
+sentence. Deleting asks first: the Delete button turns into *"Confirm delete?"* and only a
+second click within 3 s sends the request (a repaint, not `window.confirm`).
 
 ## Token bootstrap
 
@@ -81,7 +90,12 @@ page notices the 401, drops the old token and asks again.
 with a stubbed `fetch` that returns the exact JSON shapes `console/src/api.rs` documents. It
 asserts the whole wiring: the no-token form, the bearer header, the rendered session list,
 selection loading `/api/sessions/{id}` and `/events`, incremental polling (`?since=`), Send
-POSTing `{"text":…}`, Stop POSTing, the 401 path, and token restore from `sessionStorage`.
+POSTing `{"text":…}`, Stop POSTing, the 401 path, token restore from `sessionStorage`, and
+the two session-management actions: New → inline form → `POST /api/sessions` (the body, the
+in-flight double-submit guard, the `201` refresh/select/"started" path, and the `501`
+read-only and `409` refusals shown verbatim with the form kept open), and Delete → the 3 s
+"Confirm delete?" step → one `DELETE` → row removed / detail cleared / polling stopped, plus
+the `409` refusal leaving the list untouched and the 401 path for both actions.
 
 ```sh
 # from the repository root, after building ui/dist

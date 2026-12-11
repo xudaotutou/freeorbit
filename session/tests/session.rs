@@ -1,5 +1,5 @@
 //! Integration tests for the shared session reader: everything goes through the public API,
-//! the way the TUI and the console API will use it.
+//! the way the console API and `orbitd watch` will use it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};

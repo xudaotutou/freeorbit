@@ -89,7 +89,7 @@ export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 | `ORBIT_AUDIT_FILE` | `$ORBIT_HOME/audit/usage.jsonl` | The gateway's usage ledger the spend quota reads. Lines without an `owner` field are skipped. |
 | `ORBIT_RETENTION_DAYS` | `0` (never prune) | Prune disposable `$ORBIT_HOME/ephemeral/<session>` workspace copies whose newest modification is older than this, once at startup and every 6 hours. Session records are never pruned. |
 | `ORBIT_CONSOLE_LISTEN` | `127.0.0.1:18991` | Socket address to bind (`host:port`, literal IP; not a hostname). `header` mode requires a loopback address. |
-| `ORBIT_HOME` | `./.orbit` | Sessions live at `$ORBIT_HOME/sessions/<id>`, the same rule the host and the TUI use. The launch record is `$ORBIT_HOME/launches.jsonl`. |
+| `ORBIT_HOME` | `./.orbit` | Sessions live at `$ORBIT_HOME/sessions/<id>`, the same rule the host and `orbitd watch` use. The launch record is `$ORBIT_HOME/launches.jsonl`. |
 | `ORBIT_UI_DIST` | `ui/dist` | Where the built static UI lives, if it exists. |
 | `ORBIT_LAUNCHER` | `none` | `none` (read-only: start/stop answer 501), `local` (one container pair per session via a runtime) or `k8s` (one Pod per session via `kubectl`). An unknown value refuses startup. |
 | `ORBIT_LAUNCHER_CMD` | `podman` (`kubectl` for `k8s`) | The command the backend executes: a container runtime for `local`, `kubectl` for `k8s`. An absolute path or a name on `PATH`; a wrapper script works. `k8s` fails startup if it is not executable. |
@@ -598,7 +598,7 @@ with the file name in it.
 
 ## Building and testing
 
-The independent target directory keeps this crate out of `host/`'s and `tui/`'s builds:
+The independent target directory keeps this crate out of `host/`'s build:
 
 ```sh
 cd console
@@ -648,8 +648,8 @@ linker.
   Pod manifest to `kubectl`'s stdin. There is no container SDK, no Kubernetes client library,
   no runtime socket client and no new crate.
 - **orbit-session (path)** — the shared session reader. Depending on it, rather than parsing
-  again, is the point: the TUI and the console cannot drift. No UI or runtime dependency comes
-  with it.
+  again, is the point: the console and the host's terminal commands cannot drift. No UI or
+  runtime dependency comes with it.
 - **serde / serde_json** — request bodies and JSON responses, the launch record, the console
   audit and the JWT claims.
 - **sha2** — SHA-256 for HS256 verification in `src/jwt.rs`. It is the same pure-Rust

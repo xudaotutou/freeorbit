@@ -124,7 +124,8 @@ Knobs, all environment variables on the `up` line:
   ```
 
   The same volume can be mounted on the host and read with
-  `orbitd-tui --home <mount>`, or copied out with a throwaway container.
+  `ORBIT_HOME=<mount> orbitd sessions` (or followed with `orbitd watch`), or copied out with a
+  throwaway container.
 
 ## Kubernetes: one session, one Pod
 
@@ -133,8 +134,8 @@ is exactly what the gateway arrangement needs.
 
 ```bash
 # 1. make the image reachable by the cluster
-docker tag freeorbit:dev registry.example.com/freeorbit:0.13.0
-docker push registry.example.com/freeorbit:0.13.0
+docker tag freeorbit:dev registry.example.com/freeorbit:0.14.0
+docker push registry.example.com/freeorbit:0.14.0
 #    or, with kind:
 #    kind load docker-image freeorbit:dev
 #    then edit both `image:` lines in deploy/kubernetes.yaml

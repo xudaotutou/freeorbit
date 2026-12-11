@@ -58,6 +58,16 @@ jobs:
       - name: Run every offline check
         run: make check
 
+      # The browser UI is not in `make check` (it needs the MoonBit toolchain and Network to
+      # resolve its pre-1.0 dependencies), but a broken bundle is still a broken product.
+      - name: The console UI compiles
+        run: make ui-check
+
+      - name: The console UI's logic holds
+        run: |
+          npm install --prefix /tmp/domtest jsdom
+          node ui/test/wire.test.mjs
+
       - name: Audit the components' imports
         run: make check-imports
 
