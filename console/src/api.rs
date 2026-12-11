@@ -14,9 +14,10 @@
 //! That is why the `/sessions` list reports what the files claim and the README says so.
 //!
 //! Starting a session is behind the [`crate::launcher::Launcher`] seam and is a 501 unless the
-//! deployment opted in (`ORBIT_LAUNCHER=local`). Stopping is allowed only for a session this
-//! console started, proved by its own append-only launch record, and the container names are
-//! rebuilt from the validated id rather than read out of that file.
+//! deployment opted in (`ORBIT_LAUNCHER=local` or `k8s`). Stopping is allowed only for a
+//! session this console started, proved by its own append-only launch record; the object
+//! names (containers or a Pod) are rebuilt from the validated id and the recorded backend,
+//! never read out of that file.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -214,7 +215,9 @@ pub async fn delete_session(
         )));
     };
 
-    let handle = launcher::handle_for_session(&id)
+    // Rebuild the handle for the backend that recorded the launch: a Kubernetes session's
+    // object is a Pod, a local session's is a container pair. The names come from the id.
+    let handle = launcher::handle_for_backend(&id, &record.backend)
         .map_err(|error| ApiError::bad_request(format!("could not build a handle: {error:#}")))?;
     state
         .launcher
@@ -233,8 +236,9 @@ pub async fn delete_session(
 fn no_launcher_message() -> String {
     format!(
         "{NOOP_REFUSAL}: {LAUNCHER_VAR}=none is the read-only default. Restart the console \
-         with ORBIT_LAUNCHER=local (and a container runtime it may call) to enable starting \
-         sessions. Everything else on this API keeps working."
+         with ORBIT_LAUNCHER=local (and a container runtime it may call) or \
+         ORBIT_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. \
+         Everything else on this API keeps working."
     )
 }
 

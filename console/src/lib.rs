@@ -18,11 +18,12 @@
 //!   started this session" must not be answerable from a model-writable file (ADR 0006).
 //! - **Starting a session is a deliberate, pluggable operation.** A read-only deployment gets
 //!   [`launcher::NoopLauncher`] and answers 501 to a start; a deployment that opted in gets
-//!   [`launcher::LocalLauncher`], which starts one agent container and one gateway container
-//!   per session through the operator's own container runtime. The API names no runtime, so a
-//!   future Kubernetes backend is a new implementation of [`launcher::Launcher`] and nothing
-//!   else. The gateway's provider key is read only to hand it to the gateway container; the
-//!   agent container never receives it and no key is ever put on a command line.
+//!   [`launcher::LocalLauncher`] (one agent container and one gateway container per session
+//!   through the operator's container runtime) or [`launcher::K8sLauncher`] (one Pod per
+//!   session through the operator's `kubectl`). The API names no runtime. The gateway's
+//!   provider key reaches the gateway container only — an environment variable or a Secret
+//!   reference for Kubernetes, the runtime's own environment for podman — and the agent
+//!   container never receives it.
 //!
 //! Layout:
 //!
@@ -77,9 +78,14 @@ impl std::fmt::Debug for AppState {
 }
 
 impl AppState {
-    pub fn new(config: Config) -> Self {
-        let launcher = launcher::from_config(&config);
-        Self { config, launcher }
+    /// Build the shared state, including the configured launcher.
+    ///
+    /// Fallible because a launcher backend may have startup checks of its own: the
+    /// Kubernetes backend refuses to come up without a usable `kubectl`, so a misconfigured
+    /// deployment fails here instead of answering 500 to the first `POST /api/sessions`.
+    pub fn new(config: Config) -> anyhow::Result<Self> {
+        let launcher = launcher::from_config(&config)?;
+        Ok(Self { config, launcher })
     }
 }
 

@@ -6,9 +6,10 @@
 //! failure with instructions rather than a warning or a generated default.
 //!
 //! Nothing here reads a provider credential. This module parses only the *path* of the file a
-//! configured launcher hands to a session's gateway container ([`PROVIDER_KEY_FILE_VAR`]); the
-//! contents are read at launch time by `launcher::LocalLauncher`, are never logged or written,
-//! and never reach the agent container (ADR 0006: the gateway is the only holder).
+//! configured launcher hands to a session's gateway container ([`PROVIDER_KEY_FILE_VAR`]) and
+//! the *name* of a Secret ([`LAUNCHER_KEY_SECRET_VAR`]); the contents are read at launch time
+//! by `launcher::LocalLauncher` / `launcher::K8sLauncher`, are never logged or written, and
+//! never reach the agent container (ADR 0006: the gateway is the only holder).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -355,8 +356,8 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
     let provider_key_file = non_empty(get(PROVIDER_KEY_FILE_VAR)).map(PathBuf::from);
     let key_secret = non_empty(get(LAUNCHER_KEY_SECRET_VAR));
     let namespace = non_empty(get(LAUNCHER_NAMESPACE_VAR));
-    let image_pull_policy = non_empty(get(LAUNCHER_PULL_POLICY_VAR))
-        .unwrap_or_else(|| DEFAULT_PULL_POLICY.to_string());
+    let image_pull_policy =
+        non_empty(get(LAUNCHER_PULL_POLICY_VAR)).unwrap_or_else(|| DEFAULT_PULL_POLICY.to_string());
     let cpu_request =
         non_empty(get(LAUNCHER_CPU_REQUEST_VAR)).unwrap_or_else(|| DEFAULT_CPU_REQUEST.to_string());
     let cpu_limit =

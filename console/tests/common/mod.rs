@@ -182,7 +182,8 @@ impl TestServer {
             ui_dist: ui_dist.unwrap_or_else(|| fixture.ui_dist()),
             launcher,
         };
-        let state = Arc::new(AppState::new(config));
+        let state =
+            Arc::new(AppState::new(config).expect("the test launcher configuration is valid"));
         let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
 
         let thread = std::thread::spawn(move || {

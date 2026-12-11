@@ -19,10 +19,13 @@ mod common;
 use std::path::PathBuf;
 
 use common::{delete, post_json, Fixture, TestServer, TOKEN};
-use orbit_console::config::{LauncherBackend, LauncherSettings};
+use orbit_console::config::{Config, LauncherBackend, LauncherSettings};
 use orbit_console::ids::validate_session_id;
 use orbit_console::launcher::{
-    handle_for_session, Launcher, LocalLauncher, SessionStatus, LAUNCHES_FILE,
+    from_config, handle_for_backend, handle_for_session, pod_name, read_launch,
+    session_label_value, K8sLauncher, Launcher, LocalLauncher, SessionStatus, APP_NAME_LABEL,
+    BACKEND_K8S, GATEWAY_CONTAINER, KEY_SECRET_FIELD, LAUNCHES_FILE, MANAGED_BY_LABEL,
+    SESSION_LABEL,
 };
 use serde_json::{json, Value};
 
@@ -131,6 +134,8 @@ esac
             command: self.command.display().to_string(),
             image: "freeorbit:test".to_string(),
             provider_key_file: Some(self.key_file.clone()),
+            namespace: Some("freeorbit".to_string()),
+            ..LauncherSettings::default()
         }
     }
 
@@ -625,4 +630,844 @@ fn the_launch_record_is_readable_and_shaped_as_documented() {
     assert_eq!(record.containers, containers(&started));
     assert!(record.ts > 0);
     assert_eq!(read_launch(fixture.home(), "never-started").unwrap(), None);
+}
+
+// =========================================================================================
+// K8sLauncher: one Pod per session through a fake `kubectl`
+// =========================================================================================
+//
+// The backend runs `kubectl` as a child process, so the fake is a shell script on
+// `ORBIT_LAUNCHER_CMD`: it records every argv, every stdin and whether the gateway key was
+// in its own environment, then answers `create`, `get` and `delete` from marker files. No
+// cluster is needed to prove the manifest shape, the key's single home, the label rule or the
+// phase mapping.
+
+/// One recorded `kubectl` invocation.
+#[derive(Debug, Clone)]
+struct KubectlCall {
+    number: usize,
+    args: Vec<String>,
+    /// Whether the fake `kubectl` saw the gateway key in its own environment. It must never.
+    key_in_env: bool,
+}
+
+impl KubectlCall {
+    fn subcommand(&self) -> &str {
+        self.args
+            .iter()
+            .find(|arg| matches!(arg.as_str(), "create" | "get" | "delete"))
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    fn has_arg(&self, arg: &str) -> bool {
+        self.args.iter().any(|value| value == arg)
+    }
+}
+
+/// A fake `kubectl` that records calls + stdin and answers deterministically.
+struct FakeKubectl {
+    command: PathBuf,
+    state: PathBuf,
+    log: PathBuf,
+    key_file: PathBuf,
+}
+
+impl FakeKubectl {
+    fn install(fixture: &Fixture) -> Self {
+        let root = fixture.home().join("fake-kubectl");
+        let bin = root.join("bin");
+        let state = root.join("state");
+        std::fs::create_dir_all(&bin).expect("create fake kubectl bin");
+        std::fs::create_dir_all(&state).expect("create fake kubectl state");
+        let log = root.join("invocations.log");
+        let command = bin.join("kubectl");
+        let key_file = fixture.home().join("provider.key");
+
+        // Braces are doubled for `format!`; `{log}`/`{state}` are the only placeholders.
+        let script = format!(
+            r#"#!/bin/sh
+state='{state}'
+log='{log}'
+n=0
+if [ -f "$state/count" ]; then n=$(cat "$state/count"); fi
+n=$((n + 1))
+printf '%s\n' "$n" > "$state/count"
+{{
+  printf 'INVOCATION %s\n' "$n"
+  for arg in "$@"; do printf 'ARG %s\n' "$arg"; done
+  if [ -n "${{ORBIT_API_KEY+x}}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
+  printf 'END\n'
+}} >> "$log"
+cat > "$state/stdin.$n"
+sub=
+for arg in "$@"; do
+  case "$arg" in create|get|delete) sub=$arg; break ;; esac
+done
+case "$sub" in
+  create)
+    if [ -f "$state/create-fails" ]; then
+      printf 'error: error validating "STDIN": the Pod is invalid\n' >&2
+      exit 1
+    fi
+    printf 'pod/freeorbit-created\n'
+    exit 0 ;;
+  get)
+    if [ -f "$state/get-fails" ]; then
+      printf 'Error from server (Forbidden): pods is forbidden\n' >&2
+      exit 1
+    fi
+    if [ -f "$state/pod.json" ]; then cat "$state/pod.json"; exit 0; fi
+    printf 'Error from server (NotFound): pods "freeorbit-x" not found\n' >&2
+    exit 1 ;;
+  delete)
+    if [ -f "$state/delete-fails" ]; then
+      printf 'Error from server (Forbidden): pods is forbidden\n' >&2
+      exit 1
+    fi
+    printf 'pod deleted\n'
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+"#,
+            state = state.display(),
+            log = log.display(),
+        );
+        std::fs::write(&command, script).expect("write the fake kubectl script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755))
+                .expect("make the fake kubectl executable");
+        }
+        Self {
+            command,
+            state,
+            log,
+            key_file,
+        }
+    }
+
+    fn write_key(&self) -> &'static str {
+        std::fs::write(&self.key_file, format!("{KEY}\n")).expect("write the fake key file");
+        KEY
+    }
+
+    /// Settings for a `k8s` launcher that inlines the key file.
+    fn settings(&self) -> LauncherSettings {
+        LauncherSettings {
+            backend: LauncherBackend::K8s,
+            command: self.command.display().to_string(),
+            image: "freeorbit:test".to_string(),
+            provider_key_file: Some(self.key_file.clone()),
+            namespace: Some("freeorbit".to_string()),
+            ..LauncherSettings::default()
+        }
+    }
+
+    /// Settings for a `k8s` launcher that references an existing Secret instead.
+    fn secret_settings(&self, secret: &str) -> LauncherSettings {
+        LauncherSettings {
+            key_secret: Some(secret.to_string()),
+            ..self.settings()
+        }
+    }
+
+    fn launcher(&self, fixture: &Fixture) -> K8sLauncher {
+        K8sLauncher::new(self.settings(), fixture.home().to_path_buf())
+            .expect("a valid fake kubectl configuration")
+    }
+
+    fn calls(&self) -> Vec<KubectlCall> {
+        let Ok(text) = std::fs::read_to_string(&self.log) else {
+            return Vec::new();
+        };
+        let mut calls = Vec::new();
+        let mut current: Option<KubectlCall> = None;
+        for line in text.lines() {
+            if let Some(number) = line.strip_prefix("INVOCATION ") {
+                current = Some(KubectlCall {
+                    number: number.parse().expect("an invocation number"),
+                    args: Vec::new(),
+                    key_in_env: false,
+                });
+            } else if line == "END" {
+                if let Some(call) = current.take() {
+                    calls.push(call);
+                }
+            } else if let Some(call) = current.as_mut() {
+                if let Some(arg) = line.strip_prefix("ARG ") {
+                    call.args.push(arg.to_string());
+                } else if line == "ENV key=present" {
+                    call.key_in_env = true;
+                }
+            }
+        }
+        calls
+    }
+
+    fn calls_with(&self, subcommand: &str) -> Vec<KubectlCall> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.subcommand() == subcommand)
+            .collect()
+    }
+
+    /// The bytes `kubectl` read on stdin for invocation `number`.
+    fn stdin(&self, number: usize) -> String {
+        std::fs::read_to_string(self.state.join(format!("stdin.{number}"))).unwrap_or_default()
+    }
+
+    /// The Pod manifest the single `create` call received.
+    fn manifest(&self) -> Value {
+        let creates = self.calls_with("create");
+        assert_eq!(creates.len(), 1, "exactly one create: {:?}", self.calls());
+        serde_json::from_str(&self.stdin(creates[0].number)).unwrap_or_else(|error| {
+            panic!(
+                "the create stdin must be JSON ({error}): {}",
+                self.stdin(creates[0].number)
+            )
+        })
+    }
+
+    fn write_pod(&self, session: &str, phase: &str, exit: Option<i32>, managed: bool) {
+        let name = pod_name(session).expect("a valid pod name");
+        let labels = if managed {
+            json!({
+                APP_NAME_LABEL: "freeorbit",
+                MANAGED_BY_LABEL: "console",
+                SESSION_LABEL: session_label_value(session).expect("a label value"),
+            })
+        } else {
+            // Some other controller's Pod: same app, no ownership labels.
+            json!({ "app": "somebody-else" })
+        };
+        let mut status = json!({ "phase": phase });
+        if let Some(code) = exit {
+            status["containerStatuses"] = json!([{
+                "name": "agent",
+                "state": { "terminated": { "exitCode": code } },
+            }]);
+        }
+        let pod = json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": { "name": name, "labels": labels },
+            "status": status,
+        });
+        std::fs::write(self.state.join("pod.json"), pod.to_string()).expect("write the fake Pod");
+    }
+
+    fn clear_pod(&self) {
+        let _ = std::fs::remove_file(self.state.join("pod.json"));
+    }
+
+    fn set_flag(&self, name: &str) {
+        std::fs::write(self.state.join(name), "").expect("write a marker");
+    }
+}
+
+// --- manifest helpers ---------------------------------------------------------------------
+
+/// The containers array of a Pod manifest.
+fn pod_containers(manifest: &Value) -> &Vec<Value> {
+    manifest["spec"]["containers"]
+        .as_array()
+        .expect("the Pod has a containers array")
+}
+
+fn container<'a>(manifest: &'a Value, name: &str) -> &'a Value {
+    pod_containers(manifest)
+        .iter()
+        .find(|container| container["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("no {name} container in {manifest}"))
+}
+
+fn env_entry<'a>(container: &'a Value, name: &str) -> Option<&'a Value> {
+    container["env"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some(name))
+}
+
+fn env_value(container: &Value, name: &str) -> Option<String> {
+    env_entry(container, name)
+        .and_then(|entry| entry["value"].as_str())
+        .map(str::to_string)
+}
+
+fn volume_names(manifest: &Value) -> Vec<String> {
+    manifest["spec"]["volumes"]
+        .as_array()
+        .expect("volumes")
+        .iter()
+        .map(|volume| volume["name"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// DNS-1123 label: lowercase alphanumerics and `-`, alphanumeric ends, at most 63 chars.
+fn is_dns1123_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A `Config` built from a variable table, for the startup tests.
+fn config_from(vars: &[(&str, &str)]) -> orbit_console::config::Config {
+    let owned: Vec<(String, String)> = vars
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    Config::from_source(
+        move |name| {
+            owned
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        },
+        None,
+    )
+    .expect("the test configuration is valid")
+}
+
+fn assert_container_hardened(container: &Value) {
+    let security = &container["securityContext"];
+    assert_eq!(
+        security["allowPrivilegeEscalation"],
+        json!(false),
+        "{container}"
+    );
+    assert_eq!(
+        security["readOnlyRootFilesystem"],
+        json!(true),
+        "{container}"
+    );
+    assert_eq!(security["runAsNonRoot"], json!(true), "{container}");
+    assert_eq!(security["runAsUser"], json!(1000), "{container}");
+    assert_eq!(
+        security["capabilities"]["drop"],
+        json!(["ALL"]),
+        "{container}"
+    );
+    assert_eq!(
+        security["seccompProfile"]["type"],
+        json!("RuntimeDefault"),
+        "{container}"
+    );
+}
+
+// --- tests --------------------------------------------------------------------------------
+
+#[test]
+fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
+    let fixture = Fixture::new("k8s-start");
+    let fake = FakeKubectl::install(&fixture);
+    let key = fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    let response = start_session(&server, r#"{"task":"tidy the build","model":"test-model"}"#);
+    assert_eq!(response.status, 201, "body: {}", response.body);
+    let id = session_id(&response);
+    validate_session_id(&id).unwrap_or_else(|error| panic!("{id:?} is invalid: {error}"));
+    assert_eq!(response.json()["backend"], json!(BACKEND_K8S));
+
+    let pod = pod_name(&id).expect("a valid Pod name");
+    assert_eq!(containers(&response), vec![pod.clone()]);
+    assert!(pod.starts_with("freeorbit-"), "{pod}");
+    assert!(is_dns1123_label(&pod), "{pod:?} must be a DNS-1123 label");
+
+    // One `kubectl create -f -`, with the manifest on stdin only.
+    let creates = fake.calls_with("create");
+    assert_eq!(creates.len(), 1, "one create: {:?}", fake.calls());
+    assert!(creates[0].has_arg("-f"), "{:?}", creates[0].args);
+    assert!(creates[0].has_arg("-"), "{:?}", creates[0].args);
+    assert_eq!(
+        &creates[0].args[..2],
+        &["--namespace".to_string(), "freeorbit".to_string()],
+        "the configured namespace prefixes every kubectl call: {:?}",
+        creates[0].args
+    );
+
+    let manifest = fake.manifest();
+    assert_eq!(manifest["apiVersion"], json!("v1"));
+    assert_eq!(manifest["kind"], json!("Pod"));
+    assert_eq!(manifest["metadata"]["name"], json!(pod));
+    assert_eq!(
+        manifest["metadata"]["labels"][APP_NAME_LABEL],
+        json!("freeorbit")
+    );
+    assert_eq!(
+        manifest["metadata"]["labels"][MANAGED_BY_LABEL],
+        json!("console")
+    );
+    assert_eq!(
+        manifest["metadata"]["labels"][SESSION_LABEL],
+        json!(session_label_value(&id).unwrap())
+    );
+
+    // Pod shape: one-shot, shared network namespace, no process namespace, no API token.
+    let spec = &manifest["spec"];
+    assert_eq!(spec["restartPolicy"], json!("Never"));
+    assert_eq!(spec["shareProcessNamespace"], json!(false));
+    assert_eq!(spec["automountServiceAccountToken"], json!(false));
+    assert_eq!(spec["securityContext"]["runAsNonRoot"], json!(true));
+    assert_eq!(spec["securityContext"]["runAsUser"], json!(1000));
+    assert_eq!(spec["securityContext"]["fsGroup"], json!(1000));
+    assert_eq!(
+        spec["securityContext"]["seccompProfile"]["type"],
+        json!("RuntimeDefault")
+    );
+    assert_eq!(pod_containers(&manifest).len(), 2, "agent + gateway");
+
+    // The agent container: the runtime invocation, no key, its own resources.
+    let agent = container(&manifest, "agent");
+    assert_eq!(agent["image"], json!("freeorbit:test"));
+    assert_eq!(agent["imagePullPolicy"], json!("IfNotPresent"));
+    assert_eq!(
+        agent["command"],
+        json!(["orbitd", "run", "--session", id, "tidy the build"]),
+        "the agent command is exactly the runtime invocation"
+    );
+    assert_eq!(agent["env"][0]["name"], json!("ORBIT_LLM_PROXY"));
+    assert_eq!(env_value(agent, "ORBIT_HOME").as_deref(), Some("/state"));
+    assert_eq!(env_value(agent, "ORBIT_WORKDIR").as_deref(), Some("/work"));
+    assert_eq!(
+        env_value(agent, "ORBIT_MODEL").as_deref(),
+        Some("test-model")
+    );
+    assert_eq!(
+        env_value(agent, "ORBIT_API_BASE").as_deref(),
+        Some("http://127.0.0.1:18990/v1")
+    );
+    assert!(
+        env_entry(agent, "ORBIT_API_KEY").is_none(),
+        "the agent container must have no key variable: {agent}"
+    );
+    assert!(
+        !agent.to_string().contains(key),
+        "the key's value must not appear anywhere in the agent container"
+    );
+    assert_eq!(agent["resources"]["requests"]["cpu"], json!("250m"));
+    assert_eq!(agent["resources"]["limits"]["memory"], json!("2Gi"));
+    assert_container_hardened(agent);
+
+    // The gateway container: the same image, the key, and nothing of the agent's mounts.
+    let gateway = container(&manifest, GATEWAY_CONTAINER);
+    assert_eq!(gateway["image"], json!("freeorbit:test"));
+    assert_eq!(
+        gateway["command"],
+        json!(["/usr/local/bin/orbit-llm-gateway"])
+    );
+    assert_eq!(
+        env_value(gateway, "ORBIT_API_KEY").as_deref(),
+        Some(key),
+        "the gateway is the key's only home in the Pod"
+    );
+    assert!(env_entry(gateway, "ORBIT_API_KEY").unwrap()["valueFrom"].is_null());
+    assert_eq!(
+        env_value(gateway, "ORBIT_GATEWAY_LISTEN").as_deref(),
+        Some("127.0.0.1:18990")
+    );
+    assert_eq!(
+        env_value(gateway, "ORBIT_GATEWAY_EXIT_FILE").as_deref(),
+        Some("/session/agent.done")
+    );
+    assert_eq!(
+        env_value(gateway, "ORBIT_AUDIT_FILE").as_deref(),
+        Some("/audit/usage.jsonl")
+    );
+    assert_container_hardened(gateway);
+
+    // Volumes: workspace and state are separate, and skills/mcp are read-only mounts.
+    let volumes = volume_names(&manifest);
+    for name in [
+        "workspace",
+        "state",
+        "tmp",
+        "session",
+        "audit",
+        "skills",
+        "mcp",
+    ] {
+        assert!(
+            volumes.contains(&name.to_string()),
+            "no {name} volume: {volumes:?}"
+        );
+    }
+    let agent_mounts = agent["volumeMounts"].as_array().unwrap();
+    assert!(agent_mounts
+        .iter()
+        .any(|mount| mount["name"] == json!("state") && mount["mountPath"] == json!("/state")));
+    assert!(agent_mounts
+        .iter()
+        .any(|mount| mount["name"] == json!("workspace") && mount["mountPath"] == json!("/work")));
+    assert!(agent_mounts
+        .iter()
+        .any(|mount| mount["name"] == json!("skills") && mount["readOnly"] == json!(true)));
+    assert!(agent_mounts
+        .iter()
+        .any(|mount| mount["name"] == json!("mcp") && mount["readOnly"] == json!(true)));
+    // The key's container never mounts the workspace or the state volume.
+    let gateway_mount_names: Vec<&str> = gateway["volumeMounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mount| mount["name"].as_str().unwrap_or(""))
+        .collect();
+    assert!(
+        !gateway_mount_names.contains(&"workspace"),
+        "{gateway_mount_names:?}"
+    );
+    assert!(
+        !gateway_mount_names.contains(&"state"),
+        "{gateway_mount_names:?}"
+    );
+
+    // The key never reaches a command line or kubectl's environment.
+    for call in fake.calls() {
+        assert!(
+            !call.args.iter().any(|arg| arg.contains(key)),
+            "the key must never be in kubectl's argv: {call:?}"
+        );
+        assert!(
+            !call.key_in_env,
+            "kubectl's environment must not carry the key: {call:?}"
+        );
+        assert!(
+            !fake.stdin(call.number).contains(key) || call.subcommand() == "create",
+            "only the create manifest may carry the key: {call:?}"
+        );
+    }
+    // The manifest is on stdin; no other call gets the key.
+    for call in fake
+        .calls_with("get")
+        .iter()
+        .chain(fake.calls_with("delete").iter())
+    {
+        assert!(!fake.stdin(call.number).contains(key), "{call:?}");
+    }
+
+    // The launch record shares launches.jsonl with the local backend and names the Pod.
+    let record = read_launch(fixture.home(), &id)
+        .expect("readable launch record")
+        .expect("the launch was recorded");
+    assert_eq!(record.backend, BACKEND_K8S);
+    assert_eq!(record.task, "tidy the build");
+    assert_eq!(record.containers, vec![pod]);
+}
+
+#[test]
+fn k8s_start_prefers_an_existing_secret_over_inlining_the_key_file() {
+    let fixture = Fixture::new("k8s-secret");
+    let fake = FakeKubectl::install(&fixture);
+    // Both sources configured: the Secret reference must win, and the key must never be read
+    // into the manifest.
+    let key = fake.write_key();
+    let settings = LauncherSettings {
+        provider_key_file: Some(fake.key_file.clone()),
+        ..fake.secret_settings("freeorbit-credentials")
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+
+    let response = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(response.status, 201, "body: {}", response.body);
+    let manifest = fake.manifest();
+    let gateway = container(&manifest, GATEWAY_CONTAINER);
+    let entry = env_entry(gateway, "ORBIT_API_KEY").expect("the gateway names the key");
+    assert_eq!(
+        entry["valueFrom"]["secretKeyRef"]["name"],
+        json!("freeorbit-credentials")
+    );
+    assert_eq!(
+        entry["valueFrom"]["secretKeyRef"]["key"],
+        json!(KEY_SECRET_FIELD)
+    );
+    assert!(
+        entry["value"].is_null(),
+        "no inline value when a Secret is used"
+    );
+    assert!(
+        !manifest.to_string().contains(key),
+        "the console must not read the key file when a Secret is configured"
+    );
+    // The agent still has no key variable at all.
+    assert!(env_entry(container(&manifest, "agent"), "ORBIT_API_KEY").is_none());
+}
+
+#[tokio::test]
+async fn k8s_status_maps_pod_phases_to_the_console_vocabulary() {
+    let fixture = Fixture::new("k8s-status");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let launcher = fake.launcher(&fixture);
+    let handle = handle_for_backend("status-check", BACKEND_K8S).expect("a k8s handle");
+
+    fake.write_pod("status-check", "Running", None, true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Running
+    );
+
+    // Pending is accepted, not unknown: the session has not ended, the image may be pulling.
+    fake.write_pod("status-check", "Pending", None, true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Running
+    );
+
+    fake.write_pod("status-check", "Succeeded", Some(0), true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Exited { code: 0 }
+    );
+
+    fake.write_pod("status-check", "Failed", Some(1), true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Exited { code: 1 }
+    );
+
+    // A phase without a container status still ends the session; the fallback is 0/1.
+    fake.write_pod("status-check", "Succeeded", None, true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Exited { code: 0 }
+    );
+    fake.write_pod("status-check", "Failed", None, true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Exited { code: 1 }
+    );
+
+    // A phase this console does not understand is Unknown, never a guess.
+    fake.write_pod("status-check", "SomethingNew", None, true);
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Unknown
+    );
+
+    // A Pod that is gone is Unknown: there is nothing left to report.
+    fake.clear_pod();
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Unknown
+    );
+}
+
+#[tokio::test]
+async fn k8s_status_refuses_a_pod_without_the_console_labels() {
+    let fixture = Fixture::new("k8s-status-foreign");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let launcher = fake.launcher(&fixture);
+    let handle = handle_for_backend("someone-elses", BACKEND_K8S).expect("a k8s handle");
+
+    fake.write_pod("someone-elses", "Running", None, false);
+    let error = launcher
+        .status(&handle)
+        .await
+        .expect_err("a Pod without the console's labels is not ours to read")
+        .to_string();
+    assert!(
+        error.contains("labels") || error.contains("another controller"),
+        "the refusal must say why: {error}"
+    );
+}
+
+#[tokio::test]
+async fn k8s_stop_deletes_the_pod_after_verifying_labels_and_is_idempotent() {
+    let fixture = Fixture::new("k8s-stop");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let launcher = fake.launcher(&fixture);
+    let handle = handle_for_backend("stop-check", BACKEND_K8S).expect("a k8s handle");
+    let pod = pod_name("stop-check").unwrap();
+
+    fake.write_pod("stop-check", "Running", None, true);
+    launcher
+        .stop(&handle)
+        .await
+        .expect("the Pod is ours to stop");
+
+    let gets = fake.calls_with("get");
+    let deletes = fake.calls_with("delete");
+    assert_eq!(
+        gets.len(),
+        1,
+        "the label check reads the Pod first: {:?}",
+        fake.calls()
+    );
+    assert_eq!(deletes.len(), 1, "{:?}", fake.calls());
+    let delete = &deletes[0];
+    assert!(delete.has_arg("delete"), "{:?}", delete.args);
+    assert!(delete.has_arg("pod"), "{:?}", delete.args);
+    assert!(delete.has_arg(&pod), "{:?}", delete.args);
+    assert!(delete.has_arg("--grace-period=5"), "{:?}", delete.args);
+    assert!(
+        gets[0].number < delete.number,
+        "labels are verified before the delete: {:?}",
+        fake.calls()
+    );
+
+    // A Pod already gone is not an error: the caller's outcome already holds.
+    fake.clear_pod();
+    launcher
+        .stop(&handle)
+        .await
+        .expect("stopping twice is fine");
+    assert_eq!(
+        fake.calls_with("delete").len(),
+        1,
+        "no delete for a Pod that does not exist"
+    );
+}
+
+#[tokio::test]
+async fn k8s_stop_refuses_a_pod_without_the_console_labels() {
+    let fixture = Fixture::new("k8s-stop-foreign");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let launcher = fake.launcher(&fixture);
+    let handle = handle_for_backend("foreign", BACKEND_K8S).expect("a k8s handle");
+
+    fake.write_pod("foreign", "Running", None, false);
+    let error = launcher
+        .stop(&handle)
+        .await
+        .expect_err("a Pod another controller owns must not be deleted")
+        .to_string();
+    assert!(
+        error.contains("labels") || error.contains("another controller"),
+        "the refusal must say why: {error}"
+    );
+    assert!(
+        fake.calls_with("delete").is_empty(),
+        "a refused stop must not delete anything: {:?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn k8s_delete_route_uses_the_recorded_backend_to_stop_the_pod() {
+    let fixture = Fixture::new("k8s-delete");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    let started = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+    let pod = pod_name(&id).unwrap();
+    // The Pod exists in the cluster (the fake answers `get` from this file).
+    fake.write_pod(&id, "Running", None, true);
+
+    let response = delete(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(response.json()["backend"], json!(BACKEND_K8S));
+    assert_eq!(response.json()["stopped"], json!([pod]));
+    let deletes = fake.calls_with("delete");
+    assert_eq!(deletes.len(), 1, "{:?}", fake.calls());
+    assert!(deletes[0].has_arg(&pod), "{:?}", deletes[0].args);
+
+    // The record survives the stop, as for the local backend.
+    assert!(read_launch(fixture.home(), &id).unwrap().is_some());
+}
+
+#[test]
+fn k8s_launch_failure_writes_no_record() {
+    let fixture = Fixture::new("k8s-create-fails");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    fake.set_flag("create-fails");
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    let response = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(response.status, 500, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        error.contains("could not create Pod"),
+        "the error must say the create failed: {error}"
+    );
+    assert!(
+        !fixture.home().join(LAUNCHES_FILE).exists(),
+        "a failed start must not be recorded as a launch"
+    );
+    assert_eq!(fake.calls_with("create").len(), 1, "{:?}", fake.calls());
+}
+
+#[test]
+fn k8s_without_a_kubectl_fails_at_startup_not_at_the_first_launch() {
+    let config = config_from(&[
+        ("ORBIT_CONSOLE_TOKEN", "t"),
+        ("ORBIT_LAUNCHER", "k8s"),
+        ("ORBIT_LAUNCHER_CMD", "/nonexistent/kubectl"),
+        ("ORBIT_PROVIDER_KEY_FILE", "/nonexistent/provider-key"),
+    ]);
+    let error = match from_config(&config) {
+        Ok(_) => panic!("a k8s launcher without kubectl must not be built"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("kubectl"), "{error}");
+    assert!(error.contains("ORBIT_LAUNCHER_CMD"), "{error}");
+
+    // `AppState::new` is what the binary calls before binding, so startup fails too.
+    assert!(orbit_console::AppState::new(config).is_err());
+
+    // And a k8s config with no key source is refused by config parsing already.
+    let error = Config::from_source(
+        |name| match name {
+            "ORBIT_CONSOLE_TOKEN" => Some("t".to_string()),
+            "ORBIT_LAUNCHER" => Some("k8s".to_string()),
+            _ => None,
+        },
+        None,
+    )
+    .err()
+    .expect("a key source is required")
+    .to_string();
+    assert!(error.contains("ORBIT_PROVIDER_KEY_FILE"), "{error}");
+    assert!(error.contains("ORBIT_LAUNCHER_KEY_SECRET"), "{error}");
+}
+
+#[test]
+fn k8s_pod_names_and_labels_are_deterministic_dns_1123_names() {
+    // The ordinary id keeps its shape: `freeorbit-<session>`.
+    assert_eq!(
+        pod_name("1796971891-a37583").unwrap(),
+        "freeorbit-1796971891-a37583"
+    );
+    // Ids the API accepts but DNS does not get a stable lowercase/`-` form.
+    assert_eq!(
+        pod_name("Nightly_Run 7").unwrap(),
+        "freeorbit-nightly-run-7"
+    );
+    assert_eq!(
+        pod_name("Nightly_Run 7").unwrap(),
+        pod_name("Nightly_Run 7").unwrap(),
+        "the mapping must be deterministic"
+    );
+    // A long id is capped at the 63-character DNS limit with a stable hash suffix, so two
+    // different long ids cannot share a Pod name by truncation alone.
+    let long_a = "a".repeat(128);
+    let long_b = format!("{}b", "a".repeat(127));
+    let name_a = pod_name(&long_a).unwrap();
+    let name_b = pod_name(&long_b).unwrap();
+    assert!(is_dns1123_label(&name_a), "{name_a}");
+    assert!(is_dns1123_label(&name_b), "{name_b}");
+    assert_ne!(name_a, name_b, "different ids need different Pod names");
+    assert!(session_label_value(&long_a).unwrap().len() <= 63);
+    // Invalid ids are refused before a name is built.
+    assert!(pod_name("../escape").is_err());
+    assert!(pod_name("").is_err());
+
+    // A handle rebuilt for the k8s backend names exactly the one Pod.
+    let handle = handle_for_backend("1796971891-a37583", BACKEND_K8S).unwrap();
+    assert_eq!(handle.backend, BACKEND_K8S);
+    assert_eq!(handle.containers, vec!["freeorbit-1796971891-a37583"]);
+    // A backend this console does not know refuses rather than guessing.
+    assert!(handle_for_backend("1796971891-a37583", "nomad").is_err());
 }

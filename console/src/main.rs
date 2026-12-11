@@ -37,6 +37,9 @@ async fn main() -> ExitCode {
 async fn run() -> Result<()> {
     let config = Config::from_env()?;
     let requested = config.listen;
+    // Build the launcher before binding: a misconfigured backend (for example
+    // `ORBIT_LAUNCHER=k8s` with no kubectl) must fail startup, not the first request.
+    let state = Arc::new(AppState::new(config)?);
 
     let listener = TcpListener::bind(requested).await.map_err(|error| {
         anyhow!(
@@ -49,8 +52,6 @@ async fn run() -> Result<()> {
     })?;
     // With port 0 the kernel picked one; report the address clients actually need.
     let address = listener.local_addr().unwrap_or(requested);
-
-    let state = Arc::new(AppState::new(config));
 
     println!("orbitd-console listening on http://{address}");
     println!(
@@ -76,6 +77,22 @@ async fn run() -> Result<()> {
         LauncherBackend::Local => println!(
             "  launcher: local ({}; image {})",
             state.config.launcher.command, state.config.launcher.image
+        ),
+        LauncherBackend::K8s => println!(
+            "  launcher: k8s ({}; image {}; namespace {}; key from {})",
+            state.config.launcher.command,
+            state.config.launcher.image,
+            state
+                .config
+                .launcher
+                .namespace
+                .as_deref()
+                .unwrap_or("the current context"),
+            if state.config.launcher.key_secret.is_some() {
+                "a Secret reference"
+            } else {
+                "the key file, inlined into the Pod spec"
+            }
         ),
     }
     if !address.ip().is_loopback() {

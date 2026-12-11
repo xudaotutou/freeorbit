@@ -27,8 +27,18 @@ serde_json = "1"
 # plaintext is only honest when the listener is loopback.
 axum = "0.8"
 # `process` is for one thing only: the launcher shells out to the operator's container
-# runtime (`podman` by default). No container SDK, no runtime socket client, no new crate.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "process"] }
+# runtime (`podman`) or `kubectl`. No container SDK, no runtime socket client, no new crate.
+# `io-util` is for one write: the Kubernetes backend pipes the Pod manifest to
+# `kubectl create -f -` on stdin, so the key is never on a command line.
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "sync",
+    "signal",
+    "process",
+    "io-util",
+] }
 
 [profile.release]
 opt-level = "s"
