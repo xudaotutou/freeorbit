@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>FreeOrbit console</title>
+<style>
+ body{font:14px ui-sans-serif,system-ui;margin:0;background:#0f1115;color:#e6e6e6}
+ .app{display:grid;grid-template-columns:260px 1fr;height:100vh}
+ .list{border-right:1px solid #2a2d34;padding:16px;overflow:auto}
+ .detail{padding:16px;overflow:auto}
+ ul{list-style:none;padding:0;margin:0}
+ .session{padding:6px 8px;border-radius:6px;cursor:pointer}
+ .session.selected{background:#1e2a44}
+ .id{font-weight:600}.status{color:#8ab4f8}.turns{color:#888}
+ .ev{display:flex;gap:8px;padding:3px 0;border-bottom:1px solid #1a1d23}
+ .kind{color:#9cdc9c;min-width:70px}.detail{white-space:pre-wrap;color:#cfd3da}
+ .say{display:flex;gap:8px;margin-top:16px}
+ .say-input{flex:1;padding:8px;background:#151821;border:1px solid #2a2d34;color:#e6e6e6;border-radius:6px}
+ .stop{padding:8px 14px;background:#3a1d22;border:1px solid #6b2b33;color:#f0b4b4;border-radius:6px;cursor:pointer}
+ .hint{color:#666;font-size:12px}
+</style></head>
+<body><div id="app"></div>
+<script>
+window.__ORBIT_DATA_JSON__ = JSON.stringify({
+  sessions: [
+    { session: "probe", status: "running", turns: 3, events: [
+      { kind: "model", detail: "{\"action\":\"exec\",\"shell\":\"cargo build\"}" },
+      { kind: "tool",  detail: "finished in 4.2s, exit 0" },
+      { kind: "human", detail: "use make -j4" }
+    ]},
+    { session: "bench", status: "done", turns: 7, events: [
+      { kind: "model", detail: "wrote report.md" },
+      { kind: "done",  detail: "7 turns, $0.0003" }
+    ]}
+  ]
+});
+</script>
+<script type="module" src="./app.js"></script>
+</body></html>

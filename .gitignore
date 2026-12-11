@@ -1,10 +1,15 @@
 !docs/*.wasm
 *.wasm
 .orbit/
+.orbit-state/
 dist/
 host/target/
 kernel/.mooncakes/
 kernel/_build/
+ui/_build/
+ui/dist/
+ui/site/app.js
+ui/.mooncakes/
 tui/target/
 gateway/target/
 gateway/_build/

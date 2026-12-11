@@ -1,0 +1,15 @@
+import {
+  "mizchi/luna/js/resource",
+  "mizchi/luna/dom" @element,
+  "mizchi/js" @js,
+  "mizchi/js_browser/dom" @doc,
+  "moonbitlang/core/json",
+}
+
+supported_targets = "js"
+
+pkgtype(kind: "executable")
+
+options(
+  link: { "js": { "format": "esm" } },
+)
