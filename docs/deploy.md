@@ -106,8 +106,8 @@ is exactly what the gateway arrangement needs.
 
 ```bash
 # 1. make the image reachable by the cluster
-docker tag freeorbit:dev registry.example.com/freeorbit:0.9.0
-docker push registry.example.com/freeorbit:0.9.0
+docker tag freeorbit:dev registry.example.com/freeorbit:0.9.1
+docker push registry.example.com/freeorbit:0.9.1
 #    or, with kind:
 #    kind load docker-image freeorbit:dev
 #    then edit both `image:` lines in deploy/kubernetes.yaml
