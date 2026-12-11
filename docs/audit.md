@@ -103,6 +103,38 @@ The auditor groups by that field:
   An owner with no lines is a zero total and exit 0, not an error.
 - `export --format csv` has an `owner` column and writes an empty cell for a line without one.
 
+## Reading a ledger: the numbers are gated on the chain
+
+`summary`, `spend` and `export` verify the chain **before** they report anything. If a line's
+bytes changed, a line was removed, or links do not join, they print the break, exit `1` and
+produce no numbers — because a total computed from a ledger that fails its own check looks
+exactly like a true total, which is the worst shape a reporting tool can have. This was not
+always so: they used to parse the file and print a confident `input 999999` with exit 0.
+
+`--allow-broken` is the explicit forensic override: it prints the break to stderr, says the
+totals are not evidence, and reads the file anyway (the JSON output carries
+`"chain": "broken"` instead of `"ok"`). Use it when you are investigating, not when you are
+reporting.
+
+## When the ledger cannot be written
+
+By default a gateway that cannot append a line keeps serving and says so on stderr: a full disk
+should not stop a running session, and the money for that call has already been spent either
+way.
+
+That default has a cost: the call is paid for and never recorded, and the chain still verifies
+because the line simply does not exist (see "does not prove completeness"). A deployment where
+the record is the point can ask for the opposite:
+
+```sh
+ORBIT_AUDIT_STRICT=1   # refuse a call whose ledger line could not be written (HTTP 500)
+```
+
+Strict mode answers `500` with the reason instead of the provider's reply. The provider was
+already called, so it does not undo the spend; it stops the *next* call from being invisible and
+makes the failure impossible to miss. MCP calls are ledgered the same way and honour the same
+setting.
+
 ## What the chain proves
 
 Given a ledger file and its genesis:
@@ -172,14 +204,18 @@ The chain is a powerful property and a narrow one. It does **not** prove:
 
 A seal file is not secret. Publishing it is fine; publishing the key is not.
 
+The three reporting commands exit `0` when the chain verified, `1` when it did not (and
+`--allow-broken` was not given, or the read itself failed a check), and `2` for a usage or I/O
+error. `verify` uses the same codes.
+
 ## Commands
 
 ```
 orbitd-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
 orbitd-audit hashchain check <usage.jsonl> [--json]     # chain only, no seal options
-orbitd-audit summary <usage.jsonl> [--json] [--by-owner]
-orbitd-audit spend <usage.jsonl> --owner <name> [--json]
-orbitd-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>]
+orbitd-audit summary <usage.jsonl> [--json] [--by-owner] [--allow-broken]
+orbitd-audit spend <usage.jsonl> --owner <name> [--json] [--allow-broken]
+orbitd-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>] [--allow-broken]
 orbitd-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
 ```
 

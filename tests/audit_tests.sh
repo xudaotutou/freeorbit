@@ -231,6 +231,44 @@ check "tampered --json expected and actual differ" "True" \
 run_rc source_rc "$AUDIT" verify "$LEDGER"
 check "the original ledger is untouched by the tamper check" "0" "$source_rc"
 
+# ---- a reporting command must not report numbers it cannot vouch for ----------------------
+#
+# `summary`, `spend` and `export` used to parse the ledger without looking at its links: after
+# one edited token count they printed a confident total and exited 0, which is the worst shape
+# a reporting tool can have — the number looks exactly like a true one.
+run_rc summary_broken_rc "$AUDIT" summary "$TMP/tampered.jsonl"
+check "summary refuses a broken ledger (exit 1)" "1" "$summary_broken_rc"
+contains "summary says the chain is broken" "$(cat "$TMP/stderr")" "hash chain is broken"
+run_rc summary_clean_rc "$AUDIT" summary "$LEDGER"
+check "summary reads an intact ledger (exit 0)" "0" "$summary_clean_rc"
+
+run_rc spend_broken_rc "$AUDIT" spend "$TMP/tampered.jsonl" --owner unowned
+check "spend refuses a broken ledger (exit 1)" "1" "$spend_broken_rc"
+contains "spend says the chain is broken" "$(cat "$TMP/stderr")" "hash chain is broken"
+run_rc spend_clean_rc "$AUDIT" spend "$LEDGER" --owner unowned
+check "spend reads an intact ledger (exit 0)" "0" "$spend_clean_rc"
+
+run_rc export_broken_rc "$AUDIT" export "$TMP/tampered.jsonl" --format csv
+check "export refuses a broken ledger (exit 1)" "1" "$export_broken_rc"
+contains "export says the chain is broken" "$(cat "$TMP/stderr")" "hash chain is broken"
+run_rc export_clean_rc "$AUDIT" export "$LEDGER" --format csv
+check "export reads an intact ledger (exit 0)" "0" "$export_clean_rc"
+
+# --allow-broken is the explicit forensic override: it works, and it says so.
+run_rc summary_allow_rc "$AUDIT" summary "$TMP/tampered.jsonl" --allow-broken
+check "--allow-broken lets summary read a broken ledger" "0" "$summary_allow_rc"
+contains "--allow-broken warns that the totals are not evidence" "$(cat "$TMP/stderr")" "NOT evidence"
+"$AUDIT" summary "$TMP/tampered.jsonl" --allow-broken --json > "$TMP/broken-summary.json" 2>/dev/null || true
+check "the JSON says the chain was broken" "broken" "$(json_get "$TMP/broken-summary.json" 'd["chain"]')"
+"$AUDIT" summary "$LEDGER" --json > "$TMP/ok-summary.json" 2>/dev/null || true
+check "an intact ledger's JSON says the chain is ok" "ok" "$(json_get "$TMP/ok-summary.json" 'd["chain"]')"
+# The misleading number must not silently disappear either: the forensic read still shows the
+# tampered value, which is what makes --allow-broken a forensics tool rather than a bypass.
+check "the forensic total includes the tampered number" "True" \
+  "$(json_get "$TMP/broken-summary.json" 'd["input_tokens"] > 999')"
+check "the forensic total differs from the intact one" "True" \
+  "$(json_get "$TMP/broken-summary.json" 'd["input_tokens"] != 0')"
+
 # ---- deleting a line breaks the link at the join ------------------------------------------
 cp "$LEDGER" "$TMP/deleted.jsonl"
 python3 - "$TMP/deleted.jsonl" <<'PY'
@@ -390,10 +428,28 @@ check "the second owner line chains to the first" "$(ledger_hash "$LEDGER_ALICE"
 run_rc owner_verify_bob_rc "$AUDIT" verify "$LEDGER_BOB"
 check "bob's ledger verifies too" "0" "$owner_verify_bob_rc"
 
-# summary groups by owner. `summary` parses lines and does not check the chain, so a combined
-# view of two ledgers is a legitimate way to prove the grouping across gateway instances; use
-# `verify` on each file for the chain.
-cat "$LEDGER_ALICE" "$LEDGER_BOB" > "$TMP/owners-mixed.jsonl"
+# summary groups by owner, and it now checks the chain first — so the combined view has to be
+# a real chain. Two gateways each start at genesis, so concatenating their files is a break;
+# this fixture re-links the lines into one continuous chain (which is what a single gateway
+# with a mixed-owner history would have written) instead of asking the tool to skip the check.
+# The chain is a property of the file, and the fixture must have it.
+python3 - "$LEDGER_ALICE" "$LEDGER_BOB" "$TMP/owners-mixed.jsonl" <<'PYCHAIN'
+import hashlib, sys
+alice = open(sys.argv[1], encoding="utf-8").read().splitlines()
+bob = open(sys.argv[2], encoding="utf-8").read().splitlines()
+out, prev = [], "0" * 64
+for line in [line for line in alice + bob if line.strip()]:
+    # The preimage is the line without `,"hash":"..."`, ending in `}`; re-link it and re-hash.
+    body = line[: line.index(',"hash":"')] + "}"
+    at = body.rindex('"prev":"') + len('"prev":"')
+    body = body[:at] + prev + body[body.index('"', at):]
+    h = hashlib.sha256(body.encode()).hexdigest()
+    out.append(body[:-1] + ',"hash":"' + h + '"}')
+    prev = h
+open(sys.argv[3], "w", encoding="utf-8").write("\n".join(out) + "\n")
+PYCHAIN
+run_rc mixed_verify_rc "$AUDIT" verify "$TMP/owners-mixed.jsonl"
+check "the re-linked mixed ledger verifies" "0" "$mixed_verify_rc"
 "$AUDIT" summary "$TMP/owners-mixed.jsonl" --json > "$TMP/summary-owners.json"
 check "summary's by_owner groups alice" "2" \
   "$(json_get "$TMP/summary-owners.json" 'd["by_owner"]["alice"]["calls"]')"

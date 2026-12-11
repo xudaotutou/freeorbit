@@ -18,7 +18,7 @@ TMP=$(mktemp -d)
 # script's dynamic range grows into it, which is exactly how this suite once failed on a CI
 # run ("port 18772 did not open") when gateway_tests happened to pick 18760 as its base.
 . "$ROOT/tests/ports.sh"
-set -- $(alloc_ports 19)
+set -- $(alloc_ports 21)
 MOCK_PORT=$1
 MOCK_OFF_PORT=$2
 MOCK_FAIL_PORT=$3
@@ -38,6 +38,8 @@ GW_DOWN_PORT=${16}
 MOCK_OWNER_PORT=${17}
 GW_OWNER_PORT=${18}
 GW_OWNER_FAIL_PORT=${19}
+MOCK_STRICT_PORT=${20}
+GW_STRICT_PORT=${21}
 
 PIDS=""
 track() { PIDS="$PIDS $1"; }
@@ -345,6 +347,27 @@ esac
 if [ -e "$TMP/no-such-dir" ]; then bad "the gateway created a directory for the ledger"; else
   ok "the gateway invents no directory for the ledger"
 fi
+
+# ---- strict mode: a call that cannot be recorded is refused ---------------------------
+# The default keeps serving (a full disk is not a reason to stop a session), but a deployment
+# whose record is the point can ask for the opposite: no silent unrecorded spend. The money
+# has already gone either way; strict mode stops the *next* call from being invisible.
+cat > "$TMP/replies-strict.jsonl" <<'MOCK'
+{"action":"done","summary":"strict"}
+MOCK
+start_mock $MOCK_STRICT_PORT "$TMP/replies-strict.jsonl"
+start_gateway $GW_STRICT_PORT "http://127.0.0.1:$MOCK_STRICT_PORT/v1" \
+  "$TMP/no-such-dir-strict/usage.jsonl" ORBIT_AUDIT_STRICT=1
+request POST $GW_STRICT_PORT /v1/chat/completions "$body" > "$TMP/strict-body"
+check "with ORBIT_AUDIT_STRICT=1 an unrecordable call is refused (500)" "500" "$(status)"
+case "$(cat "$TMP/strict-body" 2>/dev/null)" in
+  *'ORBIT_AUDIT_STRICT=1'*) ok "the refusal says which setting refused it" ;;
+  *) bad "the refusal does not name the setting: $(cat "$TMP/strict-body" 2>/dev/null)" ;;
+esac
+case "$(cat "$TMP/gw.$GW_STRICT_PORT.err" 2>/dev/null)" in
+  *'could not append to the usage ledger'*) ok "strict mode still says why on stderr" ;;
+  *) bad "strict mode did not report the append failure" ;;
+esac
 
 # ---- concurrent calls: one whole line each, never interleaved -------------------------
 : > "$TMP/replies-many.jsonl"

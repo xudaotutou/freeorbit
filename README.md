@@ -5,8 +5,8 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.11.1` (tag `v0.11.1`): the launcher paths keep every property the manifests have — a read-only human channel, a read-only workspace seed, and durable record/ledger volumes on Kubernetes |
-| checks | **674** offline — no key, no network, no container (`make check`, ~1 min) |
+| version | `0.11.2` (tag `v0.11.2`): the audit tools refuse to report numbers from a ledger that fails its own chain, and strict mode refuses a call it cannot record |
+| checks | **693** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 11.6 MB compressed (Alpine + four static binaries + a 196 KB component) |
 | licence | MIT |

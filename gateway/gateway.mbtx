@@ -30,6 +30,8 @@ import {
 ///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
 ///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
 ///   ORBIT_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
+///   ORBIT_AUDIT_STRICT                        1 = refuse a call whose ledger line could not
+///                                             be written (500) instead of serving unrecorded
 ///   ORBIT_LEDGER_OWNER                        attribution written to every line; empty = omitted
 ///   ORBIT_MCP_<SERVER>_URL                    an MCP server to expose (see below)
 ///   ORBIT_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
@@ -73,6 +75,9 @@ struct Cfg {
   tags : Array[String]
   version : String
   audit : String
+  /// Refuse a call whose ledger line could not be written. Off by default: a full disk should
+  /// not stop a session. On when the record is the point (see docs/audit.md).
+  audit_strict : Bool
   /// Who to attribute each ledger line to. Empty = do not write an `owner` field.
   owner : String
 }
@@ -154,6 +159,13 @@ async fn load_config() -> Result[Cfg, String] {
     Some(p) => if p.trim().length() == 0 { "" } else { p }
     None => "/audit/usage.jsonl"
   }
+  // `ORBIT_AUDIT_STRICT=1` turns a ledger write failure into a failed request. Without it the
+  // gateway keeps serving and the only trace is a stderr line: a call is paid for and never
+  // recorded, and the chain still verifies because the line simply does not exist.
+  let audit_strict = match @env.get_env_var("ORBIT_AUDIT_STRICT") {
+    Some(v) => v.trim() == "1" || v.trim() == "true" || v.trim() == "yes"
+    None => false
+  }
   // Attribution, not authentication: the label is copied from the environment as-is, so
   // whoever configures this process decides what every line says. Empty means omit the field.
   let owner = match @env.get_env_var("ORBIT_LEDGER_OWNER") {
@@ -167,6 +179,7 @@ async fn load_config() -> Result[Cfg, String] {
     tags,
     version: env_or("ORBIT_ANTHROPIC_VERSION", "2023-06-01"),
     audit,
+    audit_strict,
     owner,
   })
 }
@@ -640,9 +653,13 @@ fn ledger_line(body : String, prev : String) -> (String, String) {
 /// A dead ledger must not break a call, so every failure here goes to stderr and nowhere
 /// else; the head stays where the last successful append put it, so the next line chains to
 /// what is actually on disk.
-async fn append_ledger(cfg : Cfg, body : String) -> Unit {
+/// Append one chained line. `true` when the line is on disk.
+///
+/// The return value is what `ORBIT_AUDIT_STRICT` acts on: a call whose record could not be
+/// written is a call nobody can account for, and the caller decides whether to fail it.
+async fn append_ledger(cfg : Cfg, body : String) -> Bool {
   if cfg.audit.length() == 0 {
-    return
+    return true
   }
   ledger_chain.lock.acquire()
   defer ledger_chain.lock.release()
@@ -650,11 +667,14 @@ async fn append_ledger(cfg : Cfg, body : String) -> Unit {
   try {
     @fs.write_text(cfg.audit, line, append=true)
     ledger_chain.prev = hash
+    true
   } catch {
-    e =>
+    e => {
       eprintln(
         "orbit-llm-gateway: could not append to the usage ledger \{cfg.audit}: \{@debug.to_string(e)}",
       )
+      false
+    }
   }
 }
 
@@ -669,9 +689,9 @@ async fn record_usage(
   request_body : String,
   ok : Bool,
   error_hint~ : String? = None,
-) -> Unit {
+) -> Bool {
   if cfg.audit.length() == 0 {
-    return
+    return true
   }
   let parsed = try {
     Some(@json.parse(body_text))
@@ -920,10 +940,14 @@ async fn record_mcp(
   let duration_ms = (@env.now() - started).to_int()
   // The same body the model calls use, so the ledger's chain and shape stay one format;
   // only `model` (`mcp:<server>/<tool>`) and the zero usage/duration-free cost differ.
-  append_ledger(
+  let called = append_ledger(
     cfg,
     ledger_body(started, "mcp:\{server}/\{tool}", cfg.owner, zero, status, duration_ms, error),
   )
+  if cfg.audit_strict && !called {
+    eprintln("orbit-llm-gateway: refusing the MCP call because its ledger line was not written")
+  }
+  ignore(called)
 }
 
 ///|
@@ -1051,11 +1075,12 @@ async fn forward(
     Some((head, msg)) => {
       let content_type = head.headers.get("content-type").unwrap_or("application/json")
       let payload = msg.binary()
+      let mut recorded = true
       if ledgered {
         // Record before answering, so a caller that has its response can rely on the
-        // ledger line already being there. A write failure is stderr only.
+        // ledger line already being there.
         let text = @utf8.decode_lossy(payload)
-        record_usage(
+        recorded = record_usage(
           cfg,
           started,
           head.code,
@@ -1064,24 +1089,40 @@ async fn forward(
           head.code >= 200 && head.code < 300,
         )
       }
-      conn.send_response(
-        head.code,
-        head.reason,
-        extra_headers={ "content-type": content_type },
-      )
-      conn.write(payload)
-      conn.end_response()
+      // A strict deployment will not report a call it could not record: the money is spent
+      // either way, and answering "success" would hide that the record has a hole in it.
+      if cfg.audit_strict && !recorded {
+        respond(
+          conn,
+          500,
+          "application/json",
+          json_error(
+            "gateway: the usage ledger could not be written (ORBIT_AUDIT_STRICT=1), so this call is refused rather than left unrecorded",
+          ),
+        )
+      } else {
+        conn.send_response(
+          head.code,
+          head.reason,
+          extra_headers={ "content-type": content_type },
+        )
+        conn.write(payload)
+        conn.end_response()
+      }
     }
     None => {
       if ledgered {
-        record_usage(
-          cfg,
-          started,
-          502,
-          "",
-          body,
-          false,
-          error_hint=Some("upstream unreachable"),
+        // The 502 is being sent either way; strict mode has nothing extra to refuse here.
+        ignore(
+          record_usage(
+            cfg,
+            started,
+            502,
+            "",
+            body,
+            false,
+            error_hint=Some("upstream unreachable"),
+          ),
         )
       }
       respond(

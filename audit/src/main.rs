@@ -341,6 +341,15 @@ fn render_verify_human(
 }
 
 /// The expected/actual detail under a break, one fact per line.
+/// The 1-based line a break was found at.
+fn break_line(broken: &ChainBreak) -> usize {
+    match broken {
+        ChainBreak::HashMismatch { line, .. }
+        | ChainBreak::PrevMismatch { line, .. }
+        | ChainBreak::Malformed { line, .. } => *line,
+    }
+}
+
 fn break_details(broken: &ChainBreak) -> Vec<String> {
     match broken {
         ChainBreak::HashMismatch {
@@ -369,12 +378,70 @@ fn break_details(broken: &ChainBreak) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
+// chain gate
+// ---------------------------------------------------------------------------------------
+
+/// What a reporting command's output says about the chain it read.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum ChainState {
+    /// Every link adds up: the numbers below are the numbers the gateway wrote.
+    Ok,
+    /// Links are broken and the caller asked to read the file anyway (forensics).
+    Broken,
+}
+
+/// Verify the chain before reporting any number, and refuse a broken one by default.
+///
+/// `summary`, `spend` and `export` used to parse the file without looking at its links, so a
+/// single edited token count produced a confident total with exit 0 — the worst shape a
+/// reporting tool can have, because the number looks exactly like a true one. A reader that
+/// only ever sees "input 999999" has no way to know. So: check first, and make reading a
+/// broken ledger an explicit, noisy choice (`--allow-broken`).
+fn gate_chain(path: &Path, allow_broken: bool) -> Result<Option<ChainState>> {
+    let raw = read_raw_ledger(path)?;
+    let report = verify_chain(&raw);
+    if report.ok() {
+        return Ok(Some(ChainState::Ok));
+    }
+    let Some(broken) = report.broken.as_ref() else {
+        return Ok(Some(ChainState::Ok));
+    };
+    let line = break_line(broken);
+    let break_description = break_details(broken).join("; ");
+    if !allow_broken {
+        eprintln!(
+            "{}: the ledger's hash chain is broken at line {} — {}\n\n\
+             These numbers would not be evidence of anything. Run `orbitd-audit verify {}` for \
+             the full report, or pass --allow-broken to read the file anyway (forensics only; \
+             the totals will be wrong).",
+            path.display(),
+            line,
+            break_description,
+            path.display()
+        );
+        // Exit 1, the same code `verify` uses for a break: "the evidence is broken", not
+        // "you used the tool wrong" (2) and not success.
+        return Ok(None);
+    }
+    eprintln!(
+        "orbitd-audit: WARNING: the chain is broken at line {} ({}); reading anyway because \
+         --allow-broken was given. These totals are NOT evidence.",
+        line,
+        break_description
+    );
+    Ok(Some(ChainState::Broken))
+}
+
+// ---------------------------------------------------------------------------------------
 // summary
 // ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Serialize)]
 struct SummaryOutput<'a> {
     ledger: String,
+    /// `ok` when the chain verified before these numbers were computed.
+    chain: ChainState,
     #[serde(flatten)]
     summary: &'a Summary,
 }
@@ -382,6 +449,7 @@ struct SummaryOutput<'a> {
 fn summary_command(args: &[String]) -> Result<u8> {
     let mut ledger = None;
     let mut json = false;
+    let mut allow_broken = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -393,6 +461,10 @@ fn summary_command(args: &[String]) -> Result<u8> {
             // exists so a script written against an explicit request keeps working, and as
             // documentation of the view.
             "--by-owner" => index += 1,
+            "--allow-broken" => {
+                allow_broken = true;
+                index += 1;
+            }
             option if option.starts_with('-') => {
                 return Err(anyhow!("unknown option {option:?} for summary"));
             }
@@ -403,11 +475,15 @@ fn summary_command(args: &[String]) -> Result<u8> {
         }
     }
     let ledger = require_path(ledger, "summary", "orbitd-audit summary <usage.jsonl>")?;
+    let Some(chain) = gate_chain(&ledger, allow_broken)? else {
+        return Ok(1);
+    };
     let parsed = read_ledger(&ledger)?;
     let summary = summarize(&parsed);
     if json {
         let output = SummaryOutput {
             ledger: ledger.display().to_string(),
+            chain,
             summary: &summary,
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -424,6 +500,8 @@ fn summary_command(args: &[String]) -> Result<u8> {
 #[derive(Debug, Serialize)]
 struct SpendOutput<'a> {
     ledger: String,
+    /// `ok` when the chain verified before this total was computed.
+    chain: ChainState,
     #[serde(flatten)]
     spend: &'a Spend,
 }
@@ -432,6 +510,7 @@ fn spend_command(args: &[String]) -> Result<u8> {
     let mut ledger = None;
     let mut owner = None;
     let mut json = false;
+    let mut allow_broken = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -442,6 +521,10 @@ fn spend_command(args: &[String]) -> Result<u8> {
             "--owner" => {
                 let value = take_value(args, &mut index, "--owner")?;
                 owner = Some(value);
+            }
+            "--allow-broken" => {
+                allow_broken = true;
+                index += 1;
             }
             option if option.starts_with('-') => {
                 return Err(anyhow!("unknown option {option:?} for spend"));
@@ -458,6 +541,9 @@ fn spend_command(args: &[String]) -> Result<u8> {
             "spend needs --owner <name>: `orbitd-audit spend <usage.jsonl> --owner alice` (the reserved name `unowned` totals the lines with no owner)"
         )
     })?;
+    let Some(chain) = gate_chain(&ledger, allow_broken)? else {
+        return Ok(1);
+    };
     let parsed = read_ledger(&ledger)?;
     // An owner with no calls is a zero total and exit 0, not an error: "nothing spent yet" is
     // a legitimate answer and a script has no reason to special-case it.
@@ -465,6 +551,7 @@ fn spend_command(args: &[String]) -> Result<u8> {
     if json {
         let output = SpendOutput {
             ledger: ledger.display().to_string(),
+            chain,
             spend: &spend,
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -482,6 +569,7 @@ fn export_command(args: &[String]) -> Result<u8> {
     let mut ledger = None;
     let mut format = None;
     let mut filter = Filter::default();
+    let mut allow_broken = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -505,6 +593,10 @@ fn export_command(args: &[String]) -> Result<u8> {
                 let value = take_value(args, &mut index, "--model")?;
                 filter.model = Some(value);
             }
+            "--allow-broken" => {
+                allow_broken = true;
+                index += 1;
+            }
             option if option.starts_with('-') => {
                 return Err(anyhow!("unknown option {option:?} for export"));
             }
@@ -518,6 +610,11 @@ fn export_command(args: &[String]) -> Result<u8> {
     let format = format.ok_or_else(|| {
         anyhow!("export needs --format: `--format jsonl` for the exact lines, `--format csv` for a table")
     })?;
+    // An export is the file a person hands to someone else as a record. Refusing to produce
+    // one from a broken chain is the whole point.
+    if gate_chain(&ledger, allow_broken)?.is_none() {
+        return Ok(1);
+    }
     let parsed = read_ledger(&ledger)?;
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());

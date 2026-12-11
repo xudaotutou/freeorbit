@@ -386,5 +386,5 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
 }
 
 pub fn version_line() -> String {
-  "freeorbit-kernel 0.11.1 (component model, wasi-preview2)"
+  "freeorbit-kernel 0.11.2 (component model, wasi-preview2)"
 }
