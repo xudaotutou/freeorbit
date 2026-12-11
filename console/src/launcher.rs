@@ -9,10 +9,11 @@
 //! |---|---|
 //! | [`NoopLauncher`] | refuses to start anything; the default, so a read-only deployment is unchanged |
 //! | [`LocalLauncher`] | one container pair per session, started through the operator's own runtime (`podman` by default) |
+//! | [`K8sLauncher`] | one Pod per session, created through the operator's own `kubectl` |
 //!
-//! A future `K8sLauncher` implements the same three methods: `start` creates a Pod from a
-//! [`SessionSpec`], `status` reads its phase, `stop` deletes it. Nothing in the API or the UI
-//! names a container runtime, so that backend is an addition here and nowhere else.
+//! Nothing in the API or the UI names a container runtime, so the Kubernetes backend is an
+//! addition here and nowhere else: `start` creates a Pod from a [`SessionSpec`], `status`
+//! reads its phase, `stop` deletes it.
 //!
 //! ## What the local backend runs
 //!
@@ -33,6 +34,31 @@
 //! never mentions it, and the agent container's environment is assembled separately from the
 //! gateway's. The console itself never uses a key for a model call.
 //!
+//! ## The Kubernetes backend
+//!
+//! [`K8sLauncher`] reaches a cluster the same way an operator does: through `kubectl` as a
+//! child process (`ORBIT_LAUNCHER_CMD`, default `kubectl`). There is no `kube`/`k8s-openapi`
+//! dependency on purpose. This crate's whole dependency story is "pure Rust, no SDK, no
+//! socket client, no TLS", and a Kubernetes client library would pull all of that in for
+//! three subcommands. The operator already configures a ServiceAccount and a kubeconfig for
+//! `kubectl`; the console simply uses them. The price is honest and documented: there is no
+//! watch stream, so `status` is a poll of `kubectl get pod -o json`, not an event feed.
+//!
+//! `start` builds the Pod manifest as JSON (`serde_json`) and pipes it to
+//! `kubectl create -f -` on **stdin**: the key, when inlined, is never on a command line, in
+//! `ps`, in a log or in the launch record. `create` rather than `apply` is deliberate — a
+//! Pod name is derived from the session id, so `apply` would adopt and rewrite a Pod this
+//! console did not create. `stop` verifies the Pod's labels before deleting it, and `status`
+//! does the same before believing its phase, so a console bug or a mistyped namespace
+//! cannot make the control plane act on someone else's Pod.
+//!
+//! The phase mapping: `Running` and `Pending` are [`SessionStatus::Running`] (a session the
+//! API-server accepted and that has not finished is alive — mapping `Pending` to `Unknown`
+//! would make every freshly created session look unknown while the image pulls); `Succeeded`
+//! and `Failed` are [`SessionStatus::Exited`] with the agent container's terminated exit code
+//! (0/1 when the API server did not report one); anything else, a missing Pod, or a `kubectl`
+//! that cannot answer is [`SessionStatus::Unknown`]. The README's k8s section spells this out.
+//!
 //! ## Evidence
 //!
 //! Every launch is appended to `$ORBIT_HOME/launches.jsonl` (one JSON object per line:
@@ -40,7 +66,8 @@
 //! console's own record of *who started what*, and it lives outside every directory the
 //! model can write: the agent's `/state` is a read-only mount of the console home with only
 //! its own session directory writable. A deployment never has to ask a model-writable file
-//! who created a session.
+//! who created a session. Both backends share the file; `backend` says which one started it
+//! (`local` or `k8s`) and the backend is what a stop uses to rebuild the handle.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -51,6 +78,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::config::{LauncherBackend, LauncherSettings, PROVIDER_KEY_FILE_VAR};
@@ -82,8 +111,47 @@ pub const WORKDIR_IN_CONTAINER: &str = "/work";
 /// `container/run.sh`'s naming so an operator can find a session with `podman ps`.
 pub const CONTAINER_PREFIX: &str = "freeorbit-";
 
-/// The `SessionHandle.backend` value of this backend.
+/// The `SessionHandle.backend` value of the local backend.
 pub const BACKEND_LOCAL: &str = "local";
+
+/// The `SessionHandle.backend` value of the Kubernetes backend.
+///
+/// Deliberately the same short word as `ORBIT_LAUNCHER=k8s`, so a launch record and a
+/// configuration variable cannot drift apart.
+pub const BACKEND_K8S: &str = "k8s";
+
+/// The prefix of a session's Pod name: `freeorbit-<session>`.
+pub const POD_PREFIX: &str = "freeorbit-";
+
+/// The label every session Pod carries: `app.kubernetes.io/name=freeorbit`.
+pub const APP_NAME_LABEL: &str = "app.kubernetes.io/name";
+
+/// The label whose value is the session id: `freeorbit/session=<id>`.
+pub const SESSION_LABEL: &str = "freeorbit/session";
+
+/// The label that marks a Pod as this console's: `freeorbit/managed-by=console`.
+pub const MANAGED_BY_LABEL: &str = "freeorbit/managed-by";
+
+/// The `app.kubernetes.io/name` label value.
+pub const APP_NAME: &str = "freeorbit";
+
+/// The `freeorbit/managed-by` label value.
+pub const MANAGED_BY: &str = "console";
+
+/// The agent container's name in the Pod.
+pub const AGENT_CONTAINER: &str = "agent";
+
+/// The gateway container's name in the Pod.
+pub const GATEWAY_CONTAINER: &str = "gateway";
+
+/// The data key inside `ORBIT_LAUNCHER_KEY_SECRET` that holds the provider key.
+///
+/// Fixed so an operator has one documented shape:
+/// `kubectl create secret generic freeorbit-credentials --from-file=provider-key=<file>`.
+pub const KEY_SECRET_FIELD: &str = "provider-key";
+
+/// The agent's command inside the Pod, before the session id and task.
+pub const AGENT_COMMAND: &str = "orbitd";
 
 /// What the API reports when the deployment has no launcher.
 pub const NOOP_REFUSAL: &str = "this deployment does not start sessions";

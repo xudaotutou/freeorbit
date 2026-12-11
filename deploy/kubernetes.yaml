@@ -120,6 +120,11 @@ spec:
         # skills) or a PVC; empty means the run simply has no catalog.
         - name: ORBIT_SKILLS
           value: "/skills"
+        # Turn the workspace into a copy: the session works in /state/ephemeral/<id>/work and
+        # returns a diff, so the seed below can be mounted read-only. Uncomment both this and
+        # the `readOnly: true` on the workspace mount for the physical guarantee.
+        # - name: ORBIT_EPHEMERAL
+        #   value: "1"
         # The human's side, mounted read-only below: a session may read what a person said
         # and must not be able to write it.
         - name: ORBIT_HUMAN_DIR
@@ -144,6 +149,7 @@ spec:
         requests: { cpu: "250m", memory: "256Mi" }
         limits: { cpu: "2", memory: "2Gi" }
       volumeMounts:
+        # Add `, readOnly: true` with ORBIT_EPHEMERAL above: the copy is what a session writes.
         - { name: workspace, mountPath: /work }
         - { name: state, mountPath: /state }
         - { name: tmp, mountPath: /tmp }

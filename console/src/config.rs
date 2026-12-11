@@ -40,11 +40,51 @@ pub const UI_DIST_VAR: &str = "ORBIT_UI_DIST";
 /// session is a deliberate operational choice, so it is opt-in.
 pub const LAUNCHER_VAR: &str = "ORBIT_LAUNCHER";
 
-/// The container runtime command the local launcher shells out to (`podman` by default).
+/// The command a launch backend shells out to: `podman` for `local`, `kubectl` for `k8s`.
+///
+/// Both backends execute a command, not a client library; see the module docs in
+/// `launcher.rs` and ADR 0006.
 pub const LAUNCHER_CMD_VAR: &str = "ORBIT_LAUNCHER_CMD";
 
-/// The image a locally launched session runs (`freeorbit:dev` by default).
+/// The image a launched session runs (`freeorbit:dev` by default, both backends).
 pub const LAUNCHER_IMAGE_VAR: &str = "ORBIT_LAUNCHER_IMAGE";
+
+/// The Kubernetes namespace to create a session Pod in (`--namespace` on every `kubectl`).
+///
+/// Unset means the current context's namespace, exactly as a bare `kubectl create` would.
+pub const LAUNCHER_NAMESPACE_VAR: &str = "ORBIT_LAUNCHER_NAMESPACE";
+
+/// The name of an existing Secret whose data key holds the provider key.
+///
+/// When set it takes precedence over [`PROVIDER_KEY_FILE_VAR`]: the Pod spec references the
+/// Secret (`secretKeyRef`) and the console never reads the key at all. The Secret must live
+/// in [`LAUNCHER_NAMESPACE_VAR`] (or the current namespace) and have one data key,
+/// [`crate::launcher::KEY_SECRET_FIELD`].
+pub const LAUNCHER_KEY_SECRET_VAR: &str = "ORBIT_LAUNCHER_KEY_SECRET";
+
+/// The `imagePullPolicy` for a session Pod: `Always`, `IfNotPresent` (default) or `Never`.
+pub const LAUNCHER_PULL_POLICY_VAR: &str = "ORBIT_LAUNCHER_PULL_POLICY";
+
+/// CPU request for a session Pod's agent container (`250m` by default for `k8s`).
+pub const LAUNCHER_CPU_REQUEST_VAR: &str = "ORBIT_LAUNCHER_CPU_REQUEST";
+
+/// CPU limit for a session Pod's agent container (`2` by default for `k8s`).
+pub const LAUNCHER_CPU_LIMIT_VAR: &str = "ORBIT_LAUNCHER_CPU_LIMIT";
+
+/// Memory request for a session Pod's agent container (`256Mi` by default for `k8s`).
+pub const LAUNCHER_MEMORY_REQUEST_VAR: &str = "ORBIT_LAUNCHER_MEMORY_REQUEST";
+
+/// Memory limit for a session Pod's agent container (`2Gi` by default for `k8s`).
+pub const LAUNCHER_MEMORY_LIMIT_VAR: &str = "ORBIT_LAUNCHER_MEMORY_LIMIT";
+
+/// A ConfigMap to mount read-only at `/skills` instead of an emptyDir.
+///
+/// The skills catalog is plain text; a ConfigMap is how a cluster ships it. Unset means an
+/// empty emptyDir, which is the safe default (no catalog).
+pub const LAUNCHER_SKILLS_CONFIGMAP_VAR: &str = "ORBIT_LAUNCHER_SKILLS_CONFIGMAP";
+
+/// A ConfigMap to mount read-only at `/mcp` instead of an emptyDir (the `catalog.json`).
+pub const LAUNCHER_MCP_CONFIGMAP_VAR: &str = "ORBIT_LAUNCHER_MCP_CONFIGMAP";
 
 /// A file holding the provider key that the *gateway* sidecar of a launched session gets.
 ///
@@ -54,11 +94,29 @@ pub const LAUNCHER_IMAGE_VAR: &str = "ORBIT_LAUNCHER_IMAGE";
 /// `ORBIT_LAUNCHER=local`.
 pub const PROVIDER_KEY_FILE_VAR: &str = "ORBIT_PROVIDER_KEY_FILE";
 
-/// The default container runtime command.
+/// The default container runtime command for `ORBIT_LAUNCHER=local`.
 pub const DEFAULT_LAUNCHER_CMD: &str = "podman";
 
-/// The default image for a locally launched session.
+/// The default Kubernetes command for `ORBIT_LAUNCHER=k8s`.
+pub const DEFAULT_KUBECTL_CMD: &str = "kubectl";
+
+/// The default image for a launched session.
 pub const DEFAULT_LAUNCHER_IMAGE: &str = "freeorbit:dev";
+
+/// The default `imagePullPolicy` for a session Pod.
+pub const DEFAULT_PULL_POLICY: &str = "IfNotPresent";
+
+/// The default CPU request for a session Pod's agent container.
+pub const DEFAULT_CPU_REQUEST: &str = "250m";
+
+/// The default CPU limit for a session Pod's agent container.
+pub const DEFAULT_CPU_LIMIT: &str = "2";
+
+/// The default memory request for a session Pod's agent container.
+pub const DEFAULT_MEMORY_REQUEST: &str = "256Mi";
+
+/// The default memory limit for a session Pod's agent container.
+pub const DEFAULT_MEMORY_LIMIT: &str = "2Gi";
 
 /// Which launcher the console was configured with.
 ///
@@ -69,8 +127,10 @@ pub const DEFAULT_LAUNCHER_IMAGE: &str = "freeorbit:dev";
 pub enum LauncherBackend {
     /// No session can be started here; the console is read-mostly (the default).
     None,
-    /// One container pair per session, started through `ORBIT_LAUNCHER_CMD`.
+    /// One container pair per session, started through `ORBIT_LAUNCHER_CMD` (podman).
     Local,
+    /// One Pod per session, created/deleted through `ORBIT_LAUNCHER_CMD` (kubectl).
+    K8s,
 }
 
 impl LauncherBackend {
@@ -79,20 +139,44 @@ impl LauncherBackend {
         match self {
             Self::None => "none",
             Self::Local => "local",
+            Self::K8s => "k8s",
         }
     }
 }
 
 /// The launcher part of the configuration: which backend, and the knobs that backend needs.
+///
+/// The first four fields are shared by `local` and `k8s`; the rest are only read by
+/// `K8sLauncher`, and the `local` backend leaves them at their defaults. Keeping one struct
+/// (rather than an enum of settings) keeps `Config` simple and lets a test construct exactly
+/// the fields it means to exercise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LauncherSettings {
     pub backend: LauncherBackend,
-    /// The runtime command (`podman`, `docker`, or a path to a wrapper script).
+    /// The backend's command: `podman` for `local`, `kubectl` for `k8s`.
     pub command: String,
-    /// The image a session container runs.
+    /// The image a session container/Pod runs.
     pub image: String,
     /// The file the gateway's provider key is read from. Never its contents, only the path.
     pub provider_key_file: Option<PathBuf>,
+    /// The namespace a session Pod is created in (`None` = the current context's).
+    pub namespace: Option<String>,
+    /// An existing Secret holding the provider key; takes precedence over the key file.
+    pub key_secret: Option<String>,
+    /// The Pod's `imagePullPolicy`.
+    pub image_pull_policy: String,
+    /// CPU request for the agent container.
+    pub cpu_request: String,
+    /// CPU limit for the agent container.
+    pub cpu_limit: String,
+    /// Memory request for the agent container.
+    pub memory_request: String,
+    /// Memory limit for the agent container.
+    pub memory_limit: String,
+    /// A ConfigMap to mount at `/skills` (read-only) instead of an emptyDir.
+    pub skills_config_map: Option<String>,
+    /// A ConfigMap to mount at `/mcp` (read-only) instead of an emptyDir.
+    pub mcp_config_map: Option<String>,
 }
 
 impl Default for LauncherSettings {
@@ -102,6 +186,15 @@ impl Default for LauncherSettings {
             command: DEFAULT_LAUNCHER_CMD.to_string(),
             image: DEFAULT_LAUNCHER_IMAGE.to_string(),
             provider_key_file: None,
+            namespace: None,
+            key_secret: None,
+            image_pull_policy: DEFAULT_PULL_POLICY.to_string(),
+            cpu_request: DEFAULT_CPU_REQUEST.to_string(),
+            cpu_limit: DEFAULT_CPU_LIMIT.to_string(),
+            memory_request: DEFAULT_MEMORY_REQUEST.to_string(),
+            memory_limit: DEFAULT_MEMORY_LIMIT.to_string(),
+            skills_config_map: None,
+            mcp_config_map: None,
         }
     }
 }
@@ -227,31 +320,53 @@ fn default_listen() -> Result<SocketAddr> {
 /// Parse the launcher settings, defaulting to `none`.
 ///
 /// Starting sessions is opt-in, so an unset or empty `ORBIT_LAUNCHER` means no launcher
-/// rather than the local one. A local launcher without a key file would start a gateway
-/// that cannot talk to a provider, so that combination is refused at startup instead of
-/// failing at the first request.
+/// rather than the local one. Both real backends need a provider key for the gateway
+/// sidecar, and a launcher without one would start a gateway that cannot talk to a
+/// provider; that is refused at startup instead of failing at the first request.
 fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettings> {
     let raw = get(LAUNCHER_VAR).unwrap_or_default();
     let value = raw.trim().to_ascii_lowercase();
     let backend = match value.as_str() {
         "" | "none" => LauncherBackend::None,
         "local" => LauncherBackend::Local,
+        "k8s" => LauncherBackend::K8s,
         other => {
             return Err(anyhow!(
-                "{LAUNCHER_VAR} must be `none` or `local`, got {other:?}.\n\n\
+                "{LAUNCHER_VAR} must be `none`, `local` or `k8s`, got {other:?}.\n\n\
                  `none` (the default) keeps a read-only deployment: the console shows and \
                  messages sessions but answers 501 to POST /api/sessions.\n\
                  `local` starts one container pair per session through {LAUNCHER_CMD_VAR} \
-                 (default {DEFAULT_LAUNCHER_CMD}) and needs {PROVIDER_KEY_FILE_VAR}."
+                 (default {DEFAULT_LAUNCHER_CMD}) and needs {PROVIDER_KEY_FILE_VAR}.\n\
+                 `k8s` creates one Pod per session through {LAUNCHER_CMD_VAR} (default \
+                 {DEFAULT_KUBECTL_CMD}) and needs either {PROVIDER_KEY_FILE_VAR} or \
+                 {LAUNCHER_KEY_SECRET_VAR}."
             ))
         }
     };
 
-    let command =
-        non_empty(get(LAUNCHER_CMD_VAR)).unwrap_or_else(|| DEFAULT_LAUNCHER_CMD.to_string());
+    let default_command = if backend == LauncherBackend::K8s {
+        DEFAULT_KUBECTL_CMD
+    } else {
+        DEFAULT_LAUNCHER_CMD
+    };
+    let command = non_empty(get(LAUNCHER_CMD_VAR)).unwrap_or_else(|| default_command.to_string());
     let image =
         non_empty(get(LAUNCHER_IMAGE_VAR)).unwrap_or_else(|| DEFAULT_LAUNCHER_IMAGE.to_string());
     let provider_key_file = non_empty(get(PROVIDER_KEY_FILE_VAR)).map(PathBuf::from);
+    let key_secret = non_empty(get(LAUNCHER_KEY_SECRET_VAR));
+    let namespace = non_empty(get(LAUNCHER_NAMESPACE_VAR));
+    let image_pull_policy = non_empty(get(LAUNCHER_PULL_POLICY_VAR))
+        .unwrap_or_else(|| DEFAULT_PULL_POLICY.to_string());
+    let cpu_request =
+        non_empty(get(LAUNCHER_CPU_REQUEST_VAR)).unwrap_or_else(|| DEFAULT_CPU_REQUEST.to_string());
+    let cpu_limit =
+        non_empty(get(LAUNCHER_CPU_LIMIT_VAR)).unwrap_or_else(|| DEFAULT_CPU_LIMIT.to_string());
+    let memory_request = non_empty(get(LAUNCHER_MEMORY_REQUEST_VAR))
+        .unwrap_or_else(|| DEFAULT_MEMORY_REQUEST.to_string());
+    let memory_limit = non_empty(get(LAUNCHER_MEMORY_LIMIT_VAR))
+        .unwrap_or_else(|| DEFAULT_MEMORY_LIMIT.to_string());
+    let skills_config_map = non_empty(get(LAUNCHER_SKILLS_CONFIGMAP_VAR));
+    let mcp_config_map = non_empty(get(LAUNCHER_MCP_CONFIGMAP_VAR));
 
     if backend == LauncherBackend::Local && provider_key_file.is_none() {
         return Err(anyhow!(
@@ -264,12 +379,35 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
              It is read at launch time and never printed, logged or written by the console."
         ));
     }
+    if backend == LauncherBackend::K8s && provider_key_file.is_none() && key_secret.is_none() {
+        return Err(anyhow!(
+            "{LAUNCHER_VAR}=k8s needs a provider key for each session's gateway container. \
+             Configure one of:\n\n    \
+             export {PROVIDER_KEY_FILE_VAR}=/run/secrets/orbit-provider-key\n\
+             # or let the Pod reference a Secret that already holds it:\n    \
+             export {LAUNCHER_KEY_SECRET_VAR}=freeorbit-credentials\n\n\
+             With {PROVIDER_KEY_FILE_VAR} the console reads the file at launch time and puts \
+             its contents into the Pod spec it sends to `kubectl` on stdin (never on a \
+             command line, never in a log). With {LAUNCHER_KEY_SECRET_VAR} the console never \
+             reads the key at all: it writes a `secretKeyRef` and the kubelet mounts it into \
+             the gateway container only. Either way the agent container never receives it."
+        ));
+    }
 
     Ok(LauncherSettings {
         backend,
         command,
         image,
         provider_key_file,
+        namespace,
+        key_secret,
+        image_pull_policy,
+        cpu_request,
+        cpu_limit,
+        memory_request,
+        memory_limit,
+        skills_config_map,
+        mcp_config_map,
     })
 }
 
@@ -451,12 +589,92 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_launcher_names_the_variable_and_the_two_values() {
-        let error = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_VAR, "kubernetes")])
+    fn an_unknown_launcher_names_the_variable_and_the_three_values() {
+        let error = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_VAR, "nomad")])
             .unwrap_err()
             .to_string();
         assert!(error.contains(LAUNCHER_VAR));
-        assert!(error.contains("none") && error.contains("local"), "{error}");
+        assert!(
+            error.contains("none") && error.contains("local") && error.contains("k8s"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn k8s_parses_its_defaults() {
+        let config = parse(&[
+            (TOKEN_VAR, "t"),
+            (LAUNCHER_VAR, " K8S "),
+            (PROVIDER_KEY_FILE_VAR, "/run/secrets/key"),
+        ])
+        .unwrap();
+        assert_eq!(config.launcher.backend, LauncherBackend::K8s);
+        assert_eq!(config.launcher.command, DEFAULT_KUBECTL_CMD);
+        assert_eq!(config.launcher.image, DEFAULT_LAUNCHER_IMAGE);
+        assert_eq!(config.launcher.image_pull_policy, DEFAULT_PULL_POLICY);
+        assert_eq!(config.launcher.cpu_request, DEFAULT_CPU_REQUEST);
+        assert_eq!(config.launcher.cpu_limit, DEFAULT_CPU_LIMIT);
+        assert_eq!(config.launcher.memory_request, DEFAULT_MEMORY_REQUEST);
+        assert_eq!(config.launcher.memory_limit, DEFAULT_MEMORY_LIMIT);
+        assert_eq!(config.launcher.namespace, None);
+        assert_eq!(config.launcher.key_secret, None);
+        assert_eq!(config.launcher.skills_config_map, None);
+        assert_eq!(config.launcher.mcp_config_map, None);
+        // `k8s` is not `local`: the configured runtime command defaults to kubectl.
+        assert_eq!(LauncherBackend::K8s.as_str(), "k8s");
+    }
+
+    #[test]
+    fn k8s_parses_the_secret_namespace_and_resource_knobs() {
+        let config = parse(&[
+            (TOKEN_VAR, "t"),
+            (LAUNCHER_VAR, "k8s"),
+            (LAUNCHER_CMD_VAR, "/usr/local/bin/kubectl"),
+            (LAUNCHER_IMAGE_VAR, "freeorbit:test"),
+            (LAUNCHER_KEY_SECRET_VAR, "freeorbit-credentials"),
+            (LAUNCHER_NAMESPACE_VAR, "sessions"),
+            (LAUNCHER_PULL_POLICY_VAR, "Always"),
+            (LAUNCHER_CPU_REQUEST_VAR, "100m"),
+            (LAUNCHER_CPU_LIMIT_VAR, "1"),
+            (LAUNCHER_MEMORY_REQUEST_VAR, "64Mi"),
+            (LAUNCHER_MEMORY_LIMIT_VAR, "512Mi"),
+            (LAUNCHER_SKILLS_CONFIGMAP_VAR, "freeorbit-skills"),
+            (LAUNCHER_MCP_CONFIGMAP_VAR, "freeorbit-mcp"),
+        ])
+        .unwrap();
+        assert_eq!(config.launcher.command, "/usr/local/bin/kubectl");
+        assert_eq!(config.launcher.image, "freeorbit:test");
+        assert_eq!(
+            config.launcher.key_secret.as_deref(),
+            Some("freeorbit-credentials")
+        );
+        assert_eq!(config.launcher.namespace.as_deref(), Some("sessions"));
+        assert_eq!(config.launcher.image_pull_policy, "Always");
+        assert_eq!(config.launcher.cpu_request, "100m");
+        assert_eq!(config.launcher.cpu_limit, "1");
+        assert_eq!(config.launcher.memory_request, "64Mi");
+        assert_eq!(config.launcher.memory_limit, "512Mi");
+        assert_eq!(
+            config.launcher.skills_config_map.as_deref(),
+            Some("freeorbit-skills")
+        );
+        assert_eq!(
+            config.launcher.mcp_config_map.as_deref(),
+            Some("freeorbit-mcp")
+        );
+    }
+
+    #[test]
+    fn k8s_without_any_key_source_fails_closed() {
+        let error = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_VAR, "k8s")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(PROVIDER_KEY_FILE_VAR), "{error}");
+        assert!(error.contains(LAUNCHER_KEY_SECRET_VAR), "{error}");
+        assert!(
+            error.contains("agent container never receives it"),
+            "it must say the agent never receives the key: {error}"
+        );
     }
 
     #[test]

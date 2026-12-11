@@ -1,0 +1,26 @@
+# A workspace the session cannot change: the real one.
+#
+# `docker compose -f deploy/compose.yaml -f deploy/compose.ephemeral.yaml up` runs the same two
+# containers with one difference that matters: the project tree is mounted **read-only** and
+# the session works on a copy inside its state volume.
+#
+# Without this override `--ephemeral` is still a promise the runtime keeps (edits land in the
+# copy and a diff is returned), but it is a *procedural* promise: the seed stays reachable by
+# absolute path, so a session that ignores `$PWD` can write to it. Read-only makes it physical.
+#
+# This is the compose answer to the one part of "irreversible actions" no approval prompt can
+# fix — see docs/roadmap.md item 1 and docs/operations.md ("A workspace the session may
+# destroy").
+
+services:
+  agent:
+    environment:
+      # The entrypoint passes no flags, so the deployment turns the copy on.
+      ORBIT_EPHEMERAL: "1"
+    volumes:
+      # Replaces the read-write mount from compose.yaml. The session copies this into
+      # /state/ephemeral/<session>/work and works there; the original stays as it was.
+      - ${WORKDIR:-./workspace}:/work:ro
+
+  # Nothing else changes: the gateway still holds the key, the audit volume still outlives the
+  # containers, and `docker compose down` keeps both volumes.

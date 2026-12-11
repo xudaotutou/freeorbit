@@ -293,6 +293,25 @@ smaller model-chosen timeout is kept): the enforced half of a fixed-cutoff harne
 what the benchmark's `fixed30` arm uses. `ORBIT_LLM_MIN_INTERVAL_MS` spaces model requests
 apart inside one process, for endpoints that rate-limit by the second.
 
+### A workspace the session may destroy
+
+`orbitd run --ephemeral` copies the workspace into the session's state directory, runs there,
+and writes a unified diff next to the session record:
+
+```bash
+orbitd run --ephemeral "refactor the parser"      # edits happen in a copy
+orbitd run --ephemeral --apply "refactor the parser"   # a person applies them afterwards
+```
+
+The real tree is untouched without `--apply`, so `rm -rf` in the workspace costs the copy.
+`ORBIT_EPHEMERAL=1` does the same for a container, where the entrypoint passes no flags. The
+diff is at `$ORBIT_HOME/ephemeral/<session>/workspace.diff`; the console shows it. Copying
+skips `target/`, `node_modules/`, `.mooncakes/`, `_build/` and `__pycache__/`, and reproduces
+symlinks instead of following them.
+
+For the guarantee to be physical rather than procedural, mount the seed **read-only** and let
+the copy be the only writable place (see `deploy/compose.ephemeral.yaml`).
+
 `ORBIT_SKILLS` (default `/skills`) is a **read-only** directory of `SKILL.md` files. The host
 scans it once per run and writes `<session>/skills/index.json`; the prompt points at that
 index, and the model reads whichever skill it decides it needs. Nothing is injected into the

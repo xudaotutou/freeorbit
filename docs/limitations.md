@@ -46,10 +46,13 @@
   `ORBIT_HUMAN_DIR` unset falls back to the session directory, where the model can write — the
   default is safe for the shipped manifests, not a property of the binary alone.
 
-- **The workspace is a bind mount of a real directory.** `rm -rf` inside it is irreversible
-  for the person who mounted it, and a model that edits `deploy/*.yaml` changes what the next
-  deployment runs. A disposable workspace (copy in, throw away, take a diff out) is the fix
-  and is on the roadmap; a per-command approval prompt would not fix it.
+- **A disposable workspace is opt-in, and a copy is not a sandbox.** `run --ephemeral` copies
+  the tree in and returns a diff, so `rm -rf` costs the copy. But the *source* is still mounted
+  where the session can reach it by absolute path unless the deployment mounts it read-only,
+  and a copy is a copy: a large tree pays the copy cost, and a session that ignores `$PWD` and
+  writes to `/work/...` writes to the real tree when that mount is writable. The shipped
+  `compose.ephemeral.yaml` mounts the seed read-only, which is the version with a physical
+  guarantee rather than a procedural one.
 - **Workspace hygiene is a step, not a boundary.** `scripts/workspace-scan.sh` reports the
   credential files it knows about (`.env*`, private keys, `.npmrc`, `.git-credentials`, cloud
   credential files, key material, tokens in `.git/config`, sockets) before a container starts,
@@ -58,9 +61,13 @@
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
-- **There is no tamper-evident audit.** A session keeps a transcript and a `meta.json`; neither
-  is signed, and neither attributes an action beyond "the model did it". A deployment owner
-  cannot currently prove what happened in a session after the fact.
+- **The audit chain proves the ledger was not edited after the fact, and nothing more.** Each
+  line carries `prev`/`hash`, so a changed digit or a deleted line is reported where it
+  happened; `orbitd-audit seal` catches the tail truncation a chain cannot. It does not prove
+  that nothing was *left out*: a gateway that never wrote a line leaves a perfectly valid
+  chain, and a gateway that was modified could write a valid-looking one. Attribution is still
+  "the model did it" — a session has no per-user identity inside it. The transcript remains the
+  model's draft, not evidence.
 - **The sandbox has no egress policy.** The credential is outside it (see
   [the gateway](operations.md#the-credential-gateway)), but the network is not: a command can still reach
   the internet. `unshare -n` is denied inside the container, so closing this needs a
@@ -75,6 +82,10 @@
   is recorded as *unfinished*, not as never having existed — that distinction is the whole
   point, because the model asked for the work and its log file may still hold the output.
   Only the most recent 16 records are replayed.
+- **The console starts sessions but does not supervise them.** A launched container or Pod is
+  recorded in `launches.jsonl` and can be stopped from the UI; there is no restart, no health
+  reconciliation, and no per-user quota yet. `ORBIT_DONE_FILE`'s handshake is not wired into the
+  launcher, so a gateway container outlives its agent until someone stops the session.
 - **The budget is per session.** Two processes have two ceilings; a shared fleet ceiling
   would need an external counter and was deliberately dropped with the shell runtime.
 

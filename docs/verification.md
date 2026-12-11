@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 291 checks: 229 runtime + 27 gateway + 19 deployment + 16 workspace
+make check   # 609 shell checks + 120 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -66,10 +66,49 @@ make check   # 291 checks: 229 runtime + 27 gateway + 19 deployment + 16 workspa
   same run completes through the gateway, `doctor` says where the key lives without printing
   it, and a one-shot deployment can finish: the gateway exits when the session's done file
   appears instead of serving forever.
+- **34 skills checks**: a catalog is scanned into `<session>/skills/index.json` with names,
+  descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
+  never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
+  the directory name; the prompt names the index exactly once and contains no skill content.
+- **50 credential-gateway ledger checks**: one line per forwarded call in both provider
+  shapes, a failure line with the status and no tokens, a discovery or health call that
+  writes nothing, `ORBIT_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
+  producing ten whole JSON documents with no interleaving.
+- **98 host checks** including the human channel: a command no longer sees `$ORBIT_INBOX`,
+  writing through it fails, a decoy path exported by the deployment is not inherited, and a
+  message written to the isolated inbox still reaches the model.
+- **19 cancellation checks** (`tests/cancel_race_tests.sh`): twenty cancellations per round,
+  each leaving a readable terminal record for every agent task, including one cancelled while
+  it is still queued behind another agent — the case that used to produce no `meta.json` at
+  all.
+- **19 disposable-workspace checks**: the copy is what commands see, the source tree is
+  byte-identical afterwards, a same-size edit is still detected, `--apply` carries edits and
+  deletions back, `ORBIT_EPHEMERAL=1` does the same as the flag, and a missing source refuses
+  to run rather than editing the wrong tree.
+- **60 MCP checks**: `orbit-mcp list` and `call`, the JSON-RPC body the upstream really
+  receives, a bearer key injected by the gateway and never visible to the client, an
+  unconfigured server refused before any upstream call, and every MCP call appearing in the
+  ledger as `mcp:<server>/<tool>`.
+- **93 audit checks**: a real gateway and mock provider produce a ledger whose chain
+  `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
+  line it happened; the chain continues across a gateway restart; `summary` totals match;
+  CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
+- **36 console API tests** and **20 console launcher tests**: the API's auth split (data
+  needs the token, the page shell does not, 401 before 404), id and static-path traversal
+  refusal, the two writes only, no provider key in the crate, and — with a stub container
+  runtime — the launcher's argv: state and workspace mounts, `ORBIT_HOME=/state`, and no key
+  in the agent's command line or environment.
+- **45 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
+  `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
+  poll, and a 401 returning to the token form.
 - Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
   has exactly one owner.
+
+Every one of those suites is wired into `make check`; none is a side script someone has to
+remember. The Rust tests are run by the same target (`session`, `console`, `mcp`, `audit`,
+`tui`), so a change that breaks one fails the loop.
 
 The offline suite never calls a model. For that there is `make smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
