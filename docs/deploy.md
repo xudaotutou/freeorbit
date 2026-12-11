@@ -42,7 +42,7 @@ Prefer a copy over a mount when the directory matters: `cp -a project /tmp/sessi
 ## Prerequisites
 
 ```bash
-make image                     # ~2 minutes: musl binaries + Alpine image, 26.5 MB
+make image                     # ~2 minutes: musl binaries + Alpine image, 28.2 MB
 export ORBIT_API_KEY=sk-...    # the key never enters the agent container
 export ORBIT_MODEL=gpt-4o-mini
 ```

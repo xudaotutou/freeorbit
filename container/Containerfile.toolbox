@@ -1,0 +1,58 @@
+# FreeOrbit toolbox: Jujutsu only, on purpose.
+#
+# This is NOT a release image. Neither `make image` nor the release workflow references
+# this file; `make image-toolbox` builds it by hand when a session wants version control
+# without the toolchain that produces the shipped runtime. A mistake here therefore
+# cannot reach a published tag.
+#
+# Why a second image: the shipping image is one static runtime with no tools, and the
+# host's toolchain has no business inside a guest workspace. This image is the opposite
+# trade -- bash, CA certificates and a single jj binary, nothing that can build or
+# publish FreeOrbit.
+#
+# No git, deliberately. jj's Git backend is native for the local operations (init,
+# status, commit, absorb, log, diff), so `jj git init --colocate` imports a real Git
+# repository without a git binary on PATH. Only the commands that shell out to git
+# (`clone`, `fetch`, `push`) fail; that is the documented boundary this image exists to
+# exercise, not an oversight. See docs/limitations.md.
+FROM alpine:3.20
+
+# bash is the one runtime dependency: the host executes model commands with `bash -lc`,
+# and the toolbox must feel like the workspace, not like a busybox shell. ca-certificates
+# is what any https-capable tool needs; nothing here fetches over the network today, but
+# an image without a trust store fails confusingly the day something does.
+RUN apk add --no-cache bash ca-certificates
+
+# jj 0.48.0, x86_64 static musl release. Pinned by the sha256 of the release tarball,
+# computed from the asset at
+#   https://github.com/jj-vcs/jj/releases/download/v0.48.0/jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz
+# on 2026-12-11. The tarball is downloaded in its own layer, checked, and only `./jj` is
+# installed: its LICENSE/README are not copied because the repository already carries
+# the Apache-2.0 text and the image ships no docs.
+#
+# The binary arrives stripped upstream (~33.2 MiB); do not strip it again, and do not
+# "optimise" it -- the pin is on the published bytes, and rebuilding jj is not this
+# image's job.
+ARG JJ_VERSION=0.48.0
+ARG JJ_SHA256=8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e
+ARG JJ_URL=https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-x86_64-unknown-linux-musl.tar.gz
+
+# `sha256sum -c` is a build gate, not a log line: a changed tarball aborts the build
+# before anything is installed. busybox on Alpine provides wget, tar and sha256sum, so
+# the fetch layer needs no extra package and leaves no tarball behind.
+RUN set -eux; \
+    wget -q -O /tmp/jj.tar.gz "$JJ_URL"; \
+    echo "$JJ_SHA256  /tmp/jj.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/jj.tar.gz -C /tmp ./jj; \
+    install -m 0755 /tmp/jj /usr/local/bin/jj; \
+    rm -f /tmp/jj.tar.gz /tmp/jj; \
+    jj --version
+
+# There is no git to read a global identity from, and jj refuses to describe a commit
+# without an author, so the identity is baked in as a default the operator can override
+# with `-e JJ_USER=...`. A throwaway box wants a working `jj commit` more than it wants
+# a naming prompt.
+ENV JJ_USER=agent \
+    JJ_EMAIL=agent@localhost
+
+WORKDIR /work

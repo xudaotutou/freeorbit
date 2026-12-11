@@ -6,9 +6,9 @@ component, and a boundary stack that starts before the container.**
 | | |
 |---|---|
 | version | `0.14.0` (tag `v0.14.0`): the browser can start and stop sessions, and the full-screen TUI is gone — the terminal door is `watch`/`say`/`stop` |
-| checks | **727** offline — no key, no network, no container (`make check`, ~1 min) |
+| checks | **734** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
-| image | 11.6 MB compressed (Alpine + four static binaries + a 196 KB component) |
+| image | 12.2 MB compressed, 28.2 MB on disk (Alpine + four static binaries + a 196 KB component) |
 | licence | MIT |
 
 ## What it is
@@ -38,15 +38,15 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
   └── rootless, hardened containers                                    ← boundary 1: OS
         │
         ├── agent container ──────────────────────────────────────────────────────────
-        │     ├── orbitd  (Rust, static musl, 12.8 MB)                 ← boundary 2: system host
+        │     ├── orbitd  (Rust, static musl, 13.0 MB)                 ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one session per process; several sessions are several containers
-        │     └── orbit-agent.component.wasm  (MoonBit, 195 KB)        ← boundary 3: logic host
+        │     └── orbit-agent.component.wasm  (MoonBit, 196 KB)        ← boundary 3: logic host
         │         the loop, its memory policy and its time budget
         │         imports 7 typed capabilities, exports run/prompt/version
         │
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential
-            orbit-llm-gateway (MoonBit, native, static, 2.6 MB)
+            orbit-llm-gateway (MoonBit, native, static, 2.7 MB)
             holds the provider key, forwards model calls, runs no commands
 ```
 
@@ -85,7 +85,7 @@ Three commands. Requirements: a container runtime with Compose (Docker Compose v
 [Development](docs/development.md) to build the image once.
 
 ```bash
-make image                                   # ~2 min: the Alpine image, 26.5 MB
+make image                                   # ~2 min: the Alpine image, 28.2 MB
 export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
 docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
@@ -124,7 +124,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 727 checks, no key, no network, no container (~1 min)
+make check                                   # 734 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -169,7 +169,10 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
   else's; per-owner session and spend quotas; retention for the disposable copies.
 - **A workspace the session cannot keep** — `--ephemeral` copies the tree in and returns a
   diff; `--apply` gives it back, and only a person can pass that. `deploy/compose.ephemeral.yaml`
-  mounts the seed read-only, which makes it a physical guarantee rather than a promise.
+  mounts the seed read-only, which makes it a physical guarantee rather than a promise. A
+  separate jj-only toolbox image (`make image-toolbox`) gives a session local history without
+  adding tools to the shipping image — the refusals around it are
+  [ADR 0007](docs/adr/0007-tools-and-verification.md).
 - **Skills and MCP** — a read-only skills catalog the model opens only when a task matches, and
   `orbit-mcp call` for external tools whose credentials never enter the sandbox (the gateway
   adds them).
@@ -189,7 +192,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
   usage ledger, and which the console (and `orbitd watch`) show. It is the host's word, not
   the model's: the limitation that follows from a shared container is written down rather
   than papered over.
-- **Measurement** — 716 offline shell checks and 205 Rust tests in one `make check`, plus a
+- **Measurement** — 734 offline shell checks and 206 Rust tests in one `make check`, plus a
   benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -200,7 +203,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
 | [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |
-| [Verification](docs/verification.md) | exactly what the 727 checks cover |
+| [Verification](docs/verification.md) | exactly what the 734 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [The console](docs/adr/0006-console-control-plane.md) | why the UI is a separate control plane: no key, a read-only human channel, spend recorded outside the sandbox |
 | [Multi-user console](docs/multi-user.md) | identity modes (token/header/jwt), session ownership, per-owner quotas, retention, and the console's own audit trail |
@@ -209,7 +212,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 | [Audit](docs/audit.md) | the hash-chained usage ledger: what it proves, and what it does not |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
-| [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane |
+| [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification |
 
 ## Licence
 

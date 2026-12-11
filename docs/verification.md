@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 727 shell checks + 205 Rust tests, all offline
+make check   # 734 shell checks + 206 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -11,26 +11,28 @@ make check   # 727 shell checks + 205 Rust tests, all offline
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **95 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
-  transcript the guest keeps, a prose reply is rejected inside the loop and the loop
-  continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
-  of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
-  command's whole process group is killed, and background tasks behave: handle returned
-  without blocking, poll/wait report the real state, the log carries output, `cancel` and the
-  per-task deadline kill the group, a session reclaims its tasks, an unknown id is an error,
-  and the concurrency cap holds. A resumed session still reports how a finished task ended,
-  a task the process died in the middle of is reported as unfinished rather than unknown, and
-  a sub-agent cancelled the moment it was spawned ends as cancelled instead of running on. A resumed session keeps its start time and accumulates
-  its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
-  in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
-  sweep without touching a running job, the escapee is reclaimed right after its deadline
-  rather than at session end, every observation carries the status footer, and the model's
-  own edit to its transcript survives the session, and a sub-agent gets its own session
-  directory, can be waited on or cancelled, cannot nest past the cap, and is stopped when
-  its parent ends. A command with `stop_on` stops on the pattern
-  (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
-  never appears.
-- **45 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+- **144 host checks**, including 41 cancellation checks: the guest loop really runs commands,
+  its output reaches the transcript the guest keeps, a prose reply is rejected inside the loop
+  and the loop continues, the meter charges reported usage, a turn-budget stop is a typed
+  failure, a batch of two 1 s commands finishes in ~1.15 s with both results in one turn, a
+  timed-out command's whole process group is killed, and background tasks behave: handle
+  returned without blocking, poll/wait report the real state, the log carries output, `cancel`
+  and the per-task deadline kill the group, a session reclaims its tasks, an unknown id is an
+  error, and the concurrency cap holds. A resumed session still reports how a finished task
+  ended, a task the process died in the middle of is reported as unfinished rather than
+  unknown, and a sub-agent cancelled the moment it was spawned ends as cancelled instead of
+  running on. A resumed session keeps its start time and accumulates its turns and spend, an
+  interrupt exits 130, records `interrupted`, and stops the in-flight command's whole group;
+  and a `setsid` escapee is reclaimed by the subreaper sweep without touching a running job,
+  the escapee is reclaimed right after its deadline rather than at session end, every
+  observation carries the status footer, and the model's own edit to its transcript survives
+  the session, and a sub-agent gets its own session directory, can be waited on or cancelled,
+  cannot nest past the cap, and is stopped when its parent ends. A command with `stop_on`
+  stops on the pattern (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion
+  when the pattern never appears. The human channel is covered here too: a command no longer
+  sees `$ORBIT_INBOX`, writing through it fails, a decoy path exported by the deployment is
+  not inherited, and a message written to the isolated inbox still reaches the model.
+- **56 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   session ids that try to leave the sessions directory (including one arriving inside a bundle,
   which must be refused *and* must leave the directory it named untouched), an error naming its
   cause rather than only its action, `show` printing a readable time, and the stdout-is-the-
@@ -54,6 +56,10 @@ make check   # 727 shell checks + 205 Rust tests, all offline
   gateway and never in the agent, the agent is keyless, the done-file handshake is on both
   sides with one shared volume, every container drops all capabilities, and no literal key
   is committed.
+- **15 deployment-state checks** (`scripts/check-deploy-state.sh`): every shipped manifest keeps
+  the session record under `/state` and the workspace at `/work` (including the read-only
+  ephemeral compose override), the state volume is declared where the host needs it, and the
+  agent's side of the done-file handshake is intact.
 - **27 credential-gateway checks**: the key is added by the gateway and absent from the
   agent, an OpenAI body carries the injected tags, the Anthropic shape gets `x-api-key` and
   a version header, a 429 is passed through rather than retried twice, an unreachable
@@ -67,45 +73,54 @@ make check   # 727 shell checks + 205 Rust tests, all offline
   descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
   never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
   the directory name; the prompt names the index exactly once and contains no skill content.
-- **50 credential-gateway ledger checks**: one line per forwarded call in both provider
+- **62 credential-gateway ledger checks**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
   writes nothing, `ORBIT_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
   producing ten whole JSON documents with no interleaving.
-- **98 host checks** including the human channel: a command no longer sees `$ORBIT_INBOX`,
-  writing through it fails, a decoy path exported by the deployment is not inherited, and a
-  message written to the isolated inbox still reaches the model.
-- **19 cancellation checks** (`tests/cancel_race_tests.sh`): twenty cancellations per round,
-  each leaving a readable terminal record for every agent task, including one cancelled while
-  it is still queued behind another agent — the case that used to produce no `meta.json` at
-  all.
-- **19 disposable-workspace checks**: the copy is what commands see, the source tree is
+- **21 disposable-workspace checks**: the copy is what commands see, the source tree is
   byte-identical afterwards, a same-size edit is still detected, `--apply` carries edits and
-  deletions back, `ORBIT_EPHEMERAL=1` does the same as the flag, and a missing source refuses
-  to run rather than editing the wrong tree.
+  deletions back, `ORBIT_EPHEMERAL=1` does the same as the flag, a missing source refuses to
+  run rather than editing the wrong tree, and version-control metadata is handled
+  deliberately: jj's machine-local `.jj/` is not copied, `.git/` is kept so history inspection
+  can be the task, and the diff ignores both.
+- **5 process-isolation checks** (`tests/isolation_tests.sh`): `orbitd doctor` reports which
+  command-isolation mode is active, a host that forbids nested namespaces degrades to the
+  shared PID namespace and says so, `ORBIT_ISOLATE_COMMANDS=0` forces the old behaviour, a
+  forced-off command still sees the shared process tree, and the deadline still kills the
+  whole group under isolation.
+- **23 exec-record checks** (`tests/exec_log_tests.sh`): every command the host starts appends
+  one hash-chained line to `<session>/exec.jsonl` (one line per command, the exit code, the
+  workdir, `stopped_early`, sequence numbers from one, genesis as the first `prev`); the
+  independent `orbitd-audit` verifier accepts the chain and reports a rewritten command at the
+  line it happened; a resumed run appends instead of truncating; `ORBIT_EXEC_LOG` moves the
+  record; an unwritable record does not fail the session; and the timeline shows the command
+  with its exit code and duration.
 - **60 MCP checks**: `orbit-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the
   ledger as `mcp:<server>/<tool>`.
-- **93 audit checks**: a real gateway and mock provider produce a ledger whose chain
+- **163 audit checks**: a real gateway and mock provider produce a ledger whose chain
   `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
   line it happened; the chain continues across a gateway restart; `summary` totals match;
   CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
-- **36 console API tests** and **20 console launcher tests**: the API's auth split (data
-  needs the token, the page shell does not, 401 before 404), id and static-path traversal
-  refusal, the two writes only, no provider key in the crate, and — with a stub container
-  runtime — the launcher's argv: state and workspace mounts, `ORBIT_HOME=/state`, and no key
-  in the agent's command line or environment.
-- **45 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
+- **113 console tests** (54 unit tests in the crate and 59 integration tests): the API's auth
+  split (data needs the token, the page shell does not, 401 before 404), id and static-path
+  traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
+  and quotas, and — with a stub container runtime — the launcher's argv: state and workspace
+  mounts, `ORBIT_HOME=/state`, and no key in the agent's command line or environment.
+- **98 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
   `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
   poll, and a 401 returning to the token form.
 - Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
-  has exactly one owner.
+  has exactly one owner. These run in CI rather than in `make check`.
 
-Every one of those suites is wired into `make check`; none is a side script someone has to
-remember. The Rust tests are run by the same target (`session`, `console`, `mcp`, `audit`), so a
-change that breaks one fails the loop.
+Every shell suite above is wired into `make check`; none is a side script someone has to
+remember. The Rust tests are run by the same target (`host --lib`, `session`, `console`, `mcp`,
+`audit`), so a change that breaks one fails the loop. The one deliberate exception is the UI
+wire test: it needs node/jsdom and the MoonBit toolchain, so CI runs `make ui-check` and
+`node ui/test/wire.test.mjs` on every change instead.
 
 The offline suite never calls a model. For that there is `make smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
@@ -113,9 +128,8 @@ It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local l
 key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
 (2 turns, $0, `hello.txt` written, record done with a finish time).
 
-The container is verified two ways: by the `release` workflow on a tag (green on `v0.9.0` — it
+The container is verified two ways: by the `release` workflow on a tag (green on `v0.14.0` — it
 builds the musl binaries, runs `version` and `doctor`, runs an offline session, and checks
 that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
 with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
 session through the gateway, and the hardened flag set.
-

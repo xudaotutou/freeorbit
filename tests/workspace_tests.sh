@@ -102,6 +102,41 @@ check "ORBIT_EPHEMERAL turns the copy on without a flag" "x" "$(cat "$proj3/f.tx
 check "ORBIT_EPHEMERAL produced a diff" "yes" \
   "$([ -f "$TMP/state3/ephemeral/s4/workspace.diff" ] && echo yes || echo no)"
 
+# ---- jj metadata is skipped on copy-in; the diff ignores jj and git metadata ------
+# A jj/git checkout in the source tree: jj's `.jj/` is machine-local and is not copied, but
+# `.git/` is kept because inspecting git history can be the task. A session that runs jj in
+# the copy writes fresh metadata; the workspace diff must still describe just the real edit.
+proj4=$TMP/proj4
+mkdir -p "$proj4/src" "$proj4/.jj/repo/store" "$proj4/.git/objects/ab"
+printf 'hello\n' > "$proj4/src/a.txt"
+printf 'object' > "$proj4/.jj/repo/store/0001"
+printf 'object' > "$proj4/.git/objects/ab/cdef"
+cat > "$TMP/vcs-copy.txt" <<'MOCK'
+{"action":"exec","shell":"printf 'edited\n' > src/a.txt","timeout_s":5}
+{"action":"done","summary":"edited the copy"}
+MOCK
+( cd "$TMP" && ORBIT_MOCK="$TMP/vcs-copy.txt" ORBIT_HOME="$TMP/state5" ORBIT_AGENT_COMPONENT="$AGENT" \
+    ORBIT_WORKDIR="$proj4" "$ORBITD" run --ephemeral --session s5 "vcs copy" \
+    > "$TMP/out.s5" 2> "$TMP/err.s5" )
+work5=$TMP/state5/ephemeral/s5/work
+check "the copy keeps .git for history, skips jj's .jj" "yes" \
+  "$([ -f "$work5/src/a.txt" ] && [ -f "$work5/.git/objects/ab/cdef" ] && [ ! -e "$work5/.jj" ] \
+      && echo yes || echo no)"
+
+# A session that runs jj (or git) in the copy: neither object store may reach the diff.
+cat > "$TMP/vcs-diff.txt" <<'MOCK'
+{"action":"exec","shell":"printf 'edited\n' > src/a.txt && mkdir -p .jj/repo && printf 'op' > .jj/repo/op_store && printf 'ref: x\n' > .git/HEAD","timeout_s":5}
+{"action":"done","summary":"edited with jj and git metadata present"}
+MOCK
+( cd "$TMP" && ORBIT_MOCK="$TMP/vcs-diff.txt" ORBIT_HOME="$TMP/state6" ORBIT_AGENT_COMPONENT="$AGENT" \
+    ORBIT_WORKDIR="$proj4" "$ORBITD" run --ephemeral --session s6 "vcs diff" \
+    > "$TMP/out.s6" 2> "$TMP/err.s6" )
+diff6=$TMP/state6/ephemeral/s6/workspace.diff
+check "the diff reports the real edit, not the .jj/.git metadata" "yes" \
+  "$(grep -q 'workspace: 0 added, 0 removed, 1 modified' "$TMP/err.s6" \
+      && grep -q 'b/src/a.txt' "$diff6" && ! grep -q -e '\.jj' -e '\.git' "$diff6" \
+      && echo yes || echo no)"
+
 # ---- flags that make no sense are refused, not ignored ---------------------------
 check "--apply without --ephemeral is refused" "yes" \
   "$("$ORBITD" run --apply "x" 2>&1 | grep -q -- '--apply needs --ephemeral' && echo yes || echo no)"

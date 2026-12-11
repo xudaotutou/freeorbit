@@ -12,10 +12,13 @@
 //!
 //! What a copy is: a recursive walk that copies regular files, recreates directories and
 //! reproduces symlinks as symlinks (never dereferenced, so a link to `/etc` cannot be used to
-//! pull host files into the copy). What it is not: a hardlink farm, a reflink clone or a
-//! filesystem snapshot — those are cheaper but not portable, and this runs in a container.
+//! pull host files into the copy). It skips build output and jj's `.jj/` metadata, but keeps a
+//! `.git/`: inspecting history can be the task itself. Both metadata directories are ignored
+//! by the diff. What it is not: a hardlink farm, a reflink clone or a filesystem snapshot —
+//! those are cheaper but not portable, and this runs in a container.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -26,11 +29,45 @@ use crate::sessions;
 /// Directories that are never worth copying into a throwaway workspace: they are large,
 /// reproducible, and a session that needs one can regenerate it.
 ///
-/// `.git` is deliberately **not** excluded by name alone — see [`SKIP_DIRS`]; a repository
-/// that the task is about (git history inspection) would break. Instead the copy keeps
-/// `.git` but a session that clones inside it is still contained, because the copy is thrown
-/// away. Size is the reason this list exists, not secrecy.
+/// `.git` is deliberately **not** excluded by name alone — see [`SKIP_COPY_DIRS`]; a
+/// repository that the task is about (git history inspection) would break. Instead the copy
+/// keeps `.git` but a session that clones inside it is still contained, because the copy is
+/// thrown away. Size is the reason this list exists, not secrecy.
 const SKIP_DIRS: &[&str] = &["target", "node_modules", ".mooncakes", "_build", "__pycache__"];
+
+/// Metadata that is never copied into a throwaway workspace.
+///
+/// `.jj/` is jj's working-copy metadata: it is large, records machine-local absolute paths,
+/// and a copy would inherit state bound to the original path. A session that wants jj history
+/// in the copy initialises its own repo there. `.git/` is **not** here on purpose (see
+/// [`SKIP_DIRS`]): a task may be about git history, so a copy keeps it.
+const SKIP_COPY_DIRS: &[&str] = &[".jj"];
+
+/// Metadata the diff ignores on both sides.
+///
+/// A session that runs version control in the copy creates or updates object stores; none of
+/// that belongs in the workspace diff a person reviews. `.jj/` is not copied in the first
+/// place, and `.git/` is copied but excluded from the comparison, so a session's git commands
+/// never show up as workspace changes.
+const DIFF_SKIP_DIRS: &[&str] = &[".jj", ".git"];
+
+/// True for a metadata directory [`copy_tree`] must not copy, at any depth.
+fn is_skipped_copy_dir(name: &OsStr) -> bool {
+    SKIP_COPY_DIRS.contains(&name.to_string_lossy().as_ref())
+}
+
+/// True for a metadata directory [`Ephemeral::diff`] must leave out, at any depth.
+fn is_skipped_diff_dir(name: &OsStr) -> bool {
+    DIFF_SKIP_DIRS.contains(&name.to_string_lossy().as_ref())
+}
+
+/// True for a relative path that lies inside a directory [`Ephemeral::diff`] ignores. Needed
+/// because the copy holds `.git/` files that the post-run snapshot does not, and they must not
+/// be reported as removed.
+fn is_ignored_path(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::Normal(name) if is_skipped_diff_dir(name)))
+}
 
 /// A copy of a workspace, owned by one session.
 #[derive(Debug)]
@@ -176,7 +213,7 @@ fn copy_tree(
             continue;
         }
         if ty.is_dir() {
-            if SKIP_DIRS.contains(&name.to_string_lossy().as_ref()) {
+            if is_skipped_copy_dir(&name) || SKIP_DIRS.contains(&name.to_string_lossy().as_ref()) {
                 continue;
             }
             fs::create_dir_all(&dst)?;
@@ -217,6 +254,9 @@ fn walk(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, u64>) -> Result<()>
             continue;
         }
         if ty.is_dir() {
+            if is_skipped_diff_dir(&name) {
+                continue;
+            }
             walk(root, &child_rel, out)?;
         } else if ty.is_file() {
             out.insert(child_rel, entry.metadata()?.len());
@@ -234,7 +274,8 @@ impl Ephemeral {
     /// Compare the copy with the source tree it came from.
     ///
     /// File identity is (size, content): a same-size edit is caught by comparing bytes, so a
-    /// session that changes one digit does not slip through.
+    /// session that changes one digit does not slip through. Version-control metadata
+    /// (`.jj`, `.git`) is left out of the comparison on both sides — see [`DIFF_SKIP_DIRS`].
     pub fn diff(&self) -> Result<Diff> {
         let after = snapshot(&self.workdir)?;
         let mut changes = Vec::new();
@@ -262,6 +303,9 @@ impl Ephemeral {
             }
         }
         for path in self.files.keys() {
+            if is_ignored_path(path) {
+                continue;
+            }
             if !after.contains_key(path) {
                 changes.push(Change {
                     path: path.clone(),
@@ -460,6 +504,44 @@ mod tests {
         let ws = prepare("s4", &src).unwrap();
         assert!(ws.workdir.join("keep/a.txt").exists());
         assert!(!ws.workdir.join("target").exists(), "target/ is not copied");
+
+        let _ = ws.discard();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn jj_metadata_is_skipped_but_git_is_kept() {
+        let root = tmp("vcs");
+        let src = root.join("src");
+        fs::create_dir_all(src.join(".jj/repo/store")).unwrap();
+        fs::create_dir_all(src.join(".git/objects/ab")).unwrap();
+        fs::create_dir_all(src.join("sub/.jj")).unwrap();
+        fs::write(src.join("a.txt"), "one\n").unwrap();
+        fs::write(src.join(".jj/repo/store/0001"), "object").unwrap();
+        fs::write(src.join(".git/objects/ab/cdef"), "object").unwrap();
+        fs::write(src.join("sub/.jj/locked"), "x").unwrap();
+
+        // Copy-in skips jj's machine-local metadata at every depth, but keeps `.git`: the
+        // task may be to inspect git history.
+        let ws = prepare("s6", &src).unwrap();
+        assert_eq!(ws.size().0, 2, "a.txt and the .git object are copied");
+        assert!(!ws.workdir.join(".jj").exists(), ".jj/ is not copied");
+        assert!(!ws.workdir.join("sub/.jj").exists(), "a nested .jj/ is not copied");
+        assert!(ws.workdir.join(".git/objects/ab/cdef").is_file(), ".git/ is copied");
+
+        // A session that runs jj (or git) in the copy writes metadata of its own; the diff
+        // must report the real edit and nothing else.
+        fs::create_dir_all(ws.workdir.join(".jj/repo")).unwrap();
+        fs::write(ws.workdir.join(".jj/repo/op_store"), "new").unwrap();
+        fs::write(ws.workdir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(ws.workdir.join("a.txt"), "ONE\n").unwrap();
+
+        let d = ws.diff().unwrap();
+        assert_eq!(d.changes.len(), 1, "only the real edit is diffed: {:?}", d.changes);
+        assert_eq!(d.changes[0].path, PathBuf::from("a.txt"));
+        assert_eq!(d.changes[0].kind, ChangeKind::Modified);
+        assert!(d.patch.contains("-one") && d.patch.contains("+ONE"));
+        assert!(!d.patch.contains(".jj") && !d.patch.contains(".git"), "{}", d.patch);
 
         let _ = ws.discard();
         let _ = fs::remove_dir_all(root);

@@ -88,11 +88,13 @@ assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` w
 holds it, and `credential: key in this process` plus a warning naming both routes to it when
 it is in the run's own environment.
 
-The image is Alpine + two **statically linked** Rust binaries + the component: **25.8 MB**
-(23.6 MB before the gateway), and it runs as UID 1000 with no daemon inside. `orbitd`
-embeds wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed
-shell driver); `curl` and `jq` are gone too, because the host uses `ureq` and `serde_json`. `bash` stays — that is how model
-commands run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
+The image is Alpine + three **statically linked** Rust binaries (`orbitd`, `orbit-mcp`,
+`orbitd-audit`) + the static MoonBit gateway + the component: **28.2 MB** on disk
+(12.2 MB compressed), and it runs as UID 1000 with no daemon inside. `orbitd` embeds
+wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed shell
+driver); `git`, `curl`, `jq` and a MoonBit toolchain are absent too — the host uses `ureq`
+and `serde_json`, and a task that wants version control uses the separate `freeorbit:toolbox`
+image (`make image-toolbox`, ADR 0007). `bash` stays — that is how model commands run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
 scripted session, a background task, a keyless session through the gateway, and the hardened
 flag set all run inside the container.
 
