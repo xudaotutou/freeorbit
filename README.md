@@ -5,8 +5,8 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.12.0` (tag `v0.12.0`): every command the host runs is recorded as a hash-chained line, verifiable by the independent audit tool |
-| checks | **716** offline — no key, no network, no container (`make check`, ~1 min) |
+| version | `0.13.0` (tag `v0.13.0`): the terminal door is three small commands instead of a full-screen application, and one function decides where a person's message goes |
+| checks | **727** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 11.6 MB compressed (Alpine + four static binaries + a 196 KB component) |
 | licence | MIT |
@@ -176,6 +176,10 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 - **A ledger you can check** — every model call is one hash-chained line in the gateway's
   `usage.jsonl`; `orbitd-audit verify` recomputes the chain from raw bytes, `summary`/`spend`
   aggregate by model and owner, and `seal` catches the tail truncation a chain cannot.
+- **A terminal door that does not need a service** — `orbitd watch` follows a session's
+  timeline (and stops when it ends), `orbitd say` writes one line to the person's side, and
+  `orbitd stop` interrupts the command in flight. No daemon, no token, no browser; the same
+  actions the console API exposes, through the same channel resolution.
 - **A record of what actually ran** — every command the host starts is one hash-chained line in
   `<session>/exec.jsonl`, which `orbitd-audit verify` checks with the same code it uses for the
   usage ledger, and which the TUI and console show. It is the host's word, not the model's:

@@ -762,16 +762,16 @@ pub async fn send_message(
         )));
     }
 
-    let outcome = match backend.as_deref() {
-        // A session the console started: the person's words go to the directory the agent
-        // mounts read-only at /human, which is outside everything the model can write.
-        Some(_) => launcher::append_human(&launcher::human_dir(&state.config.home, &id), &body.text),
-        // A session started by hand: its human channel is the session's own inbox.
-        None => {
-            let (session, _dir, _owner) = open_session_for(&state, &identity, &id)?;
-            session.send_human(&body.text)
-        }
-    };
+    // A session started by hand must exist on disk; a launched one is proved by its record.
+    // Without this check a message to a nonexistent id would create a directory and answer 200.
+    if backend.is_none() {
+        open_session_for(&state, &identity, &id)?;
+    }
+    // One resolution for every door: the console, `orbitd say` and the TUI all write where the
+    // host reads. It used to be decided here (launched vs by hand), and the terminal wrote
+    // somewhere else, so a person's message to a launched session vanished while the terminal
+    // said it had been sent.
+    let outcome = orbit_session::send_human(&state.config.home, &id, &body.text);
     console_audit::record(
         &state.config.home,
         &identity.user,

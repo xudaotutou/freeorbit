@@ -38,6 +38,10 @@ pub fn usage() -> &'static str {
                                                    sub-agents are off unless allowed here
   sessions [--json]                                list sessions under $ORBIT_HOME
   show <id>                                        a session's record and result
+  watch [<id>] [--json]                            follow a session's timeline here;
+                                                    no service, no token, no browser
+  say <id> <text>                                  append one line to a session's human channel
+  stop <id>                                        ask a session to stop the running command
   ship <id> [file]                                 bundle a session for another node
   adopt <file>                                     unpack a session bundle here
   models                                           what the endpoint offers (context, price)
@@ -73,6 +77,9 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
         "run" => run(&rest).await,
         "sessions" => list_sessions(&rest),
         "show" => show(&rest),
+        "watch" => watch(&rest),
+        "say" => say(&rest),
+        "stop" => stop(&rest),
         "ship" => ship(&rest),
         "adopt" => adopt(&rest),
         "prompt" => {
@@ -312,6 +319,107 @@ fn show(args: &[String]) -> Result<()> {
         println!("\nresult:\n{text}");
     }
     Ok(())
+}
+
+/// `orbitd watch [<id>|--json]` — follow a session's timeline in the terminal.
+///
+/// This is what the full-screen TUI was for, without the TUI: it needs no service, no token and
+/// no browser, so it works over SSH on a machine where only files and `orbitd` exist. It prints
+/// the existing timeline, then polls for new rows and stops when the session has finished and
+/// there is nothing left to print — so it also composes: `orbitd watch x | grep '^\$ '`.
+fn watch(args: &[String]) -> Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let id = args.iter().find(|a| !a.starts_with('-')).cloned();
+    let id = match id {
+        Some(id) => {
+            sessions::validate_id(&id)?;
+            id
+        }
+        // No id: the newest session, which is what "watch" usually means at a prompt.
+        None => sessions::list()?
+            .into_iter()
+            .next()
+            .map(|s| s.id)
+            .ok_or_else(|| anyhow!("no sessions under {}", sessions::sessions_root().display()))?,
+    };
+    let session = orbit_session::Session::open(&sessions::session_dir(&id))?;
+    let mut seen = 0usize;
+    // Printable rows first, so a person who attaches late still sees the story.
+    let mut quiet_since_finish = 0usize;
+    loop {
+        let events = session.timeline(Some(seen.saturating_sub(1)));
+        for event in &events {
+            seen = event.seq + 1;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "seq": event.seq,
+                        "kind": format!("{:?}", event.kind).to_lowercase(),
+                        "detail": event.detail,
+                        "at": event.at,
+                    })
+                );
+            } else {
+                println!("{}", event.detail);
+            }
+        }
+        let _ = std::io::stdout().flush();
+        // Done means: the session is not running and two consecutive polls brought nothing.
+        // One quiet poll is not enough — the host writes meta before its last event, or the
+        // other way round, and exiting early would truncate the tail.
+        if !session.is_running() {
+            quiet_since_finish += 1;
+            if quiet_since_finish >= 2 {
+                return Ok(());
+            }
+        } else {
+            quiet_since_finish = 0;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// `orbitd say <id> <text>` — append one line to a session's human channel.
+///
+/// The path comes from the same function the console API uses (`orbit_session::human_inbox_for`),
+/// so a line written here lands where the running host reads it — including for a session the
+/// console started, whose channel is `<home>/human/<id>/`.
+fn say(args: &[String]) -> Result<()> {
+    let (id, text) = split_id_and_text(args, "say")?;
+    sessions::validate_id(&id)?;
+    let home = sessions::home();
+    orbit_session::send_human(&home, &id, &text)
+        .with_context(|| format!("could not write the human channel of {id}"))?;
+    println!("sent to {id} ({})", orbit_session::human_inbox_for(&home, &id).display());
+    Ok(())
+}
+
+/// `orbitd stop <id>` — ask the running host to stop the command in flight.
+fn stop(args: &[String]) -> Result<()> {
+    let id = args
+        .first()
+        .ok_or_else(|| anyhow!("stop needs a session id"))?;
+    sessions::validate_id(id)?;
+    let path = sessions::session_dir_checked(id)?.join("stop");
+    std::fs::write(&path, b"").with_context(|| format!("could not touch {}", path.display()))?;
+    println!("asked {id} to stop its current command ({})", path.display());
+    Ok(())
+}
+
+/// Split `<id> <text...>`: the id is one argument, the rest is the message (spaces kept).
+fn split_id_and_text(args: &[String], command: &str) -> Result<(String, String)> {
+    let id = args
+        .first()
+        .ok_or_else(|| anyhow!("{command} needs a session id and a message"))?
+        .clone();
+    let text = args[1..].join(" ");
+    if text.trim().is_empty() {
+        return Err(anyhow!(
+            "{command} needs a message after the id: `orbitd {command} <id> \"...\"`"
+        ));
+    }
+    Ok((id, text))
 }
 
 /// `meta.json` keeps times as `epoch:<seconds>` so the format has no timezone assumptions.

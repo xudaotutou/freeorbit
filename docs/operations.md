@@ -216,6 +216,27 @@ session twice, and opens no port — it can run on your laptop against a mounted
 The TUI is a separate crate: `ratatui` is not a dependency of `orbitd`, the binary is not in
 the image, and `cargo build --bin orbitd` never compiles it.
 
+### The same three actions without a full-screen UI
+
+The TUI needs a terminal with a size, cursor keys and a redraw loop. For a run over SSH, in a
+script, or on a machine where only files and `orbitd` exist, the same three things are small
+commands:
+
+```bash
+orbitd watch <id>          # the timeline, printed and followed; exits when the session ends
+orbitd watch <id> --json   # one JSON object per row, for a pipe
+orbitd say <id> "use make -j4"    # append one line to the person's side
+orbitd stop <id>           # ask the host to stop the command in flight
+```
+
+`watch` prints what the host saw — the model's steps, the commands and their exit codes from
+`exec.jsonl`, the turn status — and then polls every 300 ms. It returns when the session is no
+longer running and two consecutive polls bring nothing, so `orbitd watch "$id" | grep '^\$ '`
+is a command log and `orbitd watch "$id"` is a tail. `say` and `stop` write through
+`orbit_session::send_human` / the `stop` file — the same resolution the console API uses, so a
+message to a session the console started lands in `<home>/human/<id>/`, where that session's
+host actually reads it.
+
 ## Sessions and moving them between nodes
 
 A session is a plain directory, so a run can be moved and continued elsewhere:

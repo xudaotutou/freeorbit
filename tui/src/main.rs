@@ -150,7 +150,9 @@ impl App {
             return;
         };
         if info.running {
-            let result = info.session().and_then(|session| session.send_human(&text));
+            // The same resolution the console API and `orbitd say` use: a launched session's
+            // channel is `<home>/human/<id>/`, not the session's own inbox.
+            let result = orbit_session::send_human(&home(), info.id(), &text).map_err(|e| e.to_string());
             match result {
                 Ok(()) => {
                     self.status = format!("sent to {} (it will read it next turn)", info.id());

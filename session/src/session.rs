@@ -229,6 +229,48 @@ pub fn human_inbox_path(session_dir: &Path) -> PathBuf {
     session_dir.join(HUMAN_DIR).join("inbox.jsonl")
 }
 
+/// Where a person's words go for a session identified by id, from the *outside*.
+///
+/// Three doors write here — the TUI, `orbitd say`, and the console API — and they used to
+/// disagree, which is worse than either choice: the console wrote `<home>/human/<id>/` (the
+/// directory a launched agent mounts read-only at `/human`) while everything else wrote
+/// `<session>/human/`. A message sent from the terminal to a console-launched session landed in
+/// a file the host never reads, and the terminal said it was delivered.
+///
+/// The rule, in order:
+///
+/// 1. `ORBIT_HUMAN_DIR`, when the deployment moved it (absolute, or relative to the session).
+/// 2. `<home>/human/<id>/`, when it exists — the shape both launchers create.
+/// 3. `<session>/human/` — the default for a session started by hand.
+pub fn human_inbox_for(home: &Path, session: &str) -> PathBuf {
+    let session_dir = home.join("sessions").join(session);
+    if std::env::var_os("ORBIT_HUMAN_DIR").is_some() {
+        return human_inbox_path(&session_dir);
+    }
+    let launched = home.join("human").join(session);
+    if launched.is_dir() {
+        return launched.join("inbox.jsonl");
+    }
+    session_dir.join(HUMAN_DIR).join("inbox.jsonl")
+}
+
+/// Append one line to a session's human channel, creating the directory if needed.
+///
+/// One message is one line: the inbox is line-oriented and the host drains it at a turn
+/// boundary. Append, never truncate — a restart must not lose a conversation.
+pub fn send_human(home: &Path, session: &str, text: &str) -> std::io::Result<()> {
+    let path = human_inbox_for(home, session);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    writeln!(file, "{text}")
+}
+
 /// A lock file is held for the length of a run, so asking the kernel about it is what
 /// "live" means. The file itself survives the run; the lock does not.
 #[cfg(unix)]

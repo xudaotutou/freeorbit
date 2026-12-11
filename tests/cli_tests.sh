@@ -225,6 +225,63 @@ case $clean in
   *) ok "gateway mode prints no exposure warning" ;;
 esac
 
+# ---- the terminal door: watch, say, stop (what the full-screen TUI was for) ------------
+#
+# Three small commands instead of a 548-line ratatui application: they need no service, no token
+# and no browser, so they work over SSH where only files and `orbitd` exist — and they write the
+# human channel through the same function the console API uses, so a message cannot land in a
+# file the host never reads.
+WATCH_HOME="$TMP/terminal"
+mkdir -p "$WATCH_HOME"
+cat > "$TMP/terminal-mock.txt" <<'MOCK'
+{"action":"exec","shell":"echo watched-command","timeout_s":5}
+{"action":"done","summary":"one watched command"}
+MOCK
+( cd "$TMP" && ORBIT_MOCK="$TMP/terminal-mock.txt" ORBIT_HOME="$WATCH_HOME" \
+    ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_WORKDIR="$TMP" \
+    "$ORBITD" run --session term "watch me" > /dev/null 2>&1 )
+
+watched=$(ORBIT_HOME="$WATCH_HOME" timeout 20 "$ORBITD" watch term 2>&1); rc=$?
+check "watch exits when the session is finished" "0" "$rc"
+case "$watched" in
+  *'$ echo watched-command'*) ok "watch prints the command the host ran" ;;
+  *) bad "watch did not print the command: $watched" ;;
+esac
+case "$watched" in
+  *'watch me'*) ok "watch starts with the task the session was given" ;;
+  *) bad "watch did not print the task: $watched" ;;
+esac
+# The run's own summary (what `orbitd run` prints) is not a transcript row: the timeline has
+# the model's action, the command and the turn status, not the host's closing sentence.
+case "$watched" in
+  *'[turn 1 |'*) ok "watch prints the turn status line" ;;
+  *) bad "watch did not print the status line" ;;
+esac
+stdout_json=$(ORBIT_HOME="$WATCH_HOME" timeout 20 "$ORBITD" watch term --json 2>/dev/null | head -1)
+check "watch --json emits one object per row" "yes" \
+  "$(printf '%s' "$stdout_json" | jq -e 'has("seq") and has("kind") and has("detail")' >/dev/null 2>&1 && echo yes || echo no)"
+
+# say: the default shape (a session started by hand)
+ORBIT_HOME="$WATCH_HOME" "$ORBITD" say term "use make -j4" > /dev/null 2>&1
+check "say appends one line to the session's inbox" "use make -j4" \
+  "$(cat "$WATCH_HOME/sessions/term/human/inbox.jsonl" 2>/dev/null)"
+# say: the launched shape must win when it exists, or the message goes where the host never reads
+mkdir -p "$WATCH_HOME/human/term"
+ORBIT_HOME="$WATCH_HOME" "$ORBITD" say term "second message" > /dev/null 2>&1
+check "say uses the launched human channel when it exists" "second message" \
+  "$(cat "$WATCH_HOME/human/term/inbox.jsonl" 2>/dev/null)"
+check "the old path is left untouched once the channel moved" "1" \
+  "$(wc -l < "$WATCH_HOME/sessions/term/human/inbox.jsonl" | tr -d ' ')"
+check "say refuses a session id that leaves the directory" "yes" \
+  "$(ORBIT_HOME="$WATCH_HOME" "$ORBITD" say ../etc "x" 2>&1 | grep -qi 'invalid\|separator\|dot' && echo yes || echo no)"
+
+# stop: a file, which is what the host watches
+ORBIT_HOME="$WATCH_HOME" "$ORBITD" stop term > /dev/null 2>&1
+check "stop creates the stop file" "yes" \
+  "$([ -f "$WATCH_HOME/sessions/term/stop" ] && echo yes || echo no)"
+check "stop still refuses a traversal" "yes" \
+  "$(ORBIT_HOME="$WATCH_HOME" "$ORBITD" stop ../etc 2>&1 | grep -qi 'invalid\|separator\|dot' && echo yes || echo no)"
+
 # ---- the kernel fixture is still drivable ---------------------------------------------
 check "kernel step compiles a command" "exec" \
   "$("$ORBITD" kernel step 1 10 1000 '{"action":"exec","shell":"ls","timeout_s":5}' | jq -r .action)"

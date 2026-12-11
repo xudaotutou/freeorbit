@@ -34,7 +34,7 @@ pub mod session;
 pub mod timeline;
 
 pub use meta::Meta;
-pub use session::{Session, SessionInfo};
+pub use session::{human_inbox_for, send_human, Session, SessionInfo};
 pub use timeline::{Event, EventKind, TimelineCache};
 
 /// The subdirectory of a session that holds the human's write surface.

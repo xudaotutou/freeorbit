@@ -1,6 +1,6 @@
 [package]
 name = "orbitd"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 description = "FreeOrbit host: embeds the MoonBit agent component and serves its imports"
 license = "MIT"
@@ -24,6 +24,9 @@ flate2 = "1"
 libc = "0.2"
 ureq = { version = "2", features = ["json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "signal", "sync"] }
+# The shared session reader: the TUI, the console and `orbitd watch` must not drift.
+orbit-session = { path = "../session" }
+
 # component-model-async is what makes `async func` imports servable and lets one host
 # drive several sessions without a process each.
 wasmtime = { version = "48", features = ["component-model-async"] }
