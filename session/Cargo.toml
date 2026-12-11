@@ -1,0 +1,16 @@
+[package]
+name = "orbit-session"
+version = "0.1.0"
+edition = "2021"
+description = "Read a FreeOrbit session directory (meta, transcript, task ledger): the shared reader for the TUI, the console API and any future CLI"
+license = "MIT"
+
+[lib]
+name = "orbit_session"
+path = "src/lib.rs"
+
+# Deliberately no UI dependency: this crate is what keeps the TUI and the console from
+# growing two divergent parsers. serde_json for the files, anyhow for the fallible writes.
+[dependencies]
+anyhow = "1"
+serde_json = "1"

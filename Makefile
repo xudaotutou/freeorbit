@@ -18,7 +18,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check tui tui-test gateway gateway-test run-hardened
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check tui tui-test session-test gateway gateway-test run-hardened
 
 all: kernel
 
@@ -57,6 +57,7 @@ check: kernel gateway
 	@sh tests/gateway_tests.sh
 	@sh tests/deploy_tests.sh
 	@sh tests/hygiene_tests.sh
+	@$(MAKE) --no-print-directory session-test
 	@sh scripts/check_imports.sh
 	@sh scripts/check-deploy-state.sh
 
@@ -105,6 +106,11 @@ tui:
 
 tui-test:
 	cd tui && cargo test --release
+
+# The shared session reader, with no UI dependency: the TUI and the console API parse a
+# session's meta, transcript and task ledger through the same crate.
+session-test:
+	cd session && cargo test
 
 # Real-model smoke test: skipped unless ORBIT_API_KEY (and ORBIT_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.

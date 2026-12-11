@@ -5,7 +5,7 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.9.1` (tag `v0.9.1`): MIT licence, published image, official publish path |
+| version | `0.10.0` (tag `v0.10.0`): the human channel cannot be forged, session state lives outside the workspace, skills catalog, gateway usage ledger |
 | checks | **291** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 26.5 MB (Alpine + two static binaries + a 195 KB component) |

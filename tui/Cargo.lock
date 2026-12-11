@@ -729,13 +729,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+]
+
+[[package]]
 name = "orbitd-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm",
+ "orbit-session",
  "ratatui",
- "serde_json",
 ]
 
 [[package]]

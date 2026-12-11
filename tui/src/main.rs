@@ -5,21 +5,26 @@
 //! opens no ports. The runtime stays a single binary with no listener; this is a separate
 //! program that reads the sessions directory (a mounted volume works fine).
 //!
-//! Why not just read the transcript: a person needs to *speak*. The transcript is the
-//! model's write surface (the guest reads it at the top of a turn and writes it back), so
-//! the human writes `inbox.jsonl` instead, and `<session>/stop` to interrupt a command.
+//! Reading lives in the `orbit-session` crate, which the console API uses too: meta.json,
+//! the transcript and the task ledger have exactly one parser. The two writes are the same
+//! two the crate exposes — append one line to the human's inbox, or touch `stop` — because
+//! the transcript is the model's write surface (the guest reads it at the top of a turn and
+//! writes it back), so a person speaks through `human/inbox.jsonl` instead.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use orbit_session::{EventKind, Session, SessionInfo, TimelineCache};
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
@@ -27,27 +32,6 @@ use ratatui::{Frame, Terminal};
 
 /// How often the view refreshes. Sessions are files, so this is a stat + read.
 const TICK: Duration = Duration::from_millis(250);
-
-#[derive(Clone)]
-struct Session {
-    id: String,
-    status: String,
-    turns: u64,
-    cost: f64,
-    task: String,
-    started: String,
-    dir: PathBuf,
-    running: bool,
-}
-
-impl Session {
-    fn inbox(&self) -> PathBuf {
-        self.dir.join("inbox.jsonl")
-    }
-    fn stop(&self) -> PathBuf {
-        self.dir.join("stop")
-    }
-}
 
 fn home() -> PathBuf {
     // --home wins, then the environment, then the working directory's default.
@@ -57,129 +41,11 @@ fn home() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    std::env::var_os("ORBIT_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(".orbit"))
+    orbit_session::default_home()
 }
 
 fn sessions_root() -> PathBuf {
     home().join("sessions")
-}
-
-/// A lock file is held for the length of a run, so its presence means "live".
-fn is_running(dir: &Path) -> bool {
-    let lock = dir.join(".lock");
-    if !lock.exists() {
-        return false;
-    }
-    // The file survives the run; the kernel lock does not. Ask the kernel with LOCK_NB:
-    // success means nobody is holding it (so the session is idle), failure means it is live.
-    // Closing the file releases whatever we took.
-    const LOCK_EX: i32 = 2;
-    const LOCK_NB: i32 = 4;
-    match std::fs::File::open(&lock) {
-        Ok(file) => {
-            use std::os::unix::io::AsRawFd;
-            let rc = unsafe { libc_flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-            rc != 0
-        }
-        Err(_) => false,
-    }
-}
-
-extern "C" {
-    #[link_name = "flock"]
-    fn libc_flock(fd: i32, operation: i32) -> i32;
-}
-
-fn read_sessions() -> Vec<Session> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(sessions_root()) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(dir.join("meta.json")) else {
-            continue;
-        };
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        let id = v["session"].as_str().unwrap_or("").to_string();
-        if id.is_empty() {
-            continue;
-        }
-        out.push(Session {
-            running: is_running(&dir),
-            status: v["status"].as_str().unwrap_or("unknown").to_string(),
-            turns: v["turns"].as_u64().unwrap_or(0),
-            cost: v["cost_usd"].as_f64().unwrap_or(0.0),
-            task: v["task"].as_str().unwrap_or("").to_string(),
-            started: v["started"].as_str().unwrap_or("").to_string(),
-            id,
-            dir,
-        });
-    }
-    out.sort_by(|a, b| b.started.cmp(&a.started));
-    out
-}
-
-/// The transcript as lines to show. Cached by (len, mtime) so a big transcript is not
-/// re-parsed on every tick.
-#[derive(Default)]
-struct TranscriptCache {
-    key: (u64, u64),
-    lines: Vec<Line<'static>>,
-}
-
-fn transcript_lines(session: &Session, cache: &mut TranscriptCache) -> Vec<Line<'static>> {
-    let path = session.dir.join("transcript.json");
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return vec![Line::from("(no transcript yet)")];
-    };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let key = (meta.len(), mtime);
-    if cache.key == key {
-        return cache.lines.clone();
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return vec![Line::from("(transcript unreadable)")];
-    };
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for msg in parsed.as_array().cloned().unwrap_or_default() {
-        let role = msg["role"].as_str().unwrap_or("?").to_string();
-        let content = msg["content"].as_str().unwrap_or("").to_string();
-        let (label, colour) = match role.as_str() {
-            "system" => ("system", Color::DarkGray),
-            "assistant" => ("model", Color::Cyan),
-            "user" if content.starts_with("[human]") => ("human", Color::Yellow),
-            "user" if content.starts_with("[turn ") => ("status", Color::DarkGray),
-            "user" => ("tool", Color::Green),
-            _ => ("?", Color::White),
-        };
-        lines.push(Line::from(vec![Span::styled(
-            format!("{label:>7} "),
-            Style::default().fg(colour).add_modifier(Modifier::BOLD),
-        )]));
-        for row in content.lines() {
-            let text: String = row.chars().take(2000).collect();
-            lines.push(Line::from(format!("        {text}")));
-        }
-        lines.push(Line::from(""));
-    }
-    if lines.is_empty() {
-        lines.push(Line::from("(empty transcript)"));
-    }
-    cache.key = key;
-    cache.lines = lines.clone();
-    lines
 }
 
 fn orbitd_binary() -> PathBuf {
@@ -188,13 +54,45 @@ fn orbitd_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("orbitd"))
 }
 
+/// The timeline as lines to show. The shared crate caches by the sources' (len, mtime), so
+/// a big transcript is not re-parsed on every tick.
+fn timeline_lines(session: &Session, cache: &mut TimelineCache) -> Vec<Line<'static>> {
+    let events = cache.events(session);
+    if events.is_empty() {
+        return vec![Line::from("(no transcript yet)")];
+    }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for event in events {
+        let (label, colour) = match event.kind {
+            EventKind::System => ("system", Color::DarkGray),
+            EventKind::Model => ("model", Color::Cyan),
+            EventKind::Human => ("human", Color::Yellow),
+            EventKind::Status => ("status", Color::DarkGray),
+            EventKind::Tool => ("tool", Color::Green),
+            EventKind::Task => ("task", Color::Magenta),
+            EventKind::Done => ("done", Color::LightGreen),
+            EventKind::Unknown => ("?", Color::White),
+        };
+        lines.push(Line::from(vec![Span::styled(
+            format!("{label:>7} "),
+            Style::default().fg(colour).add_modifier(Modifier::BOLD),
+        )]));
+        for row in event.detail.lines() {
+            let text: String = row.chars().take(2000).collect();
+            lines.push(Line::from(format!("        {text}")));
+        }
+        lines.push(Line::from(""));
+    }
+    lines
+}
+
 struct App {
-    sessions: Vec<Session>,
+    sessions: Vec<SessionInfo>,
     selected: usize,
     list_state: ListState,
     input: String,
     status: String,
-    cache: TranscriptCache,
+    cache: TimelineCache,
     child: Option<Child>,
     scroll: u16,
     last_scan: Instant,
@@ -210,7 +108,7 @@ impl App {
             list_state,
             input: String::new(),
             status: "↑↓ select · Enter send · Esc stop command · Tab scroll · q quit".to_string(),
-            cache: TranscriptCache::default(),
+            cache: TimelineCache::new(),
             child: None,
             scroll: 0,
             last_scan: Instant::now() - TICK,
@@ -222,12 +120,12 @@ impl App {
             return;
         }
         self.last_scan = Instant::now();
-        let before = self.sessions.get(self.selected).map(|s| s.id.clone());
-        self.sessions = read_sessions();
+        let before = self.sessions.get(self.selected).map(|s| s.id().to_string());
+        self.sessions = Session::list(&home());
         self.selected = self
             .sessions
             .iter()
-            .position(|s| Some(s.id.clone()) == before)
+            .position(|s| Some(s.id().to_string()) == before)
             .unwrap_or(0);
         self.list_state.select(if self.sessions.is_empty() {
             None
@@ -236,7 +134,7 @@ impl App {
         });
     }
 
-    fn current(&self) -> Option<&Session> {
+    fn current(&self) -> Option<&SessionInfo> {
         self.sessions.get(self.selected)
     }
 
@@ -247,26 +145,18 @@ impl App {
         if text.is_empty() {
             return;
         }
-        let Some(session) = self.current().cloned() else {
+        let Some(info) = self.current().cloned() else {
             self.status = "no session selected".into();
             return;
         };
-        if session.running {
-            use std::io::Write;
-            let line = format!("{text}\n");
-            match std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(session.inbox())
-            {
-                Ok(mut f) => match f.write_all(line.as_bytes()) {
-                    Ok(()) => {
-                        self.status = format!("sent to {} (it will read it next turn)", session.id);
-                        self.input.clear();
-                    }
-                    Err(e) => self.status = format!("could not write the inbox: {e}"),
-                },
-                Err(e) => self.status = format!("could not open the inbox: {e}"),
+        if info.running {
+            let result = info.session().and_then(|session| session.send_human(&text));
+            match result {
+                Ok(()) => {
+                    self.status = format!("sent to {} (it will read it next turn)", info.id());
+                    self.input.clear();
+                }
+                Err(e) => self.status = format!("could not write the inbox: {e}"),
             }
             return;
         }
@@ -274,7 +164,7 @@ impl App {
         match Command::new(orbitd_binary())
             .arg("run")
             .arg("--session")
-            .arg(&session.id)
+            .arg(info.id())
             .arg(&text)
             .env("ORBIT_HOME", home())
             .stdout(Stdio::null())
@@ -283,7 +173,7 @@ impl App {
         {
             Ok(child) => {
                 self.child = Some(child);
-                self.status = format!("started a run for {}", session.id);
+                self.status = format!("started a run for {}", info.id());
                 self.input.clear();
             }
             Err(e) => self.status = format!("could not start orbitd: {e}"),
@@ -291,13 +181,13 @@ impl App {
     }
 
     fn stop(&mut self) {
-        let Some(session) = self.current().cloned() else {
+        let Some(info) = self.current().cloned() else {
             return;
         };
-        if std::fs::write(session.stop(), b"stop\n").is_ok() {
-            self.status = format!("asked {} to stop its command", session.id);
-        } else {
-            self.status = "could not write the stop file".into();
+        let result = info.session().and_then(|session| session.request_stop());
+        match result {
+            Ok(()) => self.status = format!("asked {} to stop its command", info.id()),
+            Err(_) => self.status = "could not write the stop file".into(),
         }
     }
 
@@ -341,16 +231,16 @@ fn draw(f: &mut Frame, app: &mut App) {
     let items: Vec<ListItem> = app
         .sessions
         .iter()
-        .map(|s| {
-            let mark = if s.running { "▶" } else { " " };
+        .map(|info| {
+            let mark = if info.running { "▶" } else { " " };
             let line = format!(
                 "{mark} {:<16} {:<8} {:>3}t ${:.4}",
-                truncate(&s.id, 16),
-                truncate(&s.status, 8),
-                s.turns,
-                s.cost
+                truncate(info.id(), 16),
+                truncate(&info.meta.status, 8),
+                info.meta.turns,
+                info.meta.cost_usd
             );
-            let style = if s.running {
+            let style = if info.running {
                 Style::default().fg(Color::Yellow)
             } else {
                 Style::default()
@@ -364,16 +254,23 @@ fn draw(f: &mut Frame, app: &mut App) {
     f.render_stateful_widget(list, body[0], &mut app.list_state);
 
     let (title, text) = match app.current().cloned() {
-        Some(session) => {
+        Some(info) => {
             let header = format!(
                 "{} · {} · {} turns · ${:.4}\n{}",
-                session.id, session.status, session.turns, session.cost, session.task
+                info.id(),
+                info.meta.status,
+                info.meta.turns,
+                info.meta.cost_usd,
+                info.meta.task
             );
             let mut lines = vec![
                 Line::from(Span::styled(header, Style::default().fg(Color::Gray))),
                 Line::from(""),
             ];
-            lines.extend(transcript_lines(&session, &mut app.cache));
+            match info.session() {
+                Ok(session) => lines.extend(timeline_lines(&session, &mut app.cache)),
+                Err(e) => lines.push(Line::from(format!("(session unreadable: {e})"))),
+            }
             (" transcript ", Text::from(lines))
         }
         None => (
@@ -390,9 +287,6 @@ fn draw(f: &mut Frame, app: &mut App) {
     let input = Paragraph::new(app.input.as_str())
         .block(Block::default().borders(Borders::ALL).title(" say something "));
     f.render_widget(input, outer[1]);
-    if let Some(pos) = f.area().width.checked_sub(0) {
-        let _ = pos;
-    }
     let hint = Paragraph::new(app.status.as_str()).style(Style::default().fg(Color::DarkGray));
     f.render_widget(hint, outer[2]);
 }
@@ -488,12 +382,10 @@ fn main() -> Result<()> {
     .context("orbitd-tui")
 }
 
-#[allow(dead_code)]
-fn unused(_: &Rect) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
     use ratatui::backend::TestBackend;
 
     /// `ORBIT_HOME` is process-global, so these tests take turns and each gets its own tree;
@@ -501,7 +393,11 @@ mod tests {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn fixture(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("orbitd-tui-test-{}-{}", std::process::id(), tag));
+        let root = std::env::temp_dir().join(format!(
+            "orbitd-tui-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let s = root.join("sessions/demo");
         std::fs::create_dir_all(&s).unwrap();
@@ -519,7 +415,13 @@ mod tests {
                 {"role":"user","content":"[turn 1 | 3 msgs | ctx 120/128.0k]"}]"#,
         )
         .unwrap();
+        // The inbox is chosen out of band; a test must not inherit a moved one.
+        std::env::remove_var("ORBIT_HUMAN_DIR");
         root
+    }
+
+    fn session_dir(root: &Path) -> PathBuf {
+        root.join("sessions/demo")
     }
 
     fn rendered(app: &mut App) -> String {
@@ -582,14 +484,18 @@ mod tests {
             "a missing orbitd should be reported, got: {}",
             app.status
         );
-        let transcript = root.join("sessions/demo/transcript.json");
+        let transcript = session_dir(&root).join("transcript.json");
         let after = std::fs::read_to_string(&transcript).unwrap();
         assert!(after.contains("use make -j4"), "the transcript was rewritten");
+        assert!(
+            !session_dir(&root).join("human").exists(),
+            "an idle send must not create an inbox"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn sending_to_a_live_session_goes_to_the_inbox() {
+    fn sending_to_a_live_session_goes_to_the_human_inbox() {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = fixture("live");
         std::env::set_var("ORBIT_HOME", &root);
@@ -598,8 +504,45 @@ mod tests {
         app.sessions[0].running = true;
         app.input.push_str("stop using jq");
         app.send();
-        let inbox = std::fs::read_to_string(root.join("sessions/demo/inbox.jsonl")).unwrap();
+        let inbox = std::fs::read_to_string(session_dir(&root).join("human/inbox.jsonl")).unwrap();
         assert_eq!(inbox.trim(), "stop using jq", "the message did not reach the inbox");
+        assert!(
+            !session_dir(&root).join("inbox.jsonl").exists(),
+            "the legacy inbox is not written"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn escape_touches_the_stop_file_and_leaves_the_transcript_alone() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = fixture("stop");
+        std::env::set_var("ORBIT_HOME", &root);
+        let mut app = App::new();
+        app.refresh();
+        app.stop();
+        assert!(
+            session_dir(&root).join("stop").exists(),
+            "the host watches for the stop file"
+        );
+        assert!(app.status.contains("asked demo to stop"), "got: {}", app.status);
+        let transcript = std::fs::read_to_string(session_dir(&root).join("transcript.json")).unwrap();
+        assert!(transcript.contains("use make -j4"), "the transcript was rewritten");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_session_with_a_sparse_meta_json_still_renders() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = fixture("sparse");
+        std::fs::write(session_dir(&root).join("meta.json"), r#"{"session":"demo"}"#).unwrap();
+        std::env::set_var("ORBIT_HOME", &root);
+        let mut app = App::new();
+        app.refresh();
+        assert_eq!(app.sessions.len(), 1);
+        let screen = rendered(&mut app);
+        assert!(screen.contains("demo"), "the session id is not on screen");
+        assert!(screen.contains("unknown"), "a missing status should read as unknown");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
