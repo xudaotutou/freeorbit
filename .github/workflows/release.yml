@@ -64,7 +64,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build the component, the host and the gateway
-        run: make kernel && make host && make host-musl && make gateway
+        # Every binary the image COPYs, not just the two that existed first: `make image`
+        # depends on all of them, and a missing musl artifact is a build failure at COPY time.
+        run: make kernel && make host && make host-musl && make gateway && make mcp-musl && make audit-musl && make console-musl
 
       # Publishing an image that fails the offline suite would be worse than a slow
       # release: the suite is a minute with a warm cargo cache, so it runs here too
