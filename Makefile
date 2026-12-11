@@ -45,7 +45,10 @@ bindings:
 
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
-check: kernel gateway
+# The suites inside `check` verify each other's files with each other's binaries: the exec
+# record with `orbitd-audit`, the MCP bridge through the gateway. So the check target builds
+# them, instead of hoping an earlier step did.
+check: kernel gateway audit mcp
 	@if [ ! -x host/target/release/orbitd ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
 	@sh tests/run_tests.sh
 	@sh tests/host_tests.sh
