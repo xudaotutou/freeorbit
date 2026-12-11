@@ -1,12 +1,26 @@
-/// FreeOrbit console — a spike, not the product.
+/// FreeOrbit console — the luna.mbt front end, wired to the orbitd-console JSON API.
 ///
-/// Proves the shape: luna renders a session list and a timeline from the JSON the console
-/// API will serve, and a click can act on a session (request a stop). Data comes from
-/// `window.__ORBIT_DATA__` for now, injected by index.html, so the rendering path is real
-/// while the HTTP layer is still being built.
+/// The page asks for the console's bearer token once, keeps it in `sessionStorage` (never
+/// in the URL, never in `localStorage`) and then talks to `/api/*` with
+/// `Authorization: Bearer …`:
 ///
-/// Nothing here decides anything: it shows what happened and forwards what a person asks
-/// for. The model never sees this.
+/// - `GET  /api/sessions`                       the list on the left;
+/// - `GET  /api/sessions/{id}/events?since=N`   the timeline on the right, polled by the
+///                                              absolute `seq` it has already seen;
+/// - `POST /api/sessions/{id}/messages`         one line to the agent's inbox;
+/// - `POST /api/sessions/{id}/stop`             ask the host to stop the running command.
+///
+/// A 401 sends the page back to the token form: the token is a shared console secret, and
+/// nothing is guessed when it goes stale.
+///
+/// Nothing here decides anything: it shows what the runtime recorded and forwards what a
+/// person asks for. The model never sees this.
+///
+/// HTTP note: the calls are `mizchi/js_web/http`'s `fetch` driven by `@js.run_async`, not
+/// luna's `Window::fetch` — both end in the same browser `fetch`, but the `http` module's
+/// version takes a plain `Map` of headers and returns a `Response` with `status`/`ok`
+/// fields, which is exactly what this page needs. The whole request is one async call whose
+/// continuation sets signals; no state machine leaks into the rendering code.
 
 using @element {
   div,
@@ -15,25 +29,60 @@ using @element {
   li,
   h1,
   h2,
+  p,
   span,
-  pre,
   button,
   input,
   text,
-  text_dyn,
-  show,
   render_to,
   events,
   type DomNode,
 }
 
-using @resource { signal, on_mount, effect }
+using @resource { signal, effect }
 
-/// One event the console shows: the same vocabulary the TUI uses.
-struct Event {
+/// How often the open session's timeline is polled, in milliseconds.
+let poll_ms : Int = 1500
+
+/// One row of `GET /api/sessions`.
+struct SessionInfo {
+  id : String
+  status : String
+  turns : Int
+  task : String
+  cost_usd : Double
+}
+
+/// One row of `GET /api/sessions/{id}/events`.
+struct TimelineEvent {
+  seq : Int
   kind : String
   detail : String
 }
+
+/// The page's state. Signals drive one root effect that re-renders the screen whenever any
+/// of them changes; the `Ref`s are things that must not trigger a render (the draft text,
+/// the polling handle, the last `seq` the timeline has seen).
+struct App {
+  el : @doc.Element
+  token : @resource.Signal[String]
+  phase : @resource.Signal[String]
+  sessions : @resource.Signal[Array[SessionInfo]]
+  selected : @resource.Signal[String]
+  events : @resource.Signal[Array[TimelineEvent]]
+  detail : @resource.Signal[String]
+  notice : @resource.Signal[String]
+  token_draft : Ref[String]
+  draft : Ref[String]
+  last_seq : Ref[Int]
+  poll : Ref[@js.Timer?]
+  polling : Ref[Bool]
+}
+
+// ---------------------------------------------------------------------------------------
+// JSON helpers. The console's rows are small and fixed; hand-reading them keeps the UI free
+// of a serialization dependency.
+// ---------------------------------------------------------------------------------------
 
 ///|
 fn json_string(data : Json, key : String) -> String {
@@ -49,185 +98,707 @@ fn json_string(data : Json, key : String) -> String {
 }
 
 ///|
-fn json_array(data : Json, key : String) -> Array[Json] {
+fn json_int(data : Json, key : String) -> Int {
   match data {
     Object(m) =>
       match m.get(key) {
-        Some(Array(a)) => a
-        _ => []
+        Some(Number(n, ..)) => n.to_int()
+        _ => 0
       }
-    _ => []
+    _ => 0
   }
 }
 
 ///|
-/// The data the console API will serve, injected as a JSON string by index.html so the
-/// rendering path is exercised before the HTTP layer exists.
-fn read_data() -> Json {
-  let raw : String = @js.globalThis()._get("__ORBIT_DATA_JSON__").to_string()
+fn json_double(data : Json, key : String) -> Double {
+  match data {
+    Object(m) =>
+      match m.get(key) {
+        Some(Number(n, ..)) => n
+        _ => 0.0
+      }
+    _ => 0.0
+  }
+}
+
+///|
+fn parse_json(body : String) -> Json {
   try {
-    @json.parse(raw)
+    @json.parse(body)
   } catch {
-    _ => Json::object(Map::Map([]))
+    _ => Json::null()
   }
 }
 
-/// The timeline for one session, as rows a person can read.
-fn timeline_rows(events : Array[Event]) -> Array[DomNode] {
-  let rows : Array[DomNode] = []
-  for e in events {
-    rows.push(
-      li(class="ev") <|
-        [
-          span(class="kind") <| [text(e.kind)],
-          span(class="detail") <| [text(" " + e.detail)],
-        ],
-    )
+/// The `{"error": "..."}` every console error response carries, falling back to the body.
+fn api_error(body : String) -> String {
+  let message = json_string(parse_json(body), "error")
+  if message != "" {
+    message
+  } else {
+    body
   }
-  rows
 }
 
 ///|
-fn session_rows(sessions : Array[Json], selected : @resource.Signal[Int]) -> Array[DomNode] {
-  let rows : Array[DomNode] = []
-  let mut i = 0
-  for s in sessions {
-    let idx = i
-    let id = json_string(s, "session")
-    let status = json_string(s, "status")
-    let turns = json_string(s, "turns")
-    rows.push(
-      li(
-        class="session",
-        dyn_class=fn() {
-          if selected.get() == idx {
-            "session selected"
-          } else {
-            "session"
-          }
-        },
-        on=events().click(fn(_) { selected.set(idx) }),
-      ) <|
-        [
-          span(class="id") <| [text(id)],
-          span(class="status") <| [text(" " + status)],
-          span(class="turns") <| [text(" " + turns + " turns")],
-        ],
-    )
-    i = i + 1
-  }
-  rows
-}
-
-/// The selected session's title, in the user's terms.
-fn session_title(sessions : Array[Json], idx : Int) -> String {
-  if sessions.length() == 0 {
-    return "No session yet"
-  }
-  let i = if idx < sessions.length() {
-    idx
-  } else {
-    0
-  }
-  json_string(sessions[i], "session")
-}
-
-///|
-fn events_of(sessions : Array[Json], idx : Int) -> Array[Event] {
-  let out : Array[Event] = []
-  if sessions.length() == 0 {
-    return out
-  }
-  let i = if idx < sessions.length() {
-    idx
-  } else {
-    0
-  }
-  for e in json_array(sessions[i], "events") {
-    out.push({ kind: json_string(e, "kind"), detail: json_string(e, "detail") })
+fn parse_sessions(body : String) -> Array[SessionInfo] {
+  let out : Array[SessionInfo] = []
+  match parse_json(body) {
+    Array(items) =>
+      for row in items {
+        out.push({
+          id: json_string(row, "session"),
+          status: json_string(row, "status"),
+          turns: json_int(row, "turns"),
+          task: json_string(row, "task"),
+          cost_usd: json_double(row, "cost_usd"),
+        })
+      }
+    _ => ()
   }
   out
 }
 
-/// The part that changes when a different session is selected.
-fn detail_body(sessions : Array[Json], idx : Int) -> DomNode {
-  div(class="detail-body") <|
-    [
-      h2() <| [text(session_title(sessions, idx))],
-      ul(id="timeline") <| timeline_rows(events_of(sessions, idx)),
-    ]
-}
-
-/// A pane that re-renders itself when the selection changes.
-///
-/// Luna's element constructors build a tree once, so a region whose *shape* changes is a
-/// container plus `render_to` (which clears and re-mounts) driven by an effect. The
-/// container is found by id rather than captured through `ref_`, which keeps the callback
-/// types simple.
-fn detail_pane(sessions : Array[Json], selected : @resource.Signal[Int]) -> DomNode {
-  let pane = div(id="detail-body", class="detail") <| [detail_body(sessions, 0)]
-  let _ = effect(fn() {
-    // Reading the signal here is what subscribes this effect to it.
-    let idx = selected.get()
-    match @doc.document().getElementById("detail-body") {
-      Some(el) => render_to(el, detail_body(sessions, idx))
-      None => ()
-    }
-  })
-  pane
+///|
+fn parse_events(body : String) -> Array[TimelineEvent] {
+  let out : Array[TimelineEvent] = []
+  match parse_json(body) {
+    Array(items) =>
+      for row in items {
+        out.push({
+          seq: json_int(row, "seq"),
+          kind: json_string(row, "kind"),
+          detail: json_string(row, "detail"),
+        })
+      }
+    _ => ()
+  }
+  out
 }
 
 ///|
-fn app() -> DomNode {
-  let data = read_data()
-  let sessions = json_array(data, "sessions")
-  let selected = signal(0)
-  let draft = signal("")
-  // The header line: what this page is, in the user's terms.
-  let count = sessions.length()
+fn max_seq(events : Array[TimelineEvent]) -> Int {
+  let mut last = -1
+  for event in events {
+    if event.seq > last {
+      last = event.seq
+    }
+  }
+  last
+}
+
+// ---------------------------------------------------------------------------------------
+// Token storage. `sessionStorage` is per-tab and cleared when the tab closes; the token is
+// deliberately never in the URL (`?token=` leaks through history, logs and Referer) and
+// never in `localStorage` (it would outlive the tab).
+// ---------------------------------------------------------------------------------------
+
+///|
+fn storage() -> @js.Any {
+  @js.globalThis()._get("sessionStorage")
+}
+
+///|
+fn storage_get(key : String) -> String {
+  let raw : @js.Any = storage()._call("getItem", [@js.any(key)])
+  let value : String? = @core.identity_option(raw)
+  match value {
+    Some(v) => v
+    None => ""
+  }
+}
+
+///|
+fn storage_set(key : String, value : String) -> Unit {
+  storage()._call("setItem", [@js.any(key), @js.any(value)]) |> ignore
+}
+
+///|
+fn storage_remove(key : String) -> Unit {
+  storage()._call("removeItem", [@js.any(key)]) |> ignore
+}
+
+///|
+fn read_token() -> String {
+  storage_get("orbitToken")
+}
+
+///|
+fn save_token(token : String) -> Unit {
+  storage_set("orbitToken", token)
+}
+
+///|
+fn clear_token() -> Unit {
+  storage_remove("orbitToken")
+}
+
+///|
+fn encode_component(value : String) -> String {
+  @js.globalThis()._call("encodeURIComponent", [@js.any(value)]).to_string()
+}
+
+// ---------------------------------------------------------------------------------------
+// HTTP. One call = one async fetch; the continuations run on the JS microtask queue and set
+// signals, which is what makes the screen update.
+// ---------------------------------------------------------------------------------------
+
+///|
+fn request(
+  http_method : String,
+  path : String,
+  token : String,
+  body : String?,
+  on_done : (Int32, String) -> Unit,
+  on_fail : (String) -> Unit,
+) -> Unit {
+  @js.run_async(async fn() noraise {
+    try {
+      let headers : Map[String, String] = { "Authorization": "Bearer " + token }
+      let response = match body {
+        Some(payload) => {
+          headers.set("Content-Type", "application/json")
+          @http.fetch(path, method_=http_method, headers=headers, body=@js.any(payload))
+        }
+        None => @http.fetch(path, method_=http_method, headers=headers)
+      }
+      on_done(response.status, response.text())
+    } catch {
+      error => on_fail(error.to_string())
+    }
+  })
+}
+
+/// The JSON body of `POST /api/sessions/{id}/messages`.
+fn message_body(text : String) -> String {
+  let entries : Array[(String, Json)] = [("text", Json::string(text))]
+  Json::object(Map::Map(entries)).stringify()
+}
+
+// ---------------------------------------------------------------------------------------
+// App methods
+// ---------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------
+// App methods, as methods on the App handle.
+// ---------------------------------------------------------------------------------------
+
+  /// The token form's Connect button.
+fn App::connect(self : App) -> Unit {
+    let token = self.token_draft.val.trim().to_owned()
+    if token == "" {
+      self.notice.set("Paste the console token first.")
+      return
+    }
+    save_token(token)
+    self.token.set(token)
+    self.token_draft.val = token
+    self.notice.set("")
+    self.phase.set("loading")
+    self.load_sessions()
+  }
+
+  /// Forget the token and go back to the form.
+fn App::disconnect(self : App) -> Unit {
+    clear_token()
+    self.stop_polling()
+    self.token.set("")
+    self.phase.set("need-token")
+    self.sessions.set([])
+    self.selected.set("")
+    self.events.set([])
+    self.detail.set("idle")
+    self.notice.set("")
+  }
+
+  /// A 401: the token is wrong or expired. Drop it and ask again instead of retrying.
+fn App::reject_token(self : App) -> Unit {
+    clear_token()
+    self.stop_polling()
+    self.token.set("")
+    self.phase.set("need-token")
+    self.sessions.set([])
+    self.selected.set("")
+    self.events.set([])
+    self.detail.set("idle")
+    self.notice.set("invalid or expired token — connect again")
+  }
+
+  /// `GET /api/sessions`; also the loading and retry entry point.
+fn App::load_sessions(self : App) -> Unit {
+    let token = self.token.get()
+    if token == "" {
+      return
+    }
+    self.phase.set("loading")
+    self.notice.set("")
+    request("GET", "/api/sessions", token, None, fn(status, body) {
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status != 200 {
+        self.phase.set("error")
+        self.notice.set(
+          "could not load sessions (HTTP " + status.to_string() + "): " +
+          api_error(body),
+        )
+        return
+      }
+      let sessions = parse_sessions(body)
+      self.sessions.set(sessions)
+      self.phase.set("ready")
+      self.notice.set("")
+    }, fn(message) {
+      self.phase.set("error")
+      self.notice.set("could not reach the console: " + message)
+    })
+  }
+
+  /// Pick a session: reset its timeline, load it from the beginning, then poll for more.
+  fn select(self : App, id : String) -> Unit {
+    self.stop_polling()
+    self.selected.set(id)
+    self.events.set([])
+    self.detail.set("loading")
+    self.notice.set("")
+    self.last_seq.val = -1
+    self.load_events()
+    self.start_polling()
+  }
+
+  /// `GET /api/sessions/{id}/events` — everything the timeline has not shown yet.
+fn App::load_events(self : App) -> Unit {
+    let token = self.token.get()
+    let id = self.selected.get()
+    if token == "" || id == "" {
+      return
+    }
+    self.detail.set("loading")
+    request(
+      "GET",
+      "/api/sessions/" + encode_component(id) + "/events",
+      token,
+      None,
+      fn(status, body) {
+        if status == 401 {
+          self.reject_token()
+          return
+        }
+        // A slower response for a session the person has already left is not shown.
+        if self.selected.get() != id {
+          return
+        }
+        if status != 200 {
+          self.detail.set("error")
+          self.notice.set(
+            "could not load events (HTTP " + status.to_string() + "): " +
+            api_error(body),
+          )
+          return
+        }
+        let events = parse_events(body)
+        self.last_seq.val = max_seq(events)
+        self.detail.set("ready")
+        self.events.set(events)
+      },
+      fn(message) {
+        if self.selected.get() != id {
+          return
+        }
+        self.detail.set("error")
+        self.notice.set("could not load events: " + message)
+      },
+    )
+  }
+
+  /// One poll: only events with a `seq` greater than the last one already shown.
+fn App::poll_events(self : App) -> Unit {
+    let token = self.token.get()
+    let id = self.selected.get()
+    if token == "" || id == "" || self.polling.val {
+      return
+    }
+    self.polling.val = true
+    request(
+      "GET",
+      "/api/sessions/" + encode_component(id) + "/events?since=" +
+      self.last_seq.val.to_string(),
+      token,
+      None,
+      fn(status, body) {
+        self.polling.val = false
+        if status == 401 {
+          self.reject_token()
+          return
+        }
+        if self.selected.get() != id || status != 200 {
+          return
+        }
+        let fresh = parse_events(body)
+        if fresh.length() == 0 {
+          return
+        }
+        let merged : Array[TimelineEvent] = []
+        for event in self.events.get() {
+          merged.push(event)
+        }
+        for event in fresh {
+          merged.push(event)
+        }
+        let last = max_seq(fresh)
+        if last > self.last_seq.val {
+          self.last_seq.val = last
+        }
+        self.events.set(merged)
+      },
+      fn(_message) {
+        // A failed poll is not worth a banner: the next tick retries.
+        self.polling.val = false
+      },
+    )
+  }
+
+  ///|
+fn App::start_polling(self : App) -> Unit {
+    self.stop_polling()
+    let timer = @js.setInterval(fn() { self.poll_events() }, poll_ms)
+    self.poll.val = Some(timer)
+  }
+
+  ///|
+fn App::stop_polling(self : App) -> Unit {
+    match self.poll.val {
+      Some(timer) => {
+        @js.clearInterval(timer)
+        self.poll.val = None
+      }
+      None => ()
+    }
+  }
+
+  /// `POST /api/sessions/{id}/messages` — one line to the agent's inbox.
+fn App::send(self : App) -> Unit {
+    let token = self.token.get()
+    let id = self.selected.get()
+    if token == "" || id == "" {
+      return
+    }
+    let text = self.draft.val.trim().to_owned()
+    if text == "" {
+      self.notice.set("Nothing to send.")
+      return
+    }
+    self.draft.val = ""
+    request(
+      "POST",
+      "/api/sessions/" + encode_component(id) + "/messages",
+      token,
+      Some(message_body(text)),
+      fn(status, body) {
+        if status == 401 {
+          self.reject_token()
+          return
+        }
+        if status == 200 || status == 201 {
+          self.draft.val = ""
+          self.notice.set("sent")
+        } else {
+          self.draft.val = text
+          self.notice.set(
+            "could not send (HTTP " + status.to_string() + "): " + api_error(body),
+          )
+        }
+      },
+      fn(message) {
+        self.draft.val = text
+        self.notice.set("could not send: " + message)
+      },
+    )
+  }
+
+  /// `POST /api/sessions/{id}/stop` — ask the host to stop the running command.
+fn App::stop_session(self : App) -> Unit {
+    let token = self.token.get()
+    let id = self.selected.get()
+    if token == "" || id == "" {
+      return
+    }
+    request(
+      "POST",
+      "/api/sessions/" + encode_component(id) + "/stop",
+      token,
+      None,
+      fn(status, body) {
+        if status == 401 {
+          self.reject_token()
+          return
+        }
+        if status == 200 {
+          self.notice.set("stop requested")
+        } else {
+          self.notice.set(
+            "could not request a stop (HTTP " + status.to_string() + "): " +
+            api_error(body),
+          )
+        }
+      },
+      fn(message) {
+        self.notice.set("could not request a stop: " + message)
+      },
+    )
+  }
+
+  /// Repaint the whole page from the current signals.
+  ///
+  /// One root effect renders the whole screen: the panes are small, and shape-changing
+  /// regions (the session list, the timeline) then need no separate container plumbing.
+  /// Focus and the draft text survive the repaint because the input's value comes from
+  /// `draft` and the focused element is re-focused by id afterwards.
+fn App::render(self : App) -> Unit {
+    let doc = @doc.document()
+    let focus_id = doc.activeElement().id()
+    let token = self.token.get()
+    let phase = self.phase.get()
+    let node = if token == "" || phase == "need-token" {
+      auth_view(self)
+    } else if phase == "loading" {
+      loading_view()
+    } else if phase == "error" {
+      error_view(self)
+    } else {
+      main_view(self)
+    }
+    render_to(self.el, node)
+    if focus_id != "" {
+      match doc.getElementById(focus_id) {
+        Some(element) => element.as_any()._call("focus", []) |> ignore
+        None => ()
+      }
+    }
+    match doc.getElementById("timeline") {
+      Some(element) => element.setScrollTop(element.scrollHeight())
+      None => ()
+    }
+  }
+
+// ---------------------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------------------
+
+///|
+fn kind_class(kind : String) -> String {
+  if kind == "system" ||
+    kind == "model" ||
+    kind == "tool" ||
+    kind == "human" ||
+    kind == "status" ||
+    kind == "task" ||
+    kind == "done" {
+    kind
+  } else {
+    "unknown"
+  }
+}
+
+///|
+fn session_rows(app : App) -> Array[DomNode] {
+  let sessions = app.sessions.get()
+  let selected = app.selected.get()
+  let rows : Array[DomNode] = []
+  if sessions.length() == 0 {
+    rows.push(li(class="empty") <| [text("No sessions yet")])
+  }
+  for session in sessions {
+    let class_name = if session.id == selected {
+      "session selected"
+    } else {
+      "session"
+    }
+    let id = session.id
+    rows.push(
+      li(class=class_name, on=events().click(fn(_) { app.select(id) })) <|
+        [
+          span(class="id") <| [text(id)],
+          span(class="status") <| [text(" " + session.status)],
+          span(class="turns") <| [text(" " + session.turns.to_string() + " turns")],
+        ],
+    )
+  }
+  rows
+}
+
+///|
+fn timeline_rows(events : Array[TimelineEvent]) -> Array[DomNode] {
+  let rows : Array[DomNode] = []
+  for event in events {
+    rows.push(
+      li(class="ev k-" + kind_class(event.kind)) <|
+        [
+          span(class="seq") <| [text(event.seq.to_string())],
+          span(class="kind") <| [text(event.kind)],
+          span(class="detail") <| [text(event.detail)],
+        ],
+    )
+  }
+  rows
+}
+
+///|
+fn session_title(sessions : Array[SessionInfo], id : String) -> String {
+  for session in sessions {
+    if session.id == id {
+      return session.id
+    }
+  }
+  id
+}
+
+///|
+fn session_task(sessions : Array[SessionInfo], id : String) -> String {
+  for session in sessions {
+    if session.id == id {
+      return session.task
+    }
+  }
+  ""
+}
+
+///|
+fn auth_view(app : App) -> DomNode {
+  div(class="auth") <|
+    [
+      h1() <| [text("FreeOrbit console")],
+      p(class="hint") <|
+        [
+          text(
+            "Paste the console token (ORBIT_CONSOLE_TOKEN). It is kept in this tab's " +
+            "sessionStorage: never in the URL, never in localStorage.",
+          ),
+        ],
+      div(class="row") <|
+        [
+          input(
+            id="token-input",
+            class="token-input",
+            type_="password",
+            placeholder="bearer token",
+            value=app.token_draft.val,
+            on=events().input(fn(ev) {
+              app.token_draft.val = ev.target().as_any()._get("value").to_string()
+            }),
+          ),
+          button(id="connect", class="connect", on=events().click(fn(_) { app.connect() })) <|
+            [text("Connect")],
+        ],
+      p(id="auth-notice", class="notice") <| [text(app.notice.get())],
+    ]
+}
+
+///|
+fn loading_view() -> DomNode {
+  div(class="auth") <|
+    [
+      h1() <| [text("FreeOrbit console")],
+      p(class="hint") <| [text("Loading sessions…")],
+    ]
+}
+
+///|
+fn error_view(app : App) -> DomNode {
+  div(class="auth") <|
+    [
+      h1() <| [text("FreeOrbit console")],
+      p(id="auth-notice", class="notice") <| [text(app.notice.get())],
+      div(class="row") <|
+        [
+          button(id="retry", class="connect", on=events().click(fn(_) { app.load_sessions() })) <|
+            [text("Retry")],
+          button(id="disconnect", class="stop", on=events().click(fn(_) { app.disconnect() })) <|
+            [text("Use a different token")],
+        ],
+    ]
+}
+
+///|
+fn detail_view(app : App) -> DomNode {
+  let sessions = app.sessions.get()
+  let selected = app.selected.get()
+  let detail = app.detail.get()
+  let events = app.events.get()
+  let body : Array[DomNode] = []
+  if selected == "" {
+    body.push(p(class="hint") <| [text("Select a session on the left.")])
+  } else {
+    body.push(h2() <| [text(session_title(sessions, selected))])
+    let task = session_task(sessions, selected)
+    if task != "" {
+      body.push(p(class="task") <| [text(task)])
+    }
+    if detail == "loading" && events.length() == 0 {
+      body.push(p(class="hint") <| [text("Loading events…")])
+    } else if detail == "error" {
+      body.push(p(class="notice") <| [text("Could not load this timeline.")])
+      body.push(
+        button(id="retry-events", class="connect", on=events().click(fn(_) { app.load_events() })) <|
+          [text("Retry")],
+      )
+    } else if events.length() == 0 {
+      body.push(p(class="hint") <| [text("No events yet.")])
+    }
+    let rows = timeline_rows(events)
+    body.push(ul(id="timeline") <| rows)
+  }
+  div(id="detail-body", class="detail") <| body
+}
+
+///|
+fn main_view(app : App) -> DomNode {
+  let sessions = app.sessions.get()
+  let selected = app.selected.get()
+  let no_selection = selected == ""
   div(class="app") <|
     [
       section(class="list") <|
         [
           h1() <| [text("Sessions")],
-          ul(id="sessions") <| session_rows(sessions, selected),
+          ul(id="sessions") <| session_rows(app),
           span(class="hint") <|
-            [text_dyn(fn() { count.to_string() + " total" })],
+            [text(sessions.length().to_string() + " total")],
+          button(id="disconnect", class="link", on=events().click(fn(_) { app.disconnect() })) <|
+            [text("Use a different token")],
         ],
       section(class="detail-host") <|
         [
-          detail_pane(sessions, selected),
+          detail_view(app),
           div(class="say") <|
             [
               input(
+                id="say-input",
                 class="say-input",
                 placeholder="say something to this session",
-                dyn_value=fn() { draft.get() },
+                value=app.draft.val,
+                disabled=no_selection,
                 on=events().input(fn(ev) {
-                  // The typed accessor for `value` is not exposed; read it off the element.
-                  let value : String = ev.target().as_any()._get("value").to_string()
-                  draft.set(value)
+                  app.draft.val = ev.target().as_any()._get("value").to_string()
                 }),
               ),
               button(
+                id="send",
+                class="send",
+                disabled=no_selection,
+                on=events().click(fn(_) { app.send() }),
+              ) <|
+                [text("Send")],
+              button(
+                id="stop",
                 class="stop",
-                on=events().click(fn(_) {
-                  // The console API's endpoint; wired when the API lands (P1-4).
-                  let id = if sessions.length() == 0 {
-                    "(none)"
-                  } else {
-                    let idx = if selected.get() < sessions.length() {
-                      selected.get()
-                    } else {
-                      0
-                    }
-                    json_string(sessions[idx], "session")
-                  }
-                  println("stop requested for session " + id)
-                }),
+                disabled=no_selection,
+                on=events().click(fn(_) { app.stop_session() }),
               ) <|
                 [text("Stop")],
             ],
+          p(id="notice", class="notice") <| [text(app.notice.get())],
         ],
     ]
 }
@@ -237,9 +808,32 @@ fn main {
   let doc = @doc.document()
   match doc.getElementById("app") {
     Some(el) => {
-      on_mount(fn() { println("console mounted") })
-      render_to(el, app())
+      let restored = read_token()
+      let app : App = {
+        el,
+        token: signal(restored),
+        phase: signal(if restored == "" {
+          "need-token"
+        } else {
+          "loading"
+        }),
+        sessions: signal([]),
+        selected: signal(""),
+        events: signal([]),
+        detail: signal("idle"),
+        notice: signal(""),
+        token_draft: Ref(restored),
+        draft: Ref(""),
+        last_seq: Ref(-1),
+        poll: Ref(None),
+        polling: Ref(false),
+      }
+      let _ = effect(fn() { app.render() })
+      // A token kept by this tab was restored above: load without asking again.
+      if restored != "" {
+        app.load_sessions()
+      }
     }
-    None => println("no #app element")
+    None => println("console: no #app element")
   }
 }

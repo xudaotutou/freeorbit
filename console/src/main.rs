@@ -1,0 +1,97 @@
+//! The console binary: fail closed, bind, print, serve.
+//!
+//! Startup is intentionally loud and short:
+//!
+//! 1. read the configuration ([`Config::from_env`] — no token means no process);
+//! 2. bind the listener *before* printing anything, so "listening on" is never a lie;
+//! 3. print the address, the sessions root, whether a UI build was found, and the auth rule;
+//! 4. serve, with SIGTERM/Ctrl-C draining in-flight requests.
+//!
+//! It never prints the token, never writes it anywhere, and never reads a provider key.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use anyhow::{anyhow, Result};
+use orbit_console::config::LISTEN_VAR;
+use orbit_console::{serve_with_shutdown, AppState, Config};
+use tokio::net::TcpListener;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // `{:#}` prints the whole anyhow chain, so a one-line bind failure plus the
+            // hint beneath it survive. Configuration errors are single messages with the
+            // instructions in them.
+            eprintln!("orbitd-console: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let config = Config::from_env()?;
+    let requested = config.listen;
+
+    let listener = TcpListener::bind(requested).await.map_err(|error| {
+        anyhow!(
+            "could not listen on {requested}: {error}\n\n\
+             Change the address with {LISTEN_VAR}, for example:\n\n    \
+             export {LISTEN_VAR}=127.0.0.1:18991\n\n\
+             The console has no TLS and one shared token, so loopback (or a proxy in front)\n\
+             is the deployment it is built for."
+        )
+    })?;
+    // With port 0 the kernel picked one; report the address clients actually need.
+    let address = listener.local_addr().unwrap_or(requested);
+
+    let state = Arc::new(AppState::new(config));
+
+    println!("orbitd-console listening on http://{address}");
+    println!(
+        "  sessions: {}",
+        state.config.home.join("sessions").display()
+    );
+    if state.config.ui_dist.is_dir() {
+        println!(
+            "  ui:       {} (served at /)",
+            state.config.ui_dist.display()
+        );
+    } else {
+        println!(
+            "  ui:       {} (not built; / says how)",
+            state.config.ui_dist.display()
+        );
+    }
+    println!("  auth:     bearer token required for everything except /api/health");
+    if !address.ip().is_loopback() {
+        eprintln!(
+            "orbitd-console: warning: listening on a non-loopback address; the console has \
+             one shared token and no TLS, so put it behind a proxy or a private network"
+        );
+    }
+
+    serve_with_shutdown(listener, state, shutdown_signal()).await?;
+    println!("orbitd-console: stopped");
+    Ok(())
+}
+
+/// Resolve on Ctrl-C or SIGTERM (the signal a container runtime sends).
+///
+/// If the SIGTERM stream cannot be installed, fall back to Ctrl-C rather than shutting down
+/// immediately — a broken signal handler must not take the control plane with it.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

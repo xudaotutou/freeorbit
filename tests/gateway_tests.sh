@@ -28,7 +28,10 @@ trap cleanup EXIT
 fails=0
 # A per-run port block: a leftover listener from an interrupted run must never be
 # mistaken for this run's server.
-BASE=$(( 18600 + ($$ % 30) * 40 ))
+. "$ROOT/tests/ports.sh"
+# A block of thirteen free ports (BASE+1 .. BASE+12), asked of the OS: a fixed or
+# PID-derived range eventually grows into another script's ports.
+BASE=$(alloc_block 12)
 
 ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }

@@ -992,5 +992,12 @@ case $smoke in
   *) bad "the embedded host cannot run the kernel fixture: $smoke" ;;
 esac
 
+# ---- a cancelled sub-agent always leaves a readable record --------------------------
+# In its own file because it loops: the race has two halves (a cancel landing before the
+# runner's first step, and a cancel of a task still queued behind another sub-agent).
+if ! ORBITD="$ORBITD" ORBIT_AGENT_COMPONENT="$AGENT" sh "$ROOT/tests/cancel_race_tests.sh"; then
+  fails=$((fails + 1))
+fi
+
 printf '\n%s\n' "----------------------------------------"
 if [ "$fails" -eq 0 ]; then echo "all host checks passed"; else echo "$fails host check(s) failed"; exit 1; fi

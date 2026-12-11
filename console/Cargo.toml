@@ -1,0 +1,35 @@
+[package]
+name = "orbitd-console"
+version = "0.1.0"
+edition = "2021"
+description = "FreeOrbit console: a read-mostly HTTP API and static UI server over the shared session reader. Holds no provider credential."
+license = "MIT"
+
+[lib]
+name = "orbit_console"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orbitd-console"
+path = "src/main.rs"
+
+[dependencies]
+# The same session reader the TUI uses, so a session directory is parsed exactly once in
+# the project. It carries no UI and no runtime, which is why the control plane can depend
+# on it without pulling wasmtime or ratatui in.
+orbit-session = { path = "../session" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pure Rust all the way down (hyper/tower/matchit), so `--target x86_64-unknown-linux-musl`
+# produces a static binary with no OpenSSL and no C dependency. Deliberately no TLS crate:
+# the console is meant to sit behind a proxy or a private network, and a token over
+# plaintext is only honest when the listener is loopback.
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

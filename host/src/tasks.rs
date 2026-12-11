@@ -11,12 +11,12 @@
 //! tasks go to one driver thread per session tree; shell tasks run on the host's runtime. Both
 //! end up as an ordinary `JoinHandle`, which is what lets cancel be a single code path.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use wasmtime::component::{Component, Linker};
@@ -432,6 +432,15 @@ impl Tasks {
         let dir = crate::sessions::session_dir(&format!("{session_id}/agents/agent-{id}"));
         let at = format!("agents/agent-{id}");
         let session = dir.to_string_lossy().to_string();
+        // The record exists before the runner does. A cancel can reach this task before the
+        // driver thread has created anything under `dir` — the job may still be sitting in
+        // the queue behind another sub-agent — and a `meta.json` that was never written
+        // cannot be corrected by a cancel that only rewrites an existing one. Writing it
+        // here (synchronously, with the task the person gave the agent) means the record is
+        // readable for exactly as long as the handle in the table is.
+        if let Err(e) = crate::sessions::Meta::new(&session, &task).write(&dir) {
+            eprintln!("orbitd: could not write the sub-agent's meta.json: {e}");
+        }
 
         self.lock().insert(
             id,
@@ -575,7 +584,13 @@ impl Tasks {
         Ok(())
     }
 
-    fn finish(&self, id: u32, state: abi::TaskState) {
+    /// Record a terminal state; the first terminal record wins.
+    ///
+    /// Returns whether this call installed the state. A caller that also has to update some
+    /// record outside the table (a sub-agent's own `meta.json`) must only write when it won:
+    /// a runner that finished a moment earlier has already recorded what really happened, and
+    /// a late cancel overwriting that would make the two records disagree.
+    fn finish(&self, id: u32, state: abi::TaskState) -> bool {
         let recorded = {
             let mut guard = self.lock();
             match guard.get_mut(&id) {
@@ -589,11 +604,12 @@ impl Tasks {
             }
         };
         let Some((kind, at)) = recorded else {
-            return;
+            return false;
         };
         self.record_end(id, &kind, &at, &state);
         self.notify.notify_waiters();
         self.trim();
+        true
     }
 
     /// Whether a cancel already asked this task to stop. A runner checks this before it
@@ -666,18 +682,19 @@ impl Tasks {
                 handle.abort();
             }
         }
-        // An agent task's own session directory must not stay "running" forever. Its first
-        // act is to write "running", which can land after ours, so write twice with a short
-        // gap rather than racing it once.
-        if let Some(dir) = session {
-            for attempt in 0..2 {
-                if attempt > 0 {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+        // An agent task's own session directory must not stay "running" forever. Mark the
+        // task settled first, then write the child's record only if this cancel is what
+        // settled it: a runner that finished a moment earlier already wrote the real outcome
+        // (before the guard records the state), and a late cancel must not overwrite it.
+        let settled = self.finish(id, abi::TaskState::Cancelled);
+        if settled {
+            if let Some(dir) = session {
+                // Written synchronously, before this returns. The runner has been aborted,
+                // and a job still queued is aborted by `set_handle` before its first step, so
+                // a cancelled task's record exists and says "cancelled" when cancel returns.
                 record_agent_meta(&dir, &abi::TaskState::Cancelled);
             }
         }
-        self.finish(id, abi::TaskState::Cancelled);
         // The state after cancelling, not a guess: the runner may have finished a moment
         // before the abort landed, and then its result is the true one.
         self.state(id)
@@ -776,10 +793,60 @@ fn state_from_json(value: &serde_json::Value) -> abi::TaskState {
     }
 }
 
+/// Sub-agent session directories whose record was already settled by a terminal write.
+///
+/// The terminal write (cancel, finish guard, resume replay) and the runner's per-turn
+/// "running" progress write come from different threads. They are serialised on this set,
+/// which is what makes the terminal state the last word: a progress write that was already
+/// in flight either lands first (and is then overwritten by the terminal write) or sees the
+/// mark and stays out. Without it, an abort that lands between a progress write's check and
+/// its `write_atomic` can leave "running" behind after the only thing running is gone.
+static SETTLED: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn settled() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+    SETTLED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Write a session's `meta.json` from the runner side, unless the session was settled.
+///
+/// Used by `agent_host::persist_meta`, which is also how a parent session records its own
+/// progress; a parent's directory is never settled, so it is an ordinary write there.
+pub(crate) fn write_agent_meta(dir: &Path, meta: &crate::sessions::Meta) {
+    let settled = settled();
+    if settled.contains(dir) {
+        return;
+    }
+    if let Err(e) = meta.write(dir) {
+        eprintln!("orbitd: could not write meta.json: {e}");
+    }
+}
+
+/// Load the record that sits in `dir`.
+///
+/// `sessions::Meta::load` takes a *session id* and joins it onto the sessions root, which only
+/// names the same directory when the argument is absolute. With a relative `ORBIT_HOME` (the
+/// default `./.orbit`) a record's path is relative, so loading it by id would miss the file
+/// that is right there and the caller would create a blank record over a real one.
+pub(crate) fn meta_at(dir: &Path) -> Option<crate::sessions::Meta> {
+    let absolute = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(dir)
+    };
+    crate::sessions::Meta::load(&absolute.to_string_lossy())
+}
+
 /// Write a sub-agent session's `meta.json` from its task state.
 ///
 /// A sub-agent that is cancelled or dies must not leave its own record saying "running": that
 /// is the file a person reads when they ask what this agent was doing.
+///
+/// Rewriting is not enough on its own. The quit path can run before the driver thread has
+/// created the sub-agent's directory at all (a cancel of a task still queued behind another
+/// agent), and a resume can replay a ledger entry whose directory an operator removed. In
+/// both cases there is no file to rewrite, so the record has to be created here: "there is
+/// no meta.json for a task that exists" is exactly the state this function exists to prevent.
 fn record_agent_meta(dir: &Path, state: &abi::TaskState) {
     let status = match state {
         abi::TaskState::Cancelled => "cancelled",
@@ -787,14 +854,22 @@ fn record_agent_meta(dir: &Path, state: &abi::TaskState) {
         abi::TaskState::Done(_) => "done",
         abi::TaskState::Running => return,
     };
-    let Some(mut meta) = crate::sessions::Meta::load(&dir.to_string_lossy()) else {
-        return;
+    // Hold the settlement lock across the read, the create and the write: that is what makes
+    // this the last write a running sub-agent's progress cannot undo.
+    let mut settled = settled();
+    let id = dir.to_string_lossy();
+    let mut meta = match meta_at(dir) {
+        Some(meta) => meta,
+        // Nothing on disk yet: start from a blank record and write the outcome onto it.
+        // `Meta::write` creates the directory, so this also works before the session exists.
+        None => crate::sessions::Meta::new(&id, ""),
     };
     if meta.status == status {
         return;
     }
     meta.status = status.to_string();
     meta.finished = Some(crate::sessions::now_iso());
+    settled.insert(dir.to_path_buf());
     let _ = meta.write(dir);
 }
 

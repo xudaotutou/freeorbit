@@ -7,4 +7,5 @@ import {
   "mizchi/js_browser@0.13.1",
   "mizchi/js@0.13.1",
   "mizchi/js_core@0.13.1",
+  "mizchi/js_web@0.13.2",
 }

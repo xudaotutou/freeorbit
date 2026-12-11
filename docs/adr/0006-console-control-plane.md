@@ -61,6 +61,24 @@ console's launch records.
 - **No provider key in the console.** It names a Secret; the gateway mounts it.
 - **No exec into the agent.** It would bypass both the audit trail and the boundary.
 
+## The browser bootstrap
+
+The console API needs a bearer token on every `/api/*` request, and a browser cannot send a
+header before it has loaded any code. The decision: **the page shell is public, the data is
+not.**
+
+- `/` and the built script carry no session data and are identical for every viewer; they are
+  served without a token so a browser can boot.
+- every `/api/*` route, including one that does not exist, needs the token. The 401-before-404
+  order means an unauthenticated caller cannot enumerate the API.
+- the page asks for the token once, keeps it in `sessionStorage` (not `localStorage`, not the
+  URL), and uses it for every fetch. A deployment behind an SSO proxy can have the proxy
+  inject the header instead and skip the prompt.
+
+The alternative — a token in the URL — would leak into history, logs and Referer, and a
+cookie would need CSRF protection on the two write endpoints. Neither buys anything the
+shell/data split does not already give.
+
 ## Consequences
 
 - Three things had to be true before the console could be honest, and they are the first

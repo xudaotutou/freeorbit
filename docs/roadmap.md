@@ -47,7 +47,8 @@ authority, credential issuance, then visibility — with the runtime-side featur
    cares about, so `rm -rf` in it is irreversible and a model that edits `deploy/*.yaml`
    changes the next deployment. Copy the tree in, run, and return a diff (or a commit on a
    scratch branch). This is the one part of "irreversible actions" that no approval prompt can
-   fix, and it is the cheapest remaining win.
+   fix, and it is the cheapest remaining win. *Still open; the state/workspace split it
+   needed (`/state` on its own volume) is done.*
 2. **A shared budget across a session tree.** Each sub-agent currently bills its own counters
    against the same ceiling, so N children can each spend the full budget. A shared
    `Arc<AtomicU64>` across the tree is the missing accounting, and the driver already exists to
@@ -74,7 +75,10 @@ authority, credential issuance, then visibility — with the runtime-side featur
    puts a layer between the model and its machine — or a microVM platform that supplies
    per-sandbox egress. Neither is taken yet; the gateway is where agent traffic already
    converges, so it is the natural place to add a policy when one is chosen.
-7. **Several sessions as ordinary orchestration**, last on purpose: a compose file / systemd
+7. **Several sessions as ordinary orchestration**, now underway as the console's `Launcher`
+   backends ([ADR 0006](adr/0006-console-control-plane.md)): the runtime still does not grow a
+   scheduler — the console starts one container or Pod per session, and a `NoopLauncher` keeps
+   a read-only deployment working. Originally: a compose file / systemd
    unit per host so "run four tasks" is four containers. Starting four sessions is a shell
    one-liner; losing one to a wedged or mis-recorded task is unrecoverable, so the task
    lifecycle and budget work above comes first. The runtime still does not grow a scheduler for

@@ -179,9 +179,10 @@ fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
             None
         },
     };
-    if let Err(e) = meta.write(&state.session) {
-        eprintln!("orbitd: could not write meta.json: {e}");
-    }
+    // A sub-agent's record can be settled by a cancel on another thread while this write is
+    // in flight; `write_agent_meta` serialises the two on the settlement lock and lets the
+    // terminal state win, so a progress write cannot put "running" back after a cancel.
+    crate::tasks::write_agent_meta(&state.session, &meta);
 }
 
 /// Charge a usage report. A gateway that reports the cost directly is trusted over our
@@ -1464,7 +1465,9 @@ pub async fn run_subagent(
 ) -> Result<String, String> {
     let dir = PathBuf::from(&session);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let carried = crate::sessions::Meta::load(&session)
+    // Read the record next to the transcript, not by id: with a relative `ORBIT_HOME` the
+    // session path is relative and an id lookup would miss the record `spawn_agent` wrote.
+    let carried = crate::tasks::meta_at(&dir)
         .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
     let mut state = state_for(
         dir,

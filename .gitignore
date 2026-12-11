@@ -15,3 +15,5 @@ tui/target/
 gateway/target/
 gateway/_build/
 gateway/orbit-llm-gateway
+console/target/
+session/target/

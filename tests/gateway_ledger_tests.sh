@@ -13,24 +13,27 @@ GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
 MOCK=$ROOT/tests/mock_llm.py
 TMP=$(mktemp -d)
 
-# A port block of its own: no other test script uses 1877x/1878x, so a leftover listener
-# from an interrupted run can never be mistaken for one of these servers.
-MOCK_PORT=18771
-MOCK_OFF_PORT=18772
-MOCK_FAIL_PORT=18773
-MOCK_ANTHROPIC_PORT=18774
-MOCK_MANY_PORT=18775
-PRICED_PORT=18776
-MOCK_BROKEN_PORT=18777
-GW_PORT=18781
-GW_QUIET_PORT=18782
-GW_OFF_PORT=18783
-GW_FAIL_PORT=18784
-GW_ANTHROPIC_PORT=18785
-GW_MANY_PORT=18786
-GW_PRICED_PORT=18787
-GW_BROKEN_PORT=18788
-GW_DOWN_PORT=18789
+# Ports come from the OS, not from a fixed block: a literal range is safe only until another
+# script's dynamic range grows into it, which is exactly how this suite once failed on a CI
+# run ("port 18772 did not open") when gateway_tests happened to pick 18760 as its base.
+. "$ROOT/tests/ports.sh"
+set -- $(alloc_ports 16)
+MOCK_PORT=$1
+MOCK_OFF_PORT=$2
+MOCK_FAIL_PORT=$3
+MOCK_ANTHROPIC_PORT=$4
+MOCK_MANY_PORT=$5
+PRICED_PORT=$6
+MOCK_BROKEN_PORT=$7
+GW_PORT=$8
+GW_QUIET_PORT=$9
+GW_OFF_PORT=${10}
+GW_FAIL_PORT=${11}
+GW_ANTHROPIC_PORT=${12}
+GW_MANY_PORT=${13}
+GW_PRICED_PORT=${14}
+GW_BROKEN_PORT=${15}
+GW_DOWN_PORT=${16}
 
 PIDS=""
 track() { PIDS="$PIDS $1"; }

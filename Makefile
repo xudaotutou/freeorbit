@@ -58,6 +58,7 @@ check: kernel gateway
 	@sh tests/deploy_tests.sh
 	@sh tests/hygiene_tests.sh
 	@$(MAKE) --no-print-directory session-test
+	@$(MAKE) --no-print-directory console-test
 	@sh scripts/check_imports.sh
 	@sh scripts/check-deploy-state.sh
 
@@ -92,7 +93,9 @@ host-run: host
 # console service serves; `ui/site/index.html` is the page that loads it.
 ui:
 	cd ui && $(MOON) build --target js --release
-	@mkdir -p ui/dist && cp ui/_build/js/release/build/src/src.js ui/dist/app.js
+	@mkdir -p ui/dist
+	@cp ui/_build/js/release/build/src/src.js ui/dist/app.js
+	@cp ui/site/index.html ui/dist/index.html
 	@printf 'built ui/dist/app.js (%s bytes)\n' "$$(wc -c < ui/dist/app.js | tr -d ' ')"
 
 # The UI compiles against a pre-1.0 dependency chain that is sensitive to the moonc version.
@@ -111,6 +114,28 @@ tui-test:
 # session's meta, transcript and task ledger through the same crate.
 session-test:
 	cd session && cargo test
+
+# The console control plane (ADR 0006): a read-mostly JSON API over the same session reader
+# the TUI uses, plus the static UI. It holds no provider key and refuses to start without
+# ORBIT_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ and tui/ builds.
+.PHONY: console console-test console-musl
+
+console:
+	cd console && CARGO_TARGET_DIR=/tmp/tgt-console cargo build --release
+	@printf 'built /tmp/tgt-console/release/orbitd-console (%s bytes)\n' \
+		"$$(wc -c < /tmp/tgt-console/release/orbitd-console | tr -d ' ')"
+
+console-test:
+	cd console && CARGO_TARGET_DIR=/tmp/tgt-console cargo test
+
+# The same static-Linux promise as host-musl. The dependency tree is pure Rust, so this needs
+# no OpenSSL and no C library beyond the linker.
+console-musl:
+	rustup target add $(MUSL_TARGET) >/dev/null
+	cd console && CARGO_TARGET_DIR=/tmp/tgt-console-musl \
+		cargo build --release --target $(MUSL_TARGET)
+	@printf 'built /tmp/tgt-console-musl/$(MUSL_TARGET)/release/orbitd-console (%s bytes, static)\n' \
+		"$$(wc -c < /tmp/tgt-console-musl/$(MUSL_TARGET)/release/orbitd-console | tr -d ' ')"
 
 # Real-model smoke test: skipped unless ORBIT_API_KEY (and ORBIT_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.
