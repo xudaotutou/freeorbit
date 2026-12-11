@@ -66,6 +66,7 @@ check: kernel gateway audit mcp
 	@$(MAKE) --no-print-directory session-test
 	@$(MAKE) --no-print-directory console-test
 	@sh tests/workspace_tests.sh
+	@sh tests/isolation_tests.sh
 	@sh tests/exec_log_tests.sh
 	@$(MAKE) --no-print-directory mcp-test
 	@$(MAKE) --no-print-directory audit-test

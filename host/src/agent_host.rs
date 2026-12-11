@@ -73,6 +73,78 @@ pub struct HostState {
 /// A deployment can move it out of the session entirely with `ORBIT_HUMAN_DIR`.
 const HUMAN_DIR: &str = "human";
 
+/// Candidate wrappers that put a command in its own user+PID namespace.
+///
+/// The model's commands otherwise share this process's PID namespace, so a broad
+/// `pkill -f` can signal the runtime itself (the task text is in its argv). A nested
+/// namespace hides this process from the command and kills whatever the command leaves
+/// behind when it ends. Measured on AlmaLinux 9 + podman 5.8.2: +1.38 ms per command;
+/// the Alpine image already carries the busybox applet, so it costs no package.
+///
+/// It closes **process visibility** only: the filesystem and the network stay shared.
+/// Inside the namespace `id` reports `nobody` (the uid is unmapped there); the underlying
+/// identity is still uid 1000, so files are owned as before.
+const NAMESPACE_WRAPPERS: &[&[&str]] = &[
+    &["busybox", "unshare", "-U", "-p", "-f", "--mount-proc"],
+    &["unshare", "-U", "-p", "-f", "--mount-proc"],
+];
+
+/// The prefix for one command, or nothing when isolation is off or unavailable.
+///
+/// Probed once. A host that forbids nested namespaces (a hardened cluster policy, an
+/// old kernel) must degrade to the shared namespace: a security improvement that can stop
+/// a run is not one.
+fn shell_prefix() -> &'static [&'static str] {
+    static PREFIX: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| {
+        match std::env::var("ORBIT_ISOLATE_COMMANDS").as_deref() {
+            Ok("0") | Ok("false") | Ok("off") => return Vec::new(),
+            _ => {}
+        }
+        for candidate in NAMESPACE_WRAPPERS {
+            let works = std::process::Command::new(candidate[0])
+                .args(&candidate[1..])
+                .arg("true")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if works {
+                return candidate.to_vec();
+            }
+        }
+        Vec::new()
+    })
+}
+
+/// What `doctor` reports: whether a command can see this process.
+pub fn command_isolation() -> &'static str {
+    if shell_prefix().is_empty() {
+        "shared PID namespace"
+    } else {
+        "own PID namespace"
+    }
+}
+
+/// The command that runs `shell` in `workdir`, isolated when the host allows it.
+///
+/// The wrapper stays the process-group leader (`process_group(0)` is set by each caller),
+/// so a deadline still kills the whole group, and the namespace's init dies with it.
+fn shell_command(workdir: &Path, shell: &str) -> Command {
+    let prefix = shell_prefix();
+    let mut command = if prefix.is_empty() {
+        Command::new("bash")
+    } else {
+        let mut wrapped = Command::new(prefix[0]);
+        wrapped.args(&prefix[1..]).arg("bash");
+        wrapped
+    };
+    command.arg("-lc").arg(shell).current_dir(workdir);
+    command
+}
+
 /// Where the human writes: `inbox.jsonl`, one message per line, append-only.
 ///
 /// This path is deliberately never handed to a model command. `$ORBIT_INBOX` used to name it,
@@ -418,11 +490,8 @@ async fn run_shell_watch(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<(u32, String, bool)> {
-    let mut command = Command::new("bash");
+    let mut command = shell_command(workdir, shell);
     command
-        .arg("-lc")
-        .arg(shell)
-        .current_dir(workdir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -599,11 +668,8 @@ pub async fn run_shell_report(
         .map_err(|e| anyhow!("opening the task log: {e}"))?;
     let err = out.try_clone().map_err(|e| anyhow!("{e}"))?;
 
-    let mut command = Command::new("bash");
+    let mut command = shell_command(workdir, shell);
     command
-        .arg("-lc")
-        .arg(shell)
-        .current_dir(workdir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(err))
@@ -749,11 +815,8 @@ async fn run_shell(
     session: &Path,
 ) -> Result<(u32, String)> {
     let timeout_s = clamp_command_timeout(timeout_s);
-    let mut command = Command::new("bash");
+    let mut command = shell_command(workdir, shell);
     command
-        .arg("-lc")
-        .arg(shell)
-        .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);

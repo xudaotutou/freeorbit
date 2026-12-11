@@ -9,12 +9,12 @@
         │
         ├── agent container ────────────────────────────────────────────────────────
         │     │
-        │     ├── orbitd (Rust, static musl, 12.8 MB)          ← boundary 2: system host
+        │     ├── orbitd (Rust, static musl, 13.0 MB)          ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one session per process; several sessions are several containers
         │     │     holds: processes, disk, sockets, budget — and no credential
         │     │
-        │     └── orbit-agent.component.wasm (MoonBit, 195 KB) ← boundary 3: logic host
+        │     └── orbit-agent.component.wasm (MoonBit, 196 KB) ← boundary 3: logic host
         │           one warm instance per session, the agent brain
         │           import  executor  (execute, execute-many, execute-until: async)
         │                   control   (recv: async, the human's channel)
@@ -27,7 +27,7 @@
         │           ↑ the whole agent loop lives in this layer
         │
         └── gateway container, same network namespace as the agent ← boundary 4: credential
-              orbit-llm-gateway (MoonBit, native, static, 2.6 MB)
+              orbit-llm-gateway (MoonBit, native, static, 2.7 MB)
               holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
               never runs a command, never mounts a file, never reads the transcript
 ```
@@ -43,6 +43,12 @@ Each layer does only what the others cannot:
 
 Everything a component cannot do is a typed import; everything the model should decide is
 inside the component. That is the whole design in one sentence.
+
+What is separated, and what is not: the guest cannot open a socket, spawn a process or read
+the key (the WIT boundary enforces that), and each command now runs in its own user+PID
+namespace so it cannot see or signal `orbitd` (ADR 0004, revision v0.15). The filesystem and
+the network are still shared with the command — that is the container-level question ADR 0004
+leaves open, with its four triggers.
 
 ### The meter
 

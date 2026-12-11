@@ -24,6 +24,7 @@ pub fn system_prompt(subagents : Bool) -> String {
   s = s + "When the task is finished:\n"
   s = s + "{\"action\":\"done\",\"summary\":\"<what was produced and where>\"}\n\n"
   s = s + "The command runs as bash -lc in the task working directory and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it.\n\n"
+  s = s + "Each command runs in its own process namespace: ps shows only that command, and you cannot signal the runtime or anything outside it. Use the task action for work that must outlive a turn.\n\n"
   s = s + "Every observation ends with one status line, for example:\n"
   s = s + "[turn 4 | 9 msgs | ctx 18.4k/128.0k | 22.1k in / 640 out | $0.0031 | 4m12s]\n"
   s = s + "That is the turn number, how many messages your context holds, the size of the last request against the model's limit, cumulative tokens, cumulative cost, and elapsed time. It is information, not instruction: what you do about it is yours to decide.\n\n"

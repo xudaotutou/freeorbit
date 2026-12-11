@@ -763,6 +763,10 @@ check "an early stop kills the command's process tree" "0" \
 # misses it. The host is a subreaper, so the orphan is reparented to it, and a sweep kills
 # and reaps anything no command owns.
 workesc=$TMP/workesc && mkdir -p "$workesc"
+# These three run with ORBIT_ISOLATE_COMMANDS=0: an isolated command dies with its own
+# PID namespace, which is a stronger guarantee but exercises none of the subreaper sweep.
+# The isolated path is covered by tests/isolation_tests.sh.
+#
 # The escapee timestamps itself, so "reclaimed" can be checked for *promptness*: a sweep
 # that only ran at session end would let it tick for the whole session.
 cat > "$TMP/mockesc.txt" <<'MOCK'
@@ -770,7 +774,7 @@ cat > "$TMP/mockesc.txt" <<'MOCK'
 {"action":"exec","shell":"sleep 2","timeout_s":10}
 {"action":"done","summary":"escape tested"}
 MOCK
-(cd "$workesc" && ORBIT_MOCK="$TMP/mockesc.txt" ORBIT_HOME="$workesc/.orbit" \
+(cd "$workesc" && ORBIT_ISOLATE_COMMANDS=0 ORBIT_MOCK="$TMP/mockesc.txt" ORBIT_HOME="$workesc/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session escape "leave a setsid child" \
   > "$TMP/escape.out" 2> "$TMP/escape.err")
 esc=$(cat "$workesc/esc.pid" 2>/dev/null || echo "")
@@ -825,7 +829,7 @@ cat > "$TMP/mockcas.txt" <<'MOCK'
 {"action":"exec","shell":"bash -c 'setsid bash -c \"sleep 30555; sleep 30666\" & echo $! > esc.pid; wait'","timeout_s":1}
 {"action":"done","summary":"cascade tested"}
 MOCK
-(cd "$workcas" && ORBIT_MOCK="$TMP/mockcas.txt" ORBIT_HOME="$workcas/.orbit" \
+(cd "$workcas" && ORBIT_ISOLATE_COMMANDS=0 ORBIT_MOCK="$TMP/mockcas.txt" ORBIT_HOME="$workcas/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session cascade "cascade" \
   > /dev/null 2>&1)
 check "the sweep cascades through the escapee's children" "0" \
@@ -837,7 +841,7 @@ cat > "$TMP/mockint2.txt" <<'MOCK'
 {"action":"exec","shell":"bash -c 'setsid sleep 30777 & echo $! > esc.pid; wait'","timeout_s":120}
 {"action":"done","summary":"never"}
 MOCK
-(cd "$workint2" && ORBIT_MOCK="$TMP/mockint2.txt" ORBIT_HOME="$workint2/.orbit" \
+(cd "$workint2" && ORBIT_ISOLATE_COMMANDS=0 ORBIT_MOCK="$TMP/mockint2.txt" ORBIT_HOME="$workint2/.orbit" \
   ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session int2 "interrupt an escape" \
   > /dev/null 2>&1) &
 intpid=$!

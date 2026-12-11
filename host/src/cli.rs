@@ -613,6 +613,7 @@ async fn doctor() -> Result<()> {
     }
     println!("sessions:  {}", sessions::sessions_root().display());
     println!("processes: {} reaping ({})", crate::reaper::mode(), crate::reaper::child_count());
+    println!("commands:  {}", crate::agent_host::command_isolation());
     println!("sub-agents: off (default; enable a run with --allow-subagents)");
     if crate::agent_host::stale_subagents_env() {
         println!(

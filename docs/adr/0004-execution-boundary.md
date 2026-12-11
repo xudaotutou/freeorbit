@@ -111,3 +111,45 @@ directory; `stop_on`, process groups, the deadline kill and the subreaper sweep 
 - **This decision is revisitable by evidence, not by argument.** A new measurement (a
   cheaper transport, a platform that hands us egress control for free) reopens it; a
   preference for tidier diagrams does not.
+
+## Revision (v0.15): process visibility is now separated, cheaply
+
+ADR 0004 left the model's commands in the same PID namespace as `orbitd`, and recorded the
+consequence honestly: a broad `pkill -f` could signal the runtime itself, because the task
+text is in its argv (observed once, in the benchmark).
+
+A measurement reopened that one dimension without touching the decision. Each command is now
+wrapped in its own user+PID namespace (`busybox unshare -U -p -f --mount-proc`, an applet the
+Alpine image already carries):
+
+| item | measured (AlmaLinux 9, podman 5.8.2, project image) |
+|---|---|
+| constraints | uid 1000, `--cap-drop=ALL`, `no-new-privileges`, read-only rootfs: works |
+| cost | `bash -lc "echo hi"` × 300: 6.85 ms → 8.23 ms (**+1.38 ms per command**) |
+| visibility | `kill -0 <pid outside>` → `No such process`; `ps` shows only the command |
+| file ownership | unchanged (files created inside are owned by uid 1000 outside) |
+| uid inside | `nobody` (the uid is unmapped in the namespace) |
+
+It keeps the process-group semantics intact: the wrapper is the group leader, so a deadline
+still kills the whole group, and the namespace's init dies with it — which means an escapee
+now dies with its command instead of being swept later.
+
+What this does **not** do — and why the ADR's own decision stands:
+
+- **The filesystem is still shared.** Same uid, same session directory. Separating it needs a
+  second container or a different uid, both of which cascade into volume ownership.
+- **The network is still shared.** Per-command egress control still requires the second
+  sandbox whose cost this ADR measured (+96 ms via `podman exec`, +1–3 ms for the socket
+  design).
+- **It is per command, not per session.** Two commands of one turn cannot see each other,
+  which is the point.
+
+Fallback is explicit: a host that forbids nested namespaces degrades to the shared namespace,
+`orbitd doctor` reports which mode is active, and `ORBIT_ISOLATE_COMMANDS=0` forces the old
+behaviour. The subreaper sweep remains, and remains tested, for that fallback path.
+
+The decision this revision does not change: commands still run in the agent's own container.
+The four triggers this ADR recorded — an actual `--network=none` requirement, per-sub-agent
+sandboxes, a microVM platform, an incident from the shared kernel — remain the conditions for
+reopening the container-level question.
+

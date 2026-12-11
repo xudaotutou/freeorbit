@@ -18,16 +18,21 @@
   reclaimed once that parent exits (which the group kill guarantees) or at session end. A
   per-command cgroup or PID namespace would close even that, at a cost rootless deployment
   does not justify here.
-- **The model's commands share the host's PID namespace.** A broad `pkill -f` can signal
-  `orbitd` itself, because the task text is in its argv (observed once, in the benchmark). A
-  per-session PID namespace would close this; it is not worth the plumbing yet, but it is a
-  real containment gap rather than a hypothetical one.
+- **The model's commands no longer share the host's PID namespace, when the host allows it.**
+  Each command runs in its own user+PID namespace (`busybox unshare`, measured +1.38 ms per
+  command), so a broad `pkill -f` can no longer signal `orbitd` itself — the incident that
+  once killed a benchmark run. Inside the namespace `id` reports `nobody` (the uid is
+  unmapped there); file ownership is unchanged. A host that forbids nested namespaces (some
+  Kubernetes policies, older kernels) degrades to the shared namespace and `orbitd doctor`
+  says so. What this does **not** separate is the filesystem (same uid, same session
+  directory) and the network; those still need a second sandbox, which ADR 0004 has the
+  numbers for.
 - **Shell backgrounding is not a lifecycle.** `nohup cmd &` inside a command has no owner, so
   the next sweep takes it. That is deliberate — the `task` action is the managed way to keep
   work running, with a handle, a log and a deadline — but it means a model that backgrounds
   work with `&` will find it gone.
-- **`orbitd` is 12.8 MB of Rust** (static musl), the gateway is 2.6 MB of MoonBit (static, linking
-  OpenSSL for TLS), and the component is 195 KB because it
+- **`orbitd` is 13.0 MB of Rust** (static musl), the gateway is 2.7 MB of MoonBit (static, linking
+  OpenSSL for TLS), and the component is 196 KB because it
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
   session would want a log-structured format.
