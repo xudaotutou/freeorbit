@@ -27,7 +27,7 @@ LABEL org.opencontainers.image.source="https://github.com/xudaotutou/freeorbit"
 # curl and jq are not needed (the host has ureq and serde_json).
 RUN apk add --no-cache bash ca-certificates \
     && adduser -D -u 1000 orbit \
-    && mkdir -p /work /opt/freeorbit && chown orbit /work
+    && mkdir -p /work /state /opt/freeorbit && chown orbit /work /state
 
 # Static binaries: no glibc, no OpenSSL, no curl dependency for the model call.
 COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
@@ -36,8 +36,10 @@ COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
 COPY container/entry.sh /usr/local/bin/orbit-entrypoint
 RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/bin/orbit-entrypoint
 
+# Session state lives outside the workspace: a container can be thrown away and its
+# sessions still read, and a model that wrecks /work cannot rewrite its own record.
 ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
-    ORBIT_HOME=/work/.orbit \
+    ORBIT_HOME=/state \
     ORBIT_WORKDIR=/work
 
 USER 1000

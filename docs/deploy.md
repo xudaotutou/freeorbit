@@ -15,7 +15,9 @@ Two manifests ship with the repository:
 
 `make check` re-checks the manifests against the runtime on every run (19 checks: the key
 stays in the gateway, the handshake is on both sides, capabilities are dropped everywhere),
-so they cannot silently drift.
+so they cannot silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
+state split described below: it fails if the agent's `ORBIT_HOME` moves back under `/work`,
+or if the `/state` mount disappears from either manifest.
 
 Neither manifest was applied to a real Kubernetes cluster in this environment; the pod
 manifest was exercised through `podman play kube`, which consumes the same Pod spec.
@@ -74,6 +76,20 @@ What each service is:
 | `gateway` | `ORBIT_API_KEY`; listens on `127.0.0.1:18990` | its own address on the compose network |
 | `agent` | the model loop and the model's `bash -lc` commands; no key | joins the gateway's namespace, so loopback only |
 
+Session state is kept apart from the workspace, on two separate mounts:
+
+| mount | holds |
+|---|---|
+| `${WORKDIR:-./workspace}` → `/work` (bind) | the project tree and everything the model writes |
+| `orbit-state` → `/state` (named volume) | `ORBIT_HOME`: transcripts, `meta.json`, logs |
+
+The split is the point: `/work` is writable by the model's commands, so a session record kept
+inside it could be rewritten by the model, and deleting the workspace would delete the record.
+`orbit-state` survives deleting `workspace/`; `docker compose down` keeps it, `down -v`
+deletes it. The image has to own `/state` for uid 1000; with an image that does not, make the
+fresh volume writable once:
+`docker run --rm -v freeorbit_orbit-state:/state alpine chown 1000:1000 /state`.
+
 Knobs, all environment variables on the `up` line:
 
 | variable | meaning | default |
@@ -95,9 +111,20 @@ Knobs, all environment variables on the `up` line:
 ### Where the results are
 
 - the session's exit code (and its one-line summary on stdout),
-- `workspace/.orbit/sessions/<id>/` on the host: `transcript.json`, `meta.json`,
-  `log/tasks/index.jsonl`, and whatever the model wrote into `workspace/`,
-- `orbitd sessions` / `orbitd show <id>` against that `ORBIT_HOME`.
+- the session record on the `orbit-state` volume, at `/state/sessions/<id>/` inside the
+  container: `transcript.json`, `meta.json`, `log/tasks/index.jsonl`. It is outside `/work`,
+  so deleting `workspace/` does not delete the record,
+- whatever the model wrote into `workspace/`,
+- `orbitd sessions` / `orbitd show <id>` against that `ORBIT_HOME`, without starting the
+  stack again:
+
+  ```bash
+  docker run --rm -e ORBIT_HOME=/state -v freeorbit_orbit-state:/state \
+    --entrypoint orbitd freeorbit:dev sessions
+  ```
+
+  The same volume can be mounted on the host and read with
+  `orbitd-tui --home <mount>`, or copied out with a throwaway container.
 
 ## Kubernetes: one session, one Pod
 
@@ -126,16 +153,24 @@ The Pod reaches `Succeeded` on its own: the agent writes `/session/agent.done` (
 that handshake a sidecar that serves forever would keep the Pod `Running` after the session
 had finished.
 
+The Pod carries the same split as Compose: `workspace` (`emptyDir` at `/work`) for the
+project tree, `state` (`emptyDir` at `/state`, the agent's `ORBIT_HOME`) for the session
+record. `emptyDir` is deliberate for the state too — a session is one Pod, so its record
+needs no life beyond the Pod, and moving a session to another node is `orbitd ship` /
+`orbitd adopt` (a verified bundle), not a shared filesystem. Swap in a
+`PersistentVolumeClaim` when records must outlive the Pod on this cluster.
+
 Getting the work out:
 
 ```bash
 kubectl cp freeorbit-session:/work ./session-output -c agent
+kubectl cp freeorbit-session:/state ./session-record -c agent
 kubectl logs freeorbit-session -c gateway        # the gateway's own errors, if any
 ```
 
-Keeping it beyond the Pod: replace the `workspace` `emptyDir` with a `PersistentVolumeClaim`
-(the manifest has the two lines to swap). For the memory ceiling, `emptyDir: { medium:
-Memory }` if you prefer tmpfs semantics.
+Keeping it beyond the Pod: replace either `emptyDir` with a `PersistentVolumeClaim` (both
+have the lines to swap). For the memory ceiling, `emptyDir: { medium: Memory }` if you
+prefer tmpfs semantics.
 
 ### As a Job instead of a bare Pod
 
@@ -181,8 +216,12 @@ exists; `kubectl create secret` is not available without a cluster.
   same namespace) can reach the provider; a model command can reach the same network. See
   [limitations](limitations.md) and [ADR 0004](adr/0004-execution-boundary.md).
 - **The kernel is shared.** This is a container boundary, not a VM boundary.
-- **The workspace is the only durable thing** unless you attach a volume/PVC: sessions live
-  inside it (`workspace/.orbit`), and a replaced Pod takes its `emptyDir` with it.
+- **The workspace is disposable; the session record is not.** In Compose the workspace is a
+  bind mount while `ORBIT_HOME` is the `orbit-state` named volume; in Kubernetes they are two
+  separate `emptyDir`s. Delete or replace `workspace/` and the record survives, so
+  `orbitd sessions`, `show`, `ship` and `adopt` keep working. What does not survive is a
+  replaced Pod's `emptyDir`, or a compose `down -v` — move a session with
+  `orbitd ship` / `orbitd adopt` rather than with a shared filesystem.
 - **No queue and no scheduler.** Four tasks are four pairs; the runtime will not grow one.
 
 ## Troubleshooting
@@ -193,5 +232,7 @@ exists; `kubectl create secret` is not available without a cluster.
 | gateway logs `Connection Failed` / `unreachable` and the agent reports a network error | the provider is not reachable from the container network (proxy, DNS, egress policy, or a wrong `ORBIT_API_BASE` — it must be reachable from *inside* the deployment, not from your shell) |
 | the stack hangs after the session's summary | the done file never appeared: check that both containers mount the same `/session` volume and have `ORBIT_DONE_FILE` / `ORBIT_GATEWAY_EXIT_FILE` set to the same path |
 | `Permission denied` writing the workspace | the image runs as uid 1000; `chown 1000 workspace` or mount a volume that allows it |
+| `Permission denied` writing `/state` (Compose) | the fresh named volume is root-owned and the image does not own `/state`; `docker run --rm -v freeorbit_orbit-state:/state alpine chown 1000:1000 /state` |
+| session records are gone after `docker compose down` | `down -v` deletes the `orbit-state` volume along with the handshake volume; plain `down` keeps it |
 | `the agent component does not match ORBIT_AGENT_SHA256` | the image's component is not the one you pinned: check the image tag, or unset the pin |
 | the Pod stays `Running` after the session ends | the gateway is still up — see the done-file row above |

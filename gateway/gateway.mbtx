@@ -29,6 +29,7 @@ import {
 ///   ORBIT_API_TAGS                            comma separated; injected into the body
 ///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
 ///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
+///   ORBIT_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
 ///
 /// Contract:
 ///   POST /v1/chat/completions, POST /v1/messages, GET /v1/models  -> forwarded
@@ -36,6 +37,12 @@ import {
 ///   anything else                                                -> 404 / 405
 /// Upstream status and body are passed through unchanged, including 429: retrying is the
 /// agent's business, and doing it in two places would double the wait.
+///
+/// The usage ledger: every forwarded model call appends one JSON line to ORBIT_AUDIT_FILE
+/// with the usage the provider reported. The gateway is the only process that sees every
+/// response, so this file -- not anything the model can write -- is the authoritative record
+/// of what was spent. Appends are one write per line with O_APPEND, so concurrent requests
+/// never interleave; a failed append is printed to stderr and never touches the response.
 
 ///|
 struct Cfg {
@@ -44,6 +51,7 @@ struct Cfg {
   style : String
   tags : Array[String]
   version : String
+  audit : String
 }
 
 ///|
@@ -117,12 +125,19 @@ async fn load_config() -> Result[Cfg, String] {
       }
     None => ()
   }
+  // Unset means the documented default. Set to the empty string means "no ledger at all",
+  // which is what a test or an operator who does not want one writes.
+  let audit = match @env.get_env_var("ORBIT_AUDIT_FILE") {
+    Some(p) => if p.trim().length() == 0 { "" } else { p }
+    None => "/audit/usage.jsonl"
+  }
   Ok({
     key,
     base,
     style,
     tags,
     version: env_or("ORBIT_ANTHROPIC_VERSION", "2023-06-01"),
+    audit,
   })
 }
 
@@ -177,6 +192,257 @@ fn with_tags(cfg : Cfg, body : String) -> String {
 }
 
 ///|
+/// What one forwarded call cost, as the provider reported it. Both provider shapes are
+/// read: OpenAI's prompt/completion tokens (with the cached ones nested under
+/// `prompt_tokens_details`) and Anthropic's input/output/cache_read_input_tokens.
+struct Usage {
+  mut input_tokens : Int
+  mut output_tokens : Int
+  mut cached_tokens : Int
+  mut cost_usd : Double?
+}
+
+///|
+fn json_int(obj : Map[String, @json.Json], key : String) -> Int? {
+  match obj.get(key) {
+    Some(@json.Json::Number(n, ..)) =>
+      if n.is_finite() { Some(n.to_int()) } else { None }
+    _ => None
+  }
+}
+
+///|
+fn json_num(obj : Map[String, @json.Json], key : String) -> Double? {
+  match obj.get(key) {
+    Some(@json.Json::Number(n, ..)) => if n.is_finite() { Some(n) } else { None }
+    _ => None
+  }
+}
+
+///|
+fn json_str(obj : Map[String, @json.Json], key : String) -> String? {
+  match obj.get(key) {
+    Some(@json.Json::String(s)) => Some(s)
+    _ => None
+  }
+}
+
+///|
+fn json_obj(obj : Map[String, @json.Json], key : String) -> Map[String, @json.Json]? {
+  match obj.get(key) {
+    Some(@json.Json::Object(m)) => Some(m)
+    _ => None
+  }
+}
+
+///|
+fn first_int(obj : Map[String, @json.Json], a : String, b : String) -> Int {
+  match json_int(obj, a) {
+    Some(x) => x
+    None =>
+      match json_int(obj, b) {
+        Some(x) => x
+        None => 0
+      }
+  }
+}
+
+///|
+/// The usage object of a response, in either provider shape. Absent fields are 0: a
+/// provider that reports no cache says nothing, not "unknown".
+fn parse_usage(body : Map[String, @json.Json]) -> Usage {
+  let out = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+  match json_obj(body, "usage") {
+    Some(usage) => {
+      out.input_tokens = first_int(usage, "prompt_tokens", "input_tokens")
+      out.output_tokens = first_int(usage, "completion_tokens", "output_tokens")
+      let cached = match json_int(usage, "cache_read_input_tokens") {
+        Some(x) => Some(x)
+        None =>
+          match json_obj(usage, "prompt_tokens_details") {
+            Some(details) => json_int(details, "cached_tokens")
+            None =>
+              match json_obj(usage, "input_tokens_details") {
+                Some(details) => json_int(details, "cached_tokens")
+                None => None
+              }
+          }
+      }
+      out.cached_tokens = match cached {
+        Some(x) => x
+        None => 0
+      }
+      // Cost is optional and provider-specific; only a number is recorded.
+      out.cost_usd = match json_num(usage, "cost") {
+        Some(c) => Some(c)
+        None =>
+          match json_num(usage, "cost_usd") {
+            Some(c) => Some(c)
+            None =>
+              match json_obj(usage, "cost_details") {
+                Some(details) =>
+                  match json_num(details, "total") {
+                    Some(c) => Some(c)
+                    None => json_num(details, "total_cost")
+                  }
+                None => None
+              }
+          }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+///|
+/// A human-readable error for a failed call: the provider's own message when it sent one,
+/// otherwise the status. Never the request body and never the credential.
+fn parse_error(body : Map[String, @json.Json], status : Int32, hint : String?) -> String {
+  let fallback = match hint {
+    Some(h) => h
+    None => "upstream status \{status}"
+  }
+  match body.get("error") {
+    Some(@json.Json::String(s)) => if s.length() > 0 { s } else { fallback }
+    Some(@json.Json::Object(e)) =>
+      match json_str(e, "message") {
+        Some(m) => if m.length() > 0 { m } else { fallback }
+        None =>
+          match json_str(e, "type") {
+            Some(t) => if t.length() > 0 { t } else { fallback }
+            None => fallback
+          }
+      }
+    _ => fallback
+  }
+}
+
+///|
+/// The model of a request body, for a response that forgot to name one.
+fn request_model(body : String) -> String {
+  if body.length() == 0 {
+    return ""
+  }
+  let parsed = try {
+    @json.parse(body)
+  } catch {
+    _ => return ""
+  }
+  match parsed {
+    @json.Json::Object(m) => json_str(m, "model").unwrap_or("")
+    _ => ""
+  }
+}
+
+///|
+/// One ledger line: the JSON object, ending in a newline so a single append is a whole line.
+fn ledger_line(
+  ts : UInt64,
+  model : String,
+  usage : Usage,
+  status : Int32,
+  duration_ms : Int,
+  error : String?,
+) -> String {
+  let m : Map[String, @json.Json] = Map([])
+  m["ts"] = @json.Json::number((ts / 1000).to_double())
+  m["model"] = @json.Json::string(model)
+  m["input_tokens"] = @json.Json::number(usage.input_tokens.to_double())
+  m["output_tokens"] = @json.Json::number(usage.output_tokens.to_double())
+  m["cached_tokens"] = @json.Json::number(usage.cached_tokens.to_double())
+  m["cost_usd"] = match usage.cost_usd {
+    Some(c) => @json.Json::number(c)
+    None => @json.Json::null()
+  }
+  m["status"] = @json.Json::number(status.to_int().to_double())
+  m["duration_ms"] = @json.Json::number(duration_ms.to_double())
+  // Only a failure carries an error; a success line is exactly the documented shape.
+  match error {
+    Some(e) => m["error"] = @json.Json::string(e)
+    None => ()
+  }
+  @json.Json::object(m).stringify() + "\n"
+}
+
+///|
+/// Append one line to the ledger. One write with O_APPEND is what makes the file safe for
+/// concurrent writers: the kernel places each line whole, so lines never interleave.
+/// A dead ledger must not break a call, so every failure here goes to stderr and nowhere
+/// else; the response is sent after this and is never changed by it.
+async fn append_ledger(cfg : Cfg, line : String) -> Unit {
+  if cfg.audit.length() == 0 {
+    return
+  }
+  try {
+    @fs.write_text(cfg.audit, line, append=true)
+  } catch {
+    e =>
+      eprintln(
+        "orbit-llm-gateway: could not append to the usage ledger \{cfg.audit}: \{@debug.to_string(e)}",
+      )
+  }
+}
+
+///|
+/// Record one forwarded model call. `ok` says whether the provider answered 2xx: a failure
+/// is recorded with zero tokens and the provider's error, never with invented usage.
+async fn record_usage(
+  cfg : Cfg,
+  started : UInt64,
+  status : Int32,
+  body_text : String,
+  request_body : String,
+  ok : Bool,
+  error_hint~ : String? = None,
+) -> Unit {
+  if cfg.audit.length() == 0 {
+    return
+  }
+  let parsed = try {
+    Some(@json.parse(body_text))
+  } catch {
+    _ => None
+  }
+  let parsed_obj = match parsed {
+    Some(@json.Json::Object(m)) => Some(m)
+    _ => None
+  }
+  let fallback_model = request_model(request_body)
+  let (model, usage, error) = match parsed_obj {
+    Some(m) => {
+      let model = match json_str(m, "model") {
+        Some(s) => if s.length() > 0 { s } else { fallback_model }
+        None => fallback_model
+      }
+      if ok {
+        (model, parse_usage(m), None)
+      } else {
+        let zero = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+        (model, zero, Some(parse_error(m, status, error_hint)))
+      }
+    }
+    None =>
+      if ok {
+        // A 2xx whose body is not JSON still happened; its usage is simply unknown.
+        (fallback_model, { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }, None)
+      } else {
+        let message = match error_hint {
+          Some(h) => h
+          None => "upstream status \{status}"
+        }
+        (
+          fallback_model,
+          { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None },
+          Some(message),
+        )
+      }
+  }
+  let duration_ms = (@env.now() - started).to_int()
+  append_ledger(cfg, ledger_line(started, model, usage, status, duration_ms, error))
+}
+
+///|
 async fn respond(
   conn : @http.ServerConnection,
   code : Int32,
@@ -199,9 +465,11 @@ async fn forward(
   path : String,
   body : String,
   conn : @http.ServerConnection,
+  ledgered : Bool,
 ) -> Unit {
   let url = cfg.base + path
   let headers = auth_headers(cfg, meth == "POST")
+  let started = @env.now()
   let result = try {
     if meth == "POST" {
       Some(@http.post_text(url, with_tags(cfg, body), headers=headers))
@@ -214,21 +482,47 @@ async fn forward(
   match result {
     Some((head, msg)) => {
       let content_type = head.headers.get("content-type").unwrap_or("application/json")
+      let payload = msg.binary()
+      if ledgered {
+        // Record before answering, so a caller that has its response can rely on the
+        // ledger line already being there. A write failure is stderr only.
+        let text = @utf8.decode_lossy(payload)
+        record_usage(
+          cfg,
+          started,
+          head.code,
+          text,
+          body,
+          head.code >= 200 && head.code < 300,
+        )
+      }
       conn.send_response(
         head.code,
         head.reason,
         extra_headers={ "content-type": content_type },
       )
-      conn.write(msg.binary())
+      conn.write(payload)
       conn.end_response()
     }
-    None =>
+    None => {
+      if ledgered {
+        record_usage(
+          cfg,
+          started,
+          502,
+          "",
+          body,
+          false,
+          error_hint=Some("upstream unreachable"),
+        )
+      }
       respond(
         conn,
         502,
         "application/json",
         json_error("gateway: the upstream provider is unreachable"),
       )
+    }
   }
 }
 
@@ -268,7 +562,9 @@ async fn handle(cfg : Cfg, req : @http.RequestHeader, conn : @http.ServerConnect
   } else {
     ""
   }
-  forward(cfg, meth, path, body, conn)
+  // The ledger covers model calls only: a model discovery or a health check spends nothing.
+  let ledgered = bare == "/v1/chat/completions" || bare == "/v1/messages"
+  forward(cfg, meth, path, body, conn, ledgered)
 }
 
 ///|
@@ -293,6 +589,9 @@ async fn main {
   // The key is never printed, at any verbosity.
   // stderr is unbuffered, so this is visible in `podman logs` even when detached.
   eprintln("orbit-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
+  if cfg.audit.length() > 0 {
+    eprintln("orbit-llm-gateway: usage ledger -> \{cfg.audit}")
+  }
   // A one-shot deployment must be able to finish: the agent writes its done file when the
   // session ends, and the gateway leaves right after it.
   let exit_file = @env.get_env_var("ORBIT_GATEWAY_EXIT_FILE")

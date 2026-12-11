@@ -17,6 +17,9 @@ set -euo pipefail
 
 IMAGE=${IMAGE:-freeorbit:dev}
 WORKDIR=${WORKDIR:-$PWD}
+# Session state is kept apart from the project tree: throwing the workspace away must not
+# throw away the record of what happened. Default: one directory per image next to it.
+STATE_DIR=${STATE_DIR:-$PWD/.orbit-state}
 TASK=${TASK:-${1:-}}
 SESSION=${SESSION:-}
 MEMORY=${MEMORY:-1g}
@@ -72,7 +75,7 @@ HARDEN=(
 AGENT_ENV=(
   -e ORBIT_LLM_PROXY=1
   -e ORBIT_API_BASE="http://127.0.0.1:$GATEWAY_PORT/v1"
-  -e ORBIT_HOME=/work/.orbit
+  -e ORBIT_HOME=/state
   -e ORBIT_WORKDIR=/work
 )
 for var in ORBIT_MODEL ORBIT_API_STYLE ORBIT_MAX_TOKENS ORBIT_TEMPERATURE \
@@ -103,6 +106,7 @@ if [ -n "$SESSION" ]; then SESSION_ARGS=(--session "$SESSION"); fi
 podman run -d --name "$NAME" \
   "${HARDEN[@]}" \
   -v "$WORKDIR":/work:z \
+  -v "$STATE_DIR":/state:z \
   "${AGENT_ENV[@]}" \
   "$IMAGE" run "${SESSION_ARGS[@]}" "$TASK" >/dev/null
 

@@ -34,6 +34,18 @@
 - **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with
   backoff, honouring `Retry-After` and capped at 60 s (`ORBIT_LLM_RETRIES`, default 3), but
   each process keeps its own count and its own ceiling: sub-agents do not share a budget.
+- **The human's side is read-only to the session, and that is the wall.** Every command used
+  to inherit `$ORBIT_INBOX`, the absolute path of the human's write surface, so
+  `echo '{"pwned":1}' >> "$ORBIT_INBOX"` appended a line the host drained back as
+  `[human] ...`: the model speaking in a person's voice. Three things changed: the variable is
+  gone from the command environment (only `$ORBIT_TRANSCRIPT` and `$ORBIT_SESSION_DIR` remain,
+  and both inbox names are stripped even when the deployment exports them), the host reads
+  `<session>/human/inbox.jsonl` or `$ORBIT_HUMAN_DIR/inbox.jsonl`, and the shipped manifests
+  mount that directory **read-only** into the agent container. So a model that guesses the path
+  still cannot write it. What remains: a deployment that mounts nothing and leaves
+  `ORBIT_HUMAN_DIR` unset falls back to the session directory, where the model can write — the
+  default is safe for the shipped manifests, not a property of the binary alone.
+
 - **The workspace is a bind mount of a real directory.** `rm -rf` inside it is irreversible
   for the person who mounted it, and a model that edits `deploy/*.yaml` changes what the next
   deployment runs. A disposable workspace (copy in, throw away, take a diff out) is the fix

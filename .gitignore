@@ -2,6 +2,7 @@
 *.wasm
 .orbit/
 .orbit-state/
+human/inbox.jsonl
 dist/
 host/target/
 kernel/.mooncakes/

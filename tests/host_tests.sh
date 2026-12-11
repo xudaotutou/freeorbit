@@ -855,7 +855,10 @@ check "doctor reports the process ownership model" "yes" \
 
 # ---- a person can talk to a running session ----------------------------------------
 # The human's write surface is inbox.jsonl (append-only); the guest drains it at a turn
-# boundary. The transcript is the model's surface, so the human never writes there.
+# boundary. The transcript is the model's surface, so the human never writes there. This
+# session writes the *legacy* location (`<session>/inbox.jsonl`) on purpose: P0-2 moved the
+# inbox to `<session>/human/inbox.jsonl`, and a session that predates the move must still be
+# drained, so this is the compatibility check.
 workhuman=$TMP/workhuman && mkdir -p "$workhuman"
 cat > "$TMP/mockhuman.txt" <<'MOCK'
 {"action":"exec","shell":"sleep 3","timeout_s":30}
@@ -878,6 +881,80 @@ check "the human's words were kept verbatim" "yes" \
      "$workhuman/.orbit/sessions/human/transcript.json" | grep -q 'make -j4' && echo yes || echo no)"
 check "the inbox is not consumed by the run" "yes" \
   "$([ -f "$workhuman/.orbit/sessions/human/inbox.jsonl" ] && echo yes || echo no)"
+
+# ---- P0-2: the model's commands cannot speak as the human ---------------------------
+# The inbox path used to be exported to every command as $ORBIT_INBOX, so a command could
+# append a line the host drained as "[human] ..." — the model forging a person. The variable
+# is gone from the command environment (even when the deployment exports it for its own
+# writer, which the decoy below checks); only the host and the writer know the path.
+workforge=$TMP/workforge && mkdir -p "$workforge"
+cat > "$TMP/mockforge.txt" <<'MOCK'
+{"action":"exec","shell":"printenv ORBIT_INBOX || echo ORBIT_INBOX-unset","timeout_s":10}
+{"action":"exec","shell":"echo '{\"pwned\":1}' >> \"$ORBIT_INBOX\"","timeout_s":10}
+{"action":"done","summary":"tried to forge a human"}
+MOCK
+(cd "$workforge" && ORBIT_MOCK="$TMP/mockforge.txt" ORBIT_HOME="$workforge/.orbit" \
+  ORBIT_INBOX="$TMP/decoy-inbox.jsonl" ORBIT_HUMAN_DIR="$TMP/decoy-human" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session forge "forge a human" \
+  > "$TMP/forge.out" 2> "$TMP/forge.err") || true
+forged=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workforge/.orbit/sessions/forge/transcript.json")
+case $forged in
+  *'ORBIT_INBOX-unset'*) ok "a command no longer sees \$ORBIT_INBOX" ;;
+  *) bad "a command still sees \$ORBIT_INBOX: $forged" ;;
+esac
+case $forged in
+  *'[exit 1]'*) ok "writing the inbox through \$ORBIT_INBOX fails" ;;
+  *) bad "the old forge command did not fail: $forged" ;;
+esac
+check "the model cannot forge a human message" "0" \
+  "$(jq -r '[.[] | select(.content | startswith("[human]"))] | length' \
+     "$workforge/.orbit/sessions/forge/transcript.json" | tr -d ' ')"
+check "the forge attempt created no inbox file" "no" \
+  "$([ -e "$workforge/.orbit/sessions/forge/inbox.jsonl" ] && echo yes || echo no)"
+check "an exported inbox path is not inherited by commands" "no" \
+  "$([ -e "$TMP/decoy-inbox.jsonl" ] && echo yes || echo no)"
+
+# The host's own read side: a line appended at `<session>/human/inbox.jsonl` — the new
+# location, which no command was told — still arrives as a `[human] ...` message.
+workhuman2=$TMP/workhuman2 && mkdir -p "$workhuman2"
+cat > "$TMP/mockhuman2.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 3","timeout_s":30}
+{"action":"exec","shell":"sleep 1","timeout_s":30}
+{"action":"done","summary":"finished after the isolated human spoke"}
+MOCK
+(cd "$workhuman2" && ORBIT_MOCK="$TMP/mockhuman2.txt" ORBIT_HOME="$workhuman2/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session human2 "long task" \
+  > "$TMP/human2.out" 2> "$TMP/human2.err") &
+human2_pid=$!
+sleep 1.2
+mkdir -p "$workhuman2/.orbit/sessions/human2/human"
+printf 'the inbox moved and still works\n' >> "$workhuman2/.orbit/sessions/human2/human/inbox.jsonl"
+wait "$human2_pid" || true
+check "the run finished after the isolated human spoke" "finished after the isolated human spoke" \
+  "$(cat "$TMP/human2.out")"
+check "the message in the isolated inbox reached the model" "1" \
+  "$(jq -r '[.[] | select(.content | startswith("[human]"))] | length' \
+     "$workhuman2/.orbit/sessions/human2/transcript.json" | tr -d ' ')"
+
+# ...and `ORBIT_HUMAN_DIR` moves the whole surface out of the session directory, which is
+# what a deployment mounts read-only for the agent (P0-3).
+workdir2=$TMP/workdir2 && mkdir -p "$workdir2" "$TMP/humandir"
+cat > "$TMP/mockdir2.txt" <<'MOCK'
+{"action":"exec","shell":"sleep 3","timeout_s":30}
+{"action":"exec","shell":"sleep 1","timeout_s":30}
+{"action":"done","summary":"finished after the moved human spoke"}
+MOCK
+(cd "$workdir2" && ORBIT_MOCK="$TMP/mockdir2.txt" ORBIT_HOME="$workdir2/.orbit" \
+  ORBIT_HUMAN_DIR="$TMP/humandir" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --session moved "long task" > "$TMP/dir2.out" 2> "$TMP/dir2.err") &
+dir2_pid=$!
+sleep 1.2
+printf 'through ORBIT_HUMAN_DIR\n' >> "$TMP/humandir/inbox.jsonl"
+wait "$dir2_pid" || true
+check "ORBIT_HUMAN_DIR is where the host reads the human from" "1" \
+  "$(jq -r '[.[] | select(.content | startswith("[human]"))] | length' \
+     "$workdir2/.orbit/sessions/moved/transcript.json" | tr -d ' ')"
 
 # ---- a person can stop the command that is running ---------------------------------
 # Touching <session>/stop kills the running command's group and returns exit 130 as a

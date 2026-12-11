@@ -5,6 +5,19 @@
 For a deployment — Compose, Kubernetes, or podman without a cluster — see
 [deploy](deploy.md). This section is the same arrangement, spelled out as flags.
 
+## Where the session lives
+
+The shipped manifests give the session its own volume: the agent's `ORBIT_HOME` is `/state`
+(the `orbit-state` named volume in Compose, an `emptyDir` in the Kubernetes Pod), while the
+project tree is `/work`. That split is the point — the model's commands can write the
+workspace, so a session record kept under `/work` could be rewritten by the model, and
+deleting the workspace would delete the record. Deleting `workspace/` therefore does not
+delete session records: `orbitd sessions`, `show`, `ship` and `adopt` read the state volume,
+and a record can be read from the host with `orbitd-tui --home <the mounted state volume>`.
+
+The manual `podman run` below and `container/run.sh` still keep session state inside the
+mounted workspace; use the manifests for the separated layout.
+
 ### The published image
 
 Every `v*` tag is built by [release.yml](../.github/workflows/release.yml), smoke-tested, and
@@ -173,7 +186,7 @@ not gated on a terminal.
 ```bash
 make tui                                # build it once
 orbitd-tui                              # reads $ORBIT_HOME, or ./.orbit
-orbitd-tui --home /mnt/volume/.orbit    # a volume mounted from a container
+orbitd-tui --home /mnt/state            # the container's /state volume, mounted on the host
 ```
 
 ```
@@ -193,7 +206,7 @@ Two write surfaces, one owner each — this is the point, not a detail:
 | who | file | why |
 |---|---|---|
 | the model | `transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
-| a person | `inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
+| a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
 | a person | `stop` | touch it to end the command that is running now: the host kills its process group and returns exit 130 as a normal tool result, so the run continues |
 
 **Enter** appends to the inbox when the session is live, and starts `orbitd run --session`
@@ -231,10 +244,12 @@ accumulate across runs instead of being reset. A run stopped with Ctrl-C is reco
 command's process group and every background job — so the record never says `running` for
 something that is gone.
 
-What travels is **session state**; the project tree is the volume you mount. A bundle
-carries a manifest with a sha256 per file, and `adopt` refuses a bundle that does not match
-it. There is no scheduler or service discovery — several sessions are several processes,
-and that is stated plainly rather than implied.
+What travels is **session state**; the project tree is a different volume. In the shipped
+deployments the two are separate mounts (`/state` for the session, `/work` for the tree), so
+deleting or replacing the workspace leaves the record, and the record is what a bundle moves
+to the next node. A bundle carries a manifest with a sha256 per file, and `adopt` refuses a
+bundle that does not match it. There is no scheduler or service discovery — several sessions
+are several processes, and that is stated plainly rather than implied.
 
 ## Commands
 
@@ -259,18 +274,34 @@ orbitd kernel prompt|version|step …                      the kernel test fixtu
 orbitd run "task A" & orbitd run "task B" & wait
 ```
 
-Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`), `ORBIT_WORKDIR`,
+Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`; the shipped
+manifests set it to `/state`), `ORBIT_WORKDIR`,
 `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_API_STYLE`, `ORBIT_API_TAGS`,
 `ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
 `ORBIT_LLM_RETRIES`, `ORBIT_LLM_MIN_INTERVAL_MS`, `ORBIT_MAX_COMMAND_TIMEOUT`,
 `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`,
 `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`,
-`ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`.
+`ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`, `ORBIT_SKILLS`, `ORBIT_AUDIT_FILE`,
+`ORBIT_HUMAN_DIR`.
+
+`ORBIT_HUMAN_DIR` (default `<session>/human`) is where the host reads the human side of a
+conversation from. It is **not** passed to the model's commands: the human channel is a write
+surface with one owner, and the write owner is a person, not the session.
 
 `ORBIT_MAX_COMMAND_TIMEOUT` is an operator's ceiling on the timeout the model asks for (a
 smaller model-chosen timeout is kept): the enforced half of a fixed-cutoff harness, which is
 what the benchmark's `fixed30` arm uses. `ORBIT_LLM_MIN_INTERVAL_MS` spaces model requests
 apart inside one process, for endpoints that rate-limit by the second.
+
+`ORBIT_SKILLS` (default `/skills`) is a **read-only** directory of `SKILL.md` files. The host
+scans it once per run and writes `<session>/skills/index.json`; the prompt points at that
+index, and the model reads whichever skill it decides it needs. Nothing is injected into the
+prompt — a catalog the model never opens costs no tokens.
+
+`ORBIT_AUDIT_FILE` (default `/audit/usage.jsonl`, empty disables) is the gateway's usage
+ledger: one JSON line per forwarded model call. It is written where the agent's container
+cannot reach, so a session cannot rewrite what it spent; `meta.json` is a convenience. The
+shipped manifests mount it as its own volume.
 
 `ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without

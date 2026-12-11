@@ -28,7 +28,8 @@ pub fn system_prompt(subagents : Bool) -> String {
   s = s + "[turn 4 | 9 msgs | ctx 18.4k/128.0k | 22.1k in / 640 out | $0.0031 | 4m12s]\n"
   s = s + "That is the turn number, how many messages your context holds, the size of the last request against the model's limit, cumulative tokens, cumulative cost, and elapsed time. It is information, not instruction: what you do about it is yours to decide.\n\n"
   s = s + "Your conversation lives in a JSON file you can read and rewrite with the same shell: $ORBIT_TRANSCRIPT (its directory is $ORBIT_SESSION_DIR). It is an array of {\"role\",\"content\"} messages in the provider's own format. Edit it whenever you think your context should be smaller or differently organised: delete stale output, condense a finished subtask, keep a checkpoint. Edits take effect on your next turn; nothing overwrites them.\n\n"
-  s = s + "A person may talk to you while you work: their messages arrive as \"[human] ...\" entries in your context, and their file is $ORBIT_INBOX if you ever want to look. If a command stops early it returns exit code 130 and says so; that is a person asking you to change course, not a failure of your command.\n\n"
+  s = s + "Skills, when this machine has any, are indexed at $ORBIT_SESSION_DIR/skills/index.json ({\"name\",\"description\",\"path\"}); when a task matches one, read that SKILL.md yourself.\n\n"
+  s = s + "A person may talk to you while you work: their messages arrive as \"[human] ...\" entries in your context, and you cannot write them back. If a command stops early it returns exit code 130 and says so; that is a person asking you to change course, not a failure of your command.\n\n"
   s = s + "Work until the task is done, then reply with done and a short summary."
   s
 }

@@ -64,9 +64,40 @@ pub struct HostState {
 }
 
 /// One background command. The host owns the process; the model owns what to do with it.
+///
+/// The directory the human's write surface lives in, under the session directory by default.
+/// A deployment can move it out of the session entirely with `ORBIT_HUMAN_DIR`.
+const HUMAN_DIR: &str = "human";
+
 /// Where the human writes: `inbox.jsonl`, one message per line, append-only.
+///
+/// This path is deliberately never handed to a model command. `$ORBIT_INBOX` used to name it,
+/// which let a command append a line the host then read back as `[human] ...` — an instruction
+/// from the model to itself wearing a person's voice. Now the reader knows the path and the
+/// writer (TUI/console) is told it out of band; a command only has to guess it, and
+/// `ORBIT_HUMAN_DIR` plus the read-only mount (P0-3) takes even that away.
+///
+/// New sessions keep the inbox at `<session>/human/inbox.jsonl`; sessions that predate that
+/// layout keep being drained from the legacy `<session>/inbox.jsonl`, so resuming an old
+/// session loses nothing. `ORBIT_HUMAN_DIR` (absolute, or relative to the session) replaces
+/// the location outright, with no legacy fallback: an operator who moves it means it.
 fn session_inbox(session: &Path) -> PathBuf {
-    session.join("inbox.jsonl")
+    if let Some(dir) = std::env::var_os("ORBIT_HUMAN_DIR") {
+        let dir = PathBuf::from(dir);
+        let dir = if dir.is_absolute() {
+            dir
+        } else {
+            session.join(dir)
+        };
+        return dir.join("inbox.jsonl");
+    }
+    let isolated = session.join(HUMAN_DIR).join("inbox.jsonl");
+    let legacy = session.join("inbox.jsonl");
+    if isolated.exists() || !legacy.exists() {
+        isolated
+    } else {
+        legacy
+    }
 }
 
 /// Touch this file to ask the host to stop the command that is running right now.
@@ -382,19 +413,16 @@ async fn run_shell_watch(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<(u32, String, bool)> {
-    let (transcript, session_dir) = session_env(session);
     let mut command = Command::new("bash");
     command
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
-        .env("ORBIT_TRANSCRIPT", transcript)
-        .env("ORBIT_SESSION_DIR", session_dir.clone())
-        .env("ORBIT_INBOX", format!("{session_dir}/inbox.jsonl"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    command_env(&mut command, session);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
@@ -566,18 +594,16 @@ pub async fn run_shell_report(
         .map_err(|e| anyhow!("opening the task log: {e}"))?;
     let err = out.try_clone().map_err(|e| anyhow!("{e}"))?;
 
-    let (transcript, session_dir) = session_env(session);
     let mut command = Command::new("bash");
     command
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
-        .env("ORBIT_TRANSCRIPT", transcript)
-        .env("ORBIT_SESSION_DIR", session_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(err))
         .kill_on_drop(true);
+    command_env(&mut command, session);
     #[cfg(unix)]
     command.process_group(0);
 
@@ -680,6 +706,20 @@ fn session_env(session: &Path) -> (String, String) {
     )
 }
 
+/// Pin one command's environment to the model's own memory: its transcript and session
+/// directory. Anything that names the human's write surface is removed rather than merely
+/// left unset, so a deployment that exports `ORBIT_INBOX`/`ORBIT_HUMAN_DIR` for its writer
+/// cannot leak them into a command: a command that could name the inbox could append a line
+/// the host reads back as a person speaking.
+fn command_env(command: &mut Command, session: &Path) {
+    let (transcript, session_dir) = session_env(session);
+    command
+        .env("ORBIT_TRANSCRIPT", transcript)
+        .env("ORBIT_SESSION_DIR", session_dir)
+        .env_remove("ORBIT_INBOX")
+        .env_remove("ORBIT_HUMAN_DIR");
+}
+
 /// An operator's ceiling on command timeouts, for harness comparisons and for deployments
 /// that want a hard cap. Unset means the model's timeout stands; a smaller model-chosen
 /// timeout is never raised.
@@ -704,18 +744,15 @@ async fn run_shell(
     session: &Path,
 ) -> Result<(u32, String)> {
     let timeout_s = clamp_command_timeout(timeout_s);
-    let (transcript, session_dir) = session_env(session);
     let mut command = Command::new("bash");
     command
         .arg("-lc")
         .arg(shell)
         .current_dir(workdir)
-        .env("ORBIT_TRANSCRIPT", transcript)
-        .env("ORBIT_SESSION_DIR", session_dir.clone())
-        .env("ORBIT_INBOX", format!("{session_dir}/inbox.jsonl"))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    command_env(&mut command, session);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
@@ -829,16 +866,26 @@ impl bindings::freeorbit::agent::control::HostWithStore<HostState> for HasSelf<H
         accessor: &Accessor<HostState, Self>,
         timeout_s: u32,
     ) -> impl std::future::Future<Output = Option<String>> + Send {
-        let (inbox, mut offset) = accessor.with(|mut access| {
-            let state = access.data_mut();
-            (state.inbox.clone(), state.inbox_offset)
-        });
+        let session = accessor.with(|mut access| access.data_mut().session.clone());
         async move {
             if std::env::var_os("ORBIT_DEBUG_INBOX").is_some() {
                 eprintln!("orbitd: control.recv start timeout={timeout_s}s");
             }
             let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
             loop {
+                // Resolve the human's surface on every pass, not once at session start: a
+                // tool that writes `<session>/human/inbox.jsonl` may create it while we are
+                // already parked here, and a legacy inbox must stop being read the moment the
+                // new one exists. Offsets belong to a file, so moving resets them.
+                let inbox = session_inbox(&session);
+                let mut offset = accessor.with(|mut access| {
+                    let state = access.data_mut();
+                    if state.inbox != inbox {
+                        state.inbox = inbox.clone();
+                        state.inbox_offset = 0;
+                    }
+                    state.inbox_offset
+                });
                 let lines = drain_inbox(&inbox, &mut offset);
                 if std::env::var_os("ORBIT_DEBUG_INBOX").is_some() && !lines.is_empty() {
                     eprintln!("orbitd: control.recv got {} line(s)", lines.len());

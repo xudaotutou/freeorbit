@@ -12,6 +12,7 @@ use anyhow::{anyhow, Context, Result};
 
 use crate::agent_host::Runtime;
 use crate::sessions;
+use crate::skills;
 
 pub fn component_path() -> PathBuf {
     std::env::var_os("ORBIT_AGENT_COMPONENT")
@@ -53,6 +54,7 @@ environment:
   ORBIT_MODEL, ORBIT_API_BASE, ORBIT_API_KEY
   ORBIT_CTX_LIMIT, ORBIT_MAX_TURNS, ORBIT_PRICE_IN/OUT/CACHED, ORBIT_MAX_COST
   ORBIT_MOCK, ORBIT_MOCK_USAGE
+  ORBIT_SKILLS           read-only skills to index for a run (default /skills)
 
 sub-agents: off for every run unless --allow-subagents is given. ORBIT_SUBAGENTS is
 deliberately ignored: an inherited environment must not start a second model loop.
@@ -152,6 +154,17 @@ async fn run(args: &[String]) -> Result<()> {
     }
 
     let id = session.unwrap_or_else(sessions::new_session_id);
+    // Skills are read once, before the loop starts. The index is data the model may read —
+    // it is never put into the prompt — and no failure here may stop the session.
+    match skills::generate_index(&sessions::session_dir(&id)) {
+        Ok(0) => {}
+        Ok(n) => {
+            if std::env::var_os("ORBIT_QUIET").is_none_or(|v| v.is_empty()) {
+                eprintln!("orbitd: {n} skill(s) indexed");
+            }
+        }
+        Err(reason) => eprintln!("orbitd: skills: {reason} (continuing without a skill index)"),
+    }
     let summary = runtime(allow_subagents)?.run(task, id.clone()).await?;
     println!("{summary}");
     Ok(())

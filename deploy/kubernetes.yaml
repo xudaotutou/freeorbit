@@ -39,7 +39,8 @@ spec:
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
-    # emptyDir volumes are handed to this group, so uid 1000 can write the workspace.
+    # emptyDir volumes are handed to this group, so uid 1000 can write the workspace and
+    # the session state.
     fsGroup: 1000
     seccompProfile:
       type: RuntimeDefault
@@ -65,6 +66,10 @@ spec:
         # without that handshake a one-shot Pod would never reach Succeeded.
         - name: ORBIT_GATEWAY_EXIT_FILE
           value: "/session/agent.done"
+        # The authoritative usage ledger. Written here, never readable by the agent's
+        # container, so a session cannot rewrite what it spent.
+        - name: ORBIT_AUDIT_FILE
+          value: "/audit/usage.jsonl"
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -76,6 +81,7 @@ spec:
       volumeMounts:
         - { name: tmp, mountPath: /tmp }
         - { name: session, mountPath: /session }
+        - { name: audit, mountPath: /audit }
 
     - name: agent
       image: freeorbit:dev
@@ -92,10 +98,20 @@ spec:
           value: "openai"
         - name: ORBIT_MODEL
           value: "gpt-4o-mini"
+        # Session state, separate from the workspace: the model's commands write /work but
+        # cannot rewrite their own record, and losing the workspace keeps the record.
         - name: ORBIT_HOME
-          value: "/work/.orbit"
+          value: "/state"
         - name: ORBIT_WORKDIR
           value: "/work"
+        # A read-only catalog of SKILL.md files. Populate it from a ConfigMap (small text
+        # skills) or a PVC; empty means the run simply has no catalog.
+        - name: ORBIT_SKILLS
+          value: "/skills"
+        # The human's side, mounted read-only below: a session may read what a person said
+        # and must not be able to write it.
+        - name: ORBIT_HUMAN_DIR
+          value: "/human"
         # Ceilings. Delete a line to leave that knob open.
         - { name: ORBIT_MAX_TURNS, value: "60" }
         - { name: ORBIT_MAX_COST, value: "2000000" }   # micro-dollars: $2
@@ -112,15 +128,37 @@ spec:
         limits: { cpu: "2", memory: "2Gi" }
       volumeMounts:
         - { name: workspace, mountPath: /work }
+        - { name: state, mountPath: /state }
         - { name: tmp, mountPath: /tmp }
         - { name: session, mountPath: /session }
+        - { name: skills, mountPath: /skills, readOnly: true }
+        - { name: human, mountPath: /human, readOnly: true }
 
   volumes:
     # Swap emptyDir for a PersistentVolumeClaim to keep the workspace after the Pod is gone.
     - name: workspace
       emptyDir: {}
+    # The session's own record, on a volume of its own so the model's commands cannot
+    # rewrite it. emptyDir is deliberate: a session is one Pod, so its record needs no life
+    # beyond it, and moving a session to another node is `orbitd ship` / `orbitd adopt`
+    # (a verified bundle), not a shared filesystem. Swap in a PVC instead only if records
+    # must outlive the Pod on this cluster.
+    - name: state
+      emptyDir: {}
     - name: tmp
       emptyDir: {}
     # The two containers' handshake, not part of the workspace.
     - name: session
+      emptyDir: {}
+    # The person's messages. A PVC (or an emptyDir the console writes) mounted read-only
+    # into the agent: the write owner is a human, not the session.
+    - name: human
+      emptyDir: {}
+    # Replace with a ConfigMap or PVC when this cluster actually has skills to serve.
+    - name: skills
+      emptyDir: {}
+    # The usage ledger, writable only by the gateway and never mounted into the agent.
+    # An ephemeral volume matches the session's lifetime; use a PVC when the record must
+    # outlive the Pod.
+    - name: audit
       emptyDir: {}

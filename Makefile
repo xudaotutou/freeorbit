@@ -18,7 +18,7 @@ AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model tui tui-test gateway gateway-test run-hardened
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check tui tui-test gateway gateway-test run-hardened
 
 all: kernel
 
@@ -52,10 +52,13 @@ check: kernel gateway
 	@sh tests/cli_tests.sh
 	@sh tests/http_tests.sh
 	@sh tests/llm_tests.sh
+	@sh tests/gateway_ledger_tests.sh
+	@sh tests/skills_tests.sh
 	@sh tests/gateway_tests.sh
 	@sh tests/deploy_tests.sh
 	@sh tests/hygiene_tests.sh
 	@sh scripts/check_imports.sh
+	@sh scripts/check-deploy-state.sh
 
 test: kernel
 	@sh tests/run_tests.sh
@@ -84,6 +87,18 @@ host-run: host
 # scripted model, so it runs in CI without a key.
 # The terminal UI: a separate crate, so ratatui never enters the runtime's dependency graph
 # and the image stays without a TUI.
+# The console UI: one static ES module, no Node, no bundler. `ui/dist/app.js` is what the
+# console service serves; `ui/site/index.html` is the page that loads it.
+ui:
+	cd ui && $(MOON) build --target js --release
+	@mkdir -p ui/dist && cp ui/_build/js/release/build/src/src.js ui/dist/app.js
+	@printf 'built ui/dist/app.js (%s bytes)\n' "$$(wc -c < ui/dist/app.js | tr -d ' ')"
+
+# The UI compiles against a pre-1.0 dependency chain that is sensitive to the moonc version.
+# Separate from `check` so a toolchain bump shows up as one failed target, not a mystery.
+ui-check:
+	cd ui && $(MOON) check --target js
+
 tui:
 	cd tui && cargo build --release
 	@printf 'built tui/target/release/orbitd-tui\n'
@@ -117,6 +132,13 @@ gateway:
 
 gateway-test: gateway host
 	@sh tests/gateway_tests.sh
+
+# The usage ledger: the gateway sees every model response, so the lines it appends are the
+# authoritative record of what a session spent -- nothing the model can write can rewrite
+# them. Needs only the gateway binary and python3 for the mock provider.
+.PHONY: gateway-ledger-test
+gateway-ledger-test: gateway
+	@sh tests/gateway_ledger_tests.sh
 
 # One session, credential outside the sandbox, hardened container. TASK=... WORKDIR=...
 run-hardened: host-musl gateway

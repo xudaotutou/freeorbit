@@ -91,8 +91,11 @@ docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
 
 What you get: the session's summary on stdout, its exit code, and everything it wrote in
-`workspace/` — including the session itself in `workspace/.orbit/sessions/<id>/`. Already
-have an image? Skip the first command and set `FREEORBIT_IMAGE=your/tag`.
+`workspace/`. The session itself is **not** there: it lives in a separate `orbit-state`
+volume (`/state/sessions/<id>/`), so throwing the workspace away does not throw away the
+record of what happened — and a model that wrecks its own directory still cannot rewrite
+that record. Already have an image? Skip the first command and set
+`FREEORBIT_IMAGE=your/tag`.
 
 Two containers, one network namespace: the **agent** runs the model loop and the model's
 `bash -lc` commands with no credential and no capabilities; the **gateway** holds the key
@@ -172,7 +175,7 @@ sessions` lists what a machine has run; `make tui` steers a live session.
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
-| [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture |
+| [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane |
 
 ## Licence
 
