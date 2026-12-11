@@ -8,6 +8,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/tmp.sh"
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
 GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
 AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
@@ -21,7 +22,7 @@ cleanup() {
   for pid in $UPSTREAM_PID $GATEWAY_PID $LLM_PID; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
-  rm -rf "$TMP"
+  remove_tmp "$TMP"
   rm -f "$ROOT"/186*.last_request 2>/dev/null || true
 }
 trap cleanup EXIT

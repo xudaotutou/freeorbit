@@ -5,13 +5,14 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/tmp.sh"
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
 AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
 TMP=$(mktemp -d)
 SERVER_PID=""
 cleanup() {
   if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi
-  rm -rf "$TMP"
+  remove_tmp "$TMP"
 }
 trap cleanup EXIT
 fails=0

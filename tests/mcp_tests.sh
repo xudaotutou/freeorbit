@@ -13,6 +13,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/tmp.sh"
 MCP=${ORBIT_MCP:-$ROOT/mcp/target/release/orbit-mcp}
 GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
 MOCK=$ROOT/tests/mock_mcp.py
@@ -20,10 +21,16 @@ TMP=$(mktemp -d)
 PIDS=""
 track() { PIDS="$PIDS $1"; }
 cleanup() {
+  # A server killed a moment ago can still be writing; removing its directory then fails with
+  # "Directory not empty", and a trap's status becomes the script's status. So: kill, wait for
+  # the children to actually go, retry the removal, and make the removal's status irrelevant.
   for pid in $PIDS; do
     kill "$pid" 2>/dev/null || true
   done
-  rm -rf "$TMP"
+  wait 2>/dev/null || true
+  remove_tmp "$TMP" 2>/dev/null || true
+  [ -d "$TMP" ] && { sleep 0.2; remove_tmp "$TMP" 2>/dev/null || true; }
+  return 0
 }
 trap cleanup EXIT
 

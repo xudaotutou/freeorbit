@@ -4,11 +4,12 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/tmp.sh"
 KERNEL=${ORBIT_KERNEL:-$ROOT/tests/fixtures/orbit-kernel.component.wasm}
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
 ORBIT=$ORBITD
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'remove_tmp "$TMP"' EXIT
 fails=0
 
 ok()   { printf 'ok   %s\n' "$1"; }

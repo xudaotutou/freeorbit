@@ -16,11 +16,12 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/tmp.sh"
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
 AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
 ITERATIONS=${CANCEL_RACE_ITERATIONS:-20}
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'remove_tmp "$TMP"' EXIT
 fails=0
 
 ok()  { printf 'ok   %s\n' "$1"; }

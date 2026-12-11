@@ -6,9 +6,10 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/tmp.sh"
 SCAN=$ROOT/scripts/workspace-scan.sh
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'remove_tmp "$TMP"' EXIT
 fails=0
 
 ok() { printf 'ok   %s\n' "$1"; }
