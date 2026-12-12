@@ -7,7 +7,7 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **819** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
+| checks | **818** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
 | image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + both harness components (200 KB and 201 KB); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
 | licence | Apache-2.0 |
@@ -189,7 +189,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 819 checks, no key, no network, no container (~1 min)
+make check                                   # 818 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -251,7 +251,7 @@ A short list; each line names the document that argues it.
   `limes-audit verify` recomputes both from raw bytes ([audit](docs/audit.md)).
 - **Two deployment files and an image** — Compose and a Kubernetes Pod over the same pair of
   containers; the image ships both components ([deploying](docs/deploy.md)).
-- **Measured, not asserted** — 819 offline shell checks and 215 Rust tests in `make check`, a
+- **Measured, not asserted** — 818 offline shell checks and 215 Rust tests in `make check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -278,7 +278,7 @@ A short list; each line names the document that argues it.
 | [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
-| [Verification](docs/verification.md) | exactly what the 819 checks cover |
+| [Verification](docs/verification.md) | exactly what the 818 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**

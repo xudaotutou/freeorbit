@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 819 shell checks + 215 Rust tests, all offline
+make check   # 818 shell checks + 215 Rust tests, all offline
 ```
 
 The two totals are the only counts published here, and `scripts/check-docs.sh` fails if README
