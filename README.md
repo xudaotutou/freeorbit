@@ -264,7 +264,7 @@ benchmark suite that measures the harness rather than the model.
 |---|---|
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove, and what they do not |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
-| [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
+| [Roadmap](docs/roadmap.md) | what happened, release by release; what is next; what is refused |
 | [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification |
 
 ## Licence
