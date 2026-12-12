@@ -6,7 +6,7 @@ starts before the container.**
 
 | | |
 |---|---|
-| version | `0.16.0` on `main` (next tag `v0.16.0`): the harness set — one loop in one library, two policy components, a tree-wide budget, and the model choosing the harness when it delegates |
+| version | `0.16.0` (tag `v0.16.0`): the harness set — one loop in one library, two policy components, a tree-wide budget, and the model choosing the harness when it delegates |
 | checks | **810** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | rebuilt on a tag; the source ships two components over one loop (200 KB and 201 KB) |
