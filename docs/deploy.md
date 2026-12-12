@@ -52,6 +52,50 @@ The image has to exist where the runtime looks for it: locally for Compose and
 default), in a registry or loaded with `kind load docker-image` for a cluster — in that case
 change the two `image:` lines to your tag.
 
+Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
+redistribution — `NOTICE` carries the attribution and the bundled third-party licences (the
+vendored async runtime, which keeps its own Apache-2.0 copy, and wasmtime).
+
+## A session that needs version control
+
+The shipping image has no `git` and no `jj`, so a session that needs local history runs a
+second image. `make image-toolbox` builds `freeorbit:toolbox` (63 MB, manual only — not part
+of `make image`, `make check` or a release): it is built **from the shipped image**, so the
+runtime, entrypoint, uid and env are identical, with jj 0.48.0 added (static musl, tarball
+pinned by sha256), deliberately **no git**, and `JJ_USER=agent` / `JJ_EMAIL=agent@localhost`
+baked in. The missing git is the boundary, not an oversight: local
+jj operations work (`jj git init --colocate` reads an existing git history with no git
+binary; `status`, `diff`, `log`, `describe`, `new`, `absorb`, `bookmark`, `squash` and `undo`
+are all native), while `clone`/`fetch`/`push` shell out to `git` and fail — no git binary and
+no credential ever go into the sandbox, and publishing stays a platform step after the
+session ([ADR 0007](adr/0007-tools-and-verification.md),
+[operations](operations.md#version-control-in-a-session)).
+
+In Compose, keep the gateway on the shipped image and give only the agent the toolbox image —
+the minimal override pins one service:
+
+```bash
+make image image-toolbox
+cat > /tmp/toolbox-agent.yaml <<'EOF'
+services:
+  agent:
+    image: freeorbit:toolbox
+EOF
+ORBIT_TASK="record your changes with jj as you go" WORKDIR=/srv/project \
+  docker compose -f deploy/compose.yaml -f /tmp/toolbox-agent.yaml up
+```
+
+The workspace is still `WORKDIR` at `/work` and session state is still `/state`. To use the
+toolbox on a tree without starting a session at all:
+
+```bash
+podman run --rm -it --entrypoint /bin/bash -v "$PWD:/work" -w /work freeorbit:toolbox -lc 'jj status'
+```
+
+Do not add a git binary or a credential to either image to make `push` work: the sandbox is a
+trust boundary and the gateway is the only process that holds a secret, so publishing is a
+platform step, not a capability inside the session.
+
 ## Compose: one host, one session
 
 From the repository root:

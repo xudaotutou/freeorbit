@@ -38,9 +38,11 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
   └── rootless, hardened containers                                    ← boundary 1: OS
         │
         ├── agent container ──────────────────────────────────────────────────────────
+        │     │   image: freeorbit:dev, or freeorbit:toolbox for a session that needs jj
         │     ├── orbitd  (Rust, static musl, 13.0 MB)                 ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one session per process; several sessions are several containers
+        │     │     each command runs in its own user+PID namespace (ADR 0004)
         │     └── orbit-agent.component.wasm  (MoonBit, 196 KB)        ← boundary 3: logic host
         │         the loop, its memory policy and its time budget
         │         imports 7 typed capabilities, exports run/prompt/version
@@ -56,6 +58,7 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
 | `orbitd` | run commands, persist the transcript, call the model, meter spend | parse model text, choose strategy, hold the credential |
 | MoonBit component | loop, decide, remember, choose deadlines, fan out | spawn processes, open sockets, touch the disk |
 | gateway | hold the key, add the auth header, forward one request | run a command, read a file, retry |
+| the model's command | run, observe its own namespace, die with its process group | see `orbitd`, signal it, outlive its namespace |
 
 The full contract — all seven imports, what a turn's flow looks like, and what the toolchain
 actually allows — is in **[docs/architecture.md](docs/architecture.md)**.
@@ -100,6 +103,11 @@ that record. Already have an image? Skip the first command and set
 Two containers, one network namespace: the **agent** runs the model loop and the model's
 `bash -lc` commands with no credential and no capabilities; the **gateway** holds the key
 and forwards model calls on `127.0.0.1`. Both run from the same image and share nothing else.
+
+A session that needs local version control runs the **toolbox** image instead
+(`make image-toolbox`, 63 MB): the shipped runtime plus Jujutsu, deliberately without git and
+without a remote — local history only, publishing stays outside the sandbox
+([ADR 0007](docs/adr/0007-tools-and-verification.md)).
 
 ```bash
 ORBIT_TASK="inspect this repository and write a report" WORKDIR=/srv/project \
@@ -148,6 +156,11 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
   `async func` served by one tokio runtime (two 1 s commands: 2.02 s → 1.01 s).
 - **Process ownership** — every command runs in its own process group, the deadline kills the
   group, and the host is a child subreaper that sweeps `setsid` escapees.
+- **Command isolation** — each command also runs in its own user+PID namespace (busybox
+  `unshare`, measured +1.38 ms per command), so `ps` shows only that command and it cannot
+  signal `orbitd`. A host that forbids nested namespaces degrades to the shared namespace,
+  `orbitd doctor` reports which mode is active, and `ORBIT_ISOLATE_COMMANDS=0` forces the old
+  behaviour. The filesystem and the network stay shared — [ADR 0004](docs/adr/0004-execution-boundary.md).
 - **One task lifecycle** — background commands and sub-agents share spawn/poll/wait/cancel;
   a task's outcome is recorded on disk and survives a restart.
 - **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
@@ -170,7 +183,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **A workspace the session cannot keep** — `--ephemeral` copies the tree in and returns a
   diff; `--apply` gives it back, and only a person can pass that. `deploy/compose.ephemeral.yaml`
   mounts the seed read-only, which makes it a physical guarantee rather than a promise. A
-  separate jj-only toolbox image (`make image-toolbox`) gives a session local history without
+  separate toolbox image — the shipped runtime plus jj — (`make image-toolbox`) gives a session local history without
   adding tools to the shipping image — the refusals around it are
   [ADR 0007](docs/adr/0007-tools-and-verification.md).
 - **Skills and MCP** — a read-only skills catalog the model opens only when a task matches, and
@@ -199,7 +212,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 
 | doc | what it covers |
 |---|---|
-| [Architecture and contract](docs/architecture.md) | the four boundaries, all seven imports, a turn's flow, the meter, the toolchain's limits |
+| [Architecture and contract](docs/architecture.md) | the four boundaries, all seven imports, command isolation, a turn's flow, the meter, the toolchain's limits |
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
 | [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
 | [Development](docs/development.md) | build targets, repository layout, what CI costs |

@@ -88,17 +88,43 @@ assumed: `orbitd doctor` prints `credential: no key here (credential gateway)` w
 holds it, and `credential: key in this process` plus a warning naming both routes to it when
 it is in the run's own environment.
 
+`orbitd doctor` also says how much of the process table a command can see: the line after
+`processes:` is `commands:  own PID namespace` when the host permits nested namespaces, and
+`commands:  shared PID namespace` when it does not. Each `bash -lc` is wrapped in its own
+user+PID namespace with the busybox applet the image already carries
+(`busybox unshare -U -p -f --mount-proc`): `ps` shows only that command, `kill -0` on a
+process outside it returns `No such process`, and the files it writes are still owned by
+uid 1000 (inside the namespace `id` reports `nobody`, because the uid is unmapped). The
+process-group semantics do not change — the wrapper is the group leader, so a deadline still
+kills the whole group, and an escapee dies with its command's namespace instead of being
+swept later. It costs +1.38 ms per command (300 × `bash -lc "echo hi"`: 6.85 → 8.23 ms on
+AlmaLinux 9 + podman 5.8.2), it separates process visibility only (the filesystem and the
+network stay shared), and a host that forbids nested namespaces degrades to the shared
+namespace instead of failing — [ADR 0004](adr/0004-execution-boundary.md) records the
+process-isolation revision. Which mode is active is reported, not assumed;
+`ORBIT_ISOLATE_COMMANDS` is described under [Commands](#commands).
+
 The image is Alpine + three **statically linked** Rust binaries (`orbitd`, `orbit-mcp`,
 `orbitd-audit`) + the static MoonBit gateway + the component: **28.2 MB** on disk
 (12.2 MB compressed), and it runs as UID 1000 with no daemon inside. `orbitd` embeds
 wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed shell
 driver); `git`, `curl`, `jq` and a MoonBit toolchain are absent too — the host uses `ureq`
-and `serde_json`, and a task that wants version control uses the separate `freeorbit:toolbox`
-image (`make image-toolbox`, ADR 0007). `bash` stays — that is how model commands run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
+and `serde_json`, so this image stays free of version control. A task that wants version
+control uses a separate, manually built image instead: `freeorbit:toolbox` (Alpine + bash +
+jj 0.48.0 added, deliberately no git, 63 MB) built by `make image-toolbox` — it is built FROM
+the shipped image, so the runtime, entrypoint, uid and env are the same —
+it is not part of `make image`, `make check` or a release, and it is described under
+[Version control in a session](#version-control-in-a-session) and in
+[ADR 0007](adr/0007-tools-and-verification.md). `bash` stays — that is how model commands
+run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
 scripted session, a background task, a keyless session through the gateway, and the hardened
 flag set all run inside the container.
 
-
+Licence: the project is Apache-2.0 — the root `LICENSE` is the licence text, and `NOTICE`
+carries the attribution and the bundled third-party licences (the vendored
+`kernel/async-core` async runtime, which keeps its own Apache-2.0 copy, and wasmtime,
+Apache-2.0 with the LLVM exception). Keep `LICENSE` and `NOTICE` with the image when it is
+mirrored or redistributed.
 
 ## What the limits are for
 
@@ -283,10 +309,10 @@ manifests set it to `/state`), `ORBIT_WORKDIR`,
 `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_API_STYLE`, `ORBIT_API_TAGS`,
 `ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
 `ORBIT_LLM_RETRIES`, `ORBIT_LLM_MIN_INTERVAL_MS`, `ORBIT_MAX_COMMAND_TIMEOUT`,
-`ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`, `ORBIT_PRICE_OUT`,
-`ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_KERNEL`,
-`ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`, `ORBIT_SKILLS`, `ORBIT_AUDIT_FILE`,
-`ORBIT_HUMAN_DIR`.
+`ORBIT_ISOLATE_COMMANDS`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
+`ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
+`ORBIT_KERNEL`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`, `ORBIT_SKILLS`,
+`ORBIT_AUDIT_FILE`, `ORBIT_HUMAN_DIR`.
 
 `ORBIT_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it
 started: one chained line per command with the shell, its working directory, exit code and
@@ -301,6 +327,13 @@ surface with one owner, and the write owner is a person, not the session.
 smaller model-chosen timeout is kept): the enforced half of a fixed-cutoff harness, which is
 what the benchmark's `fixed30` arm uses. `ORBIT_LLM_MIN_INTERVAL_MS` spaces model requests
 apart inside one process, for endpoints that rate-limit by the second.
+
+`ORBIT_ISOLATE_COMMANDS=auto|0|1` (default `auto`) controls the per-command user+PID
+namespace described under [The published image](#the-published-image). `auto` and `1` probe
+the host once, at the first command; `0` forces the shared namespace, which is the fallback
+path the subreaper sweep exists for. A host that forbids nested namespaces falls back to the
+shared namespace either way rather than failing the run, and `orbitd doctor` prints the mode
+that is actually active, so it can be checked instead of assumed.
 
 ### A workspace the session may destroy
 
@@ -341,4 +374,35 @@ shipped manifests mount it as its own volume.
 `ORBIT_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without
 a `user=…` tag.
+
+## Version control in a session
+
+The shipped image has no VCS at all, so a session that needs local history uses a second one:
+`make image-toolbox` builds `freeorbit:toolbox` (63 MB, FROM the shipped image) from
+`container/Containerfile.toolbox` — the shipped image plus jj 0.48.0 (static musl, release
+tarball pinned by sha256), and **deliberately no git**. It is manual only:
+`make image` does not build it, and neither `make check` nor the release workflow references
+it, so a mistake there cannot reach a published tag.
+
+The missing git is the boundary, not an oversight. jj's Git backend is native for local work,
+so `jj git init --colocate` reads an existing `.git/` history with no git binary, and
+`status`, `diff`, `log`, `describe`, `new`, `absorb`, `bookmark`, `squash` and `undo` all run
+offline. `clone`, `fetch` and `push` shell out to `git`, so they fail: there is no remote and
+no credential in the image, because credentials live in the gateway and the platform, never in
+a sandbox. The identity is baked in as `JJ_USER=agent` / `JJ_EMAIL=agent@localhost`; override
+it with `-e JJ_USER=...`. [ADR 0007](adr/0007-tools-and-verification.md) records why jj is
+inside the sandbox and why distribution and credentials stay outside it.
+
+Run it against a workspace by hand:
+
+```bash
+make image-toolbox
+podman run --rm -it --entrypoint /bin/bash -v "$PWD:/work" -w /work freeorbit:toolbox -lc 'jj status'
+```
+
+In a session, `ORBIT_WORKDIR` names the tree and the agent's image is the toolbox variant, so
+the model's `bash -lc` gets the same shell plus `jj` and still no `git`; the deployment shape
+is in [deploy](deploy.md#a-session-that-needs-version-control). The model's instructions are
+[skills/jj/SKILL.md](../skills/jj/SKILL.md) — indexed like any other skill, with no part of it
+in the prompt unless the model opens it.
 

@@ -8,11 +8,12 @@
         │   namespaces / cgroups / read-only rootfs / filesystem / network
         │
         ├── agent container ────────────────────────────────────────────────────────
-        │     │
+        │     │   image: freeorbit:dev (shipped) or freeorbit:toolbox (jj, ADR 0007)
         │     ├── orbitd (Rust, static musl, 13.0 MB)          ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one session per process; several sessions are several containers
         │     │     holds: processes, disk, sockets, budget — and no credential
+        │     │     each `bash -lc` runs in its own user+PID namespace (ADR 0004)
         │     │
         │     └── orbit-agent.component.wasm (MoonBit, 196 KB) ← boundary 3: logic host
         │           one warm instance per session, the agent brain
@@ -49,6 +50,27 @@ the key (the WIT boundary enforces that), and each command now runs in its own u
 namespace so it cannot see or signal `orbitd` (ADR 0004, revision v0.15). The filesystem and
 the network are still shared with the command — that is the container-level question ADR 0004
 leaves open, with its four triggers.
+
+### Command isolation
+
+A command is an ordinary process, so the WIT boundary says nothing about it: `bash -lc` can do
+whatever the container permits. What it can no longer do is see or signal the runtime. Each
+command is wrapped in its own user+PID namespace with the busybox applet the image already
+carries (`busybox unshare -U -p -f --mount-proc`):
+
+| property | result |
+|---|---|
+| visibility | `ps` shows only the command; `kill -0 <orbitd pid>` → `No such process` |
+| cost | +1.38 ms per command (300 × `bash -lc "echo hi"`: 6.85 → 8.23 ms) |
+| ownership | files still land as uid 1000; inside the namespace `id` reports `nobody` (unmapped) |
+| deadline | unchanged: the wrapper is the group leader, so the group kill reaches everything, and the namespace's init dies with the command |
+| fallback | a host that forbids nested namespaces degrades to the shared namespace; `orbitd doctor` prints `commands: own PID namespace` or `shared PID namespace`, and `ORBIT_ISOLATE_COMMANDS=0` forces the old behaviour |
+
+The subreaper sweep stays for the fallback path (a `setsid` escapee is reclaimed there), and
+its tests run with isolation forced off so both mechanisms keep their coverage.
+
+What this deliberately does **not** separate: the filesystem (same uid, same session
+directory) and the network. Those remain the container-level question in ADR 0004.
 
 ### The meter
 
@@ -214,7 +236,7 @@ own commands safe. Containment is the container's job.
 orbitd run "task"                      ← one process, one session, one Store
   ├─ one Store<HostState> + one component instance
   ├─ takes an exclusive lock on the session directory
-  ├─ binds the five imports and calls the guest's run(task)
+  ├─ binds the seven imports and calls the guest's run(task)
   └─ then does nothing else; the loop is kernel/agent/agent.mbt
         │
         ├─ memory.read() ──→ the guest's own transcript
@@ -236,7 +258,8 @@ orbitd run "task"                      ← one process, one session, one Store
                                      handle returned; output to log/tasks/<id>.out
               a sub-agent        → tasks.spawn("agent", task, timeout)       (async)
               task poll/wait/cancel/all → tasks.*                           (async)
-                 host: bash -lc in its own process group; the deadline kills the group
+                 host: bash -lc in its own process group and user+PID namespace;
+                       the deadline kills the group
                        (SIGTERM, 250 ms grace, SIGKILL), results in input order
               retry → the typed reason goes back as a `[harness]` message
               re-read the transcript from disk   ← the model's own edits win

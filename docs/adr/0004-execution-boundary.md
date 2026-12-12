@@ -112,7 +112,7 @@ directory; `stop_on`, process groups, the deadline kill and the subreaper sweep 
   cheaper transport, a platform that hands us egress control for free) reopens it; a
   preference for tidier diagrams does not.
 
-## Revision (v0.15): process visibility is now separated, cheaply
+## Revision (after v0.14.0): process visibility is now separated, cheaply
 
 ADR 0004 left the model's commands in the same PID namespace as `orbitd`, and recorded the
 consequence honestly: a broad `pkill -f` could signal the runtime itself, because the task

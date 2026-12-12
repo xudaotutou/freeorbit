@@ -231,14 +231,14 @@ host-agent: host
 image: kernel host-musl gateway mcp-musl audit-musl
 	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .
 
-# A throwaway toolbox: jj 0.48.0, bash and a trust store, and deliberately no git.
-# Manual only -- not in `all`, `check` or the release path, because it is not the
-# shipped runtime and nothing should make a release depend on a download. The image
-# is for a session that wants Jujutsu's native git backend without the host toolchain.
-# See container/Containerfile.toolbox for what it can and cannot do without git.
+# The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
+# `freeorbit:dev`, so it depends on `image` and inherits the component, the entrypoint, the
+# uid and the hardening. Manual only -- not in `all`, `check` or the release path, because a
+# session that wants version control should opt in to it. See container/Containerfile.toolbox
+# and ADR 0007 for what it can and cannot do without git.
 .PHONY: image-toolbox
-image-toolbox:
-	$(PODMAN) build -t freeorbit:toolbox -f container/Containerfile.toolbox .
+image-toolbox: image
+	$(PODMAN) build --build-arg BASE=freeorbit:dev -t freeorbit:toolbox -f container/Containerfile.toolbox .
 
 clean:
 	rm -rf $(DIST)
