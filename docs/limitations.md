@@ -40,9 +40,10 @@
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
   session would want a log-structured format.
-- **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with
-  backoff, honouring `Retry-After` and capped at 60 s (`ORBIT_LLM_RETRIES`, default 3), but
-  each process keeps its own count and its own ceiling: sub-agents do not share a budget.
+- **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with backoff,
+  honouring `Retry-After` and capped at 60 s (`ORBIT_LLM_RETRIES`, default 3), but each process
+  retries on its own: there is no tree-wide retry budget. The **spend** ceiling, unlike this,
+  is shared by the tree ([budget](../host/src/budget.rs)) — the two are separate mechanisms.
 - **The human's side is read-only to the session, and that is the wall.** Every command used
   to inherit `$ORBIT_INBOX`, the absolute path of the human's write surface, so
   `echo '{"pwned":1}' >> "$ORBIT_INBOX"` appended a line the host drained back as

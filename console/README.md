@@ -624,15 +624,16 @@ with the file name in it.
 
 ## Building and testing
 
-The independent target directory keeps this crate out of `host/`'s build:
+The target directory lives on the persistent disk (`$HOME/.cache/freeorbit/target-console`,
+overridable with `CONSOLE_TARGET`), not in `/tmp`: a `/tmp` target is lost on a restart, and
+the next build is a cold one. The release profile carries LTO and `codegen-units = 1`, so a
+one-line change costs a ~40 s relink — which is why the inner loop is `cargo check`:
 
 ```sh
-cd console
-CARGO_TARGET_DIR=/tmp/tgt-console cargo test          # 110 tests: unit, HTTP, launcher, multi-user, security, startup
-CARGO_TARGET_DIR=/tmp/tgt-console cargo build --release
-# or from the repository root:
-make console-test
-make console
+make console-check   # type-check only, sub-second once warm
+make console-dev     # a debug binary, when one is needed by hand
+make console-test    # 115 tests: unit, HTTP, launcher, multi-user, security, startup
+make console         # the release build that ships
 ```
 
 `tests/launcher.rs` drives both real backends through fakes: `LocalLauncher` gets a shell
@@ -653,10 +654,9 @@ its own HS256 tokens with the public building blocks in `src/jwt.rs` (`base64url
 The static Linux build (what a container image would copy):
 
 ```sh
-rustup target add x86_64-unknown-linux-musl
-CARGO_TARGET_DIR=/tmp/tgt-console-musl \
-  cargo build --release --target x86_64-unknown-linux-musl
-# /tmp/tgt-console-musl/x86_64-unknown-linux-musl/release/orbitd-console (~1.2 MB, statically linked)
+make console-musl
+# $HOME/.cache/freeorbit/target-console-musl/x86_64-unknown-linux-musl/release/orbitd-console
+# (~1.2 MB, statically linked; CONSOLE_MUSL_TARGET moves it)
 ```
 
 `make console-musl` does the same. The dependency tree is pure Rust (axum → hyper/tower/

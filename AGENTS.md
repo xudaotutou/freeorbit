@@ -125,7 +125,9 @@ import is a security decision, not plumbing: the list and the docs change togeth
   block or a new ADR.
 - **Do not sprinkle counts.** The aggregate `make check` total is published in README,
   `docs/verification.md` and `EXPECTED_CHECKS` in `scripts/check-docs.sh` — bump them together.
-  Per-suite counts in `docs/verification.md` name their scope ("19 deployment checks").
+  Per-suite counts are not published in prose at all: the suites print their own `ok` lines,
+  and a number in a paragraph rots faster than the total. The version in README must match
+  `host/Cargo.toml` and the component's version line; `check-docs.sh` fails otherwise.
 - Run `sh scripts/check-docs.sh` (wired as `make docs-check`): relative links, page indexing,
   ADR headers, stale aggregate counts. Fix the docs, don't weaken the check.
 - Claims must be measurable: benchmark numbers come from `bench/`, and what is unsolved is

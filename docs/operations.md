@@ -349,15 +349,33 @@ its crate; the console's endpoints are in [console/README.md](../console/README.
 orbitd run "task A" & orbitd run "task B" & wait
 ```
 
-Environment: `ORBIT_AGENT_COMPONENT`, `ORBIT_HOME` (default `./.orbit`; the shipped
-manifests set it to `/state`), `ORBIT_WORKDIR`,
-`ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_KEY`, `ORBIT_API_STYLE`, `ORBIT_API_TAGS`,
-`ORBIT_ANTHROPIC_VERSION`, `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT`,
-`ORBIT_LLM_RETRIES`, `ORBIT_LLM_MIN_INTERVAL_MS`, `ORBIT_MAX_COMMAND_TIMEOUT`,
-`ORBIT_ISOLATE_COMMANDS`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
-`ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
-`ORBIT_KERNEL`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`, `ORBIT_SKILLS`,
-`ORBIT_AUDIT_FILE`, `ORBIT_HUMAN_DIR`, `ORBIT_HARNESSES`, `ORBIT_HARNESS_NAME`.
+Environment, grouped by what it changes. Anything unset keeps the value in the last column.
+
+| variable(s) | what it changes | default |
+|---|---|---|
+| `ORBIT_HOME` | where sessions live; the shipped manifests set `/state` | `./.orbit` |
+| `ORBIT_WORKDIR` | the directory commands run in | `.` |
+| `ORBIT_AGENT_COMPONENT` | the component this run starts with | `dist/orbit-agent.component.wasm` |
+| `ORBIT_AGENT_SHA256` | pin that component: different bytes refuse to start | unset (accept) |
+| `ORBIT_HARNESSES`, `ORBIT_HARNESS_NAME` | the extra loops a delegated task may name, and the name of the run's own | unset, `minimal` ([harnesses](#harnesses-what-a-run-may-load-and-what-it-records)) |
+| `ORBIT_MAX_COST`, `ORBIT_PRICE_IN/OUT/CACHED` | the tree's spend ceiling in USD and the per-1M-token prices that make it real | unset, `0.15/0.60` |
+| `ORBIT_MAX_TURNS`, `ORBIT_CTX_LIMIT` | the turn ceiling, and a context window override (default: the model's own) | `40`, from the endpoint |
+| `ORBIT_MAX_TASKS`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH` | how many background tasks and sub-agents one session may create, and how deep they nest | `8`, `4`, `2` |
+| `ORBIT_MAX_COMMAND_TIMEOUT`, `ORBIT_ISOLATE_COMMANDS` | an operator cap on a model-chosen timeout, and a force-off for command namespaces | unset, on |
+| `ORBIT_MODEL`, `ORBIT_API_BASE`, `ORBIT_API_STYLE` | which model and endpoint, and `openai`/`anthropic`/`auto` | endpoint's first model / provider default / `auto` |
+| `ORBIT_API_KEY`, `ORBIT_LLM_PROXY` | the credential (a development convenience), or "no key: talk to the gateway" | unset |
+| `ORBIT_API_TAGS`, `ORBIT_ANTHROPIC_VERSION` | gateway-side request tags, and the Anthropic version header | unset |
+| `ORBIT_LLM_RETRIES`, `ORBIT_LLM_MIN_INTERVAL_MS` | retries for 429/5xx, and a floor between calls | `3`, unset |
+| `ORBIT_MAX_TOKENS`, `ORBIT_TEMPERATURE`, `ORBIT_RESPONSE_FORMAT` | sampling knobs forwarded to the provider | provider defaults |
+| `ORBIT_EPHEMERAL`, `ORBIT_EXEC_LOG`, `ORBIT_HUMAN_DIR`, `ORBIT_SKILLS` | copy-in workspace, the command record's path, the human's directory, the skill catalog | off, `<session>/exec.jsonl`, `<session>/human`, `/skills` |
+| `ORBIT_QUIET` | silence the stderr progress lines | unset |
+| `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`, `ORBIT_KERNEL` | scripted model and scripted usage (tests), and the kernel fixture path | unset |
+| `ORBIT_DEBUG_INBOX`, `ORBIT_SWEEP_DEBUG` | debug tracing of the human channel and the subreaper sweep | unset |
+
+`ORBIT_SUBAGENTS` is deliberately **ignored**: a second model loop has to be asked for with
+`--allow-subagents`, so an inherited environment cannot start one. Commands see
+`ORBIT_TRANSCRIPT` and `ORBIT_SESSION_DIR`; the host strips the human-channel variables and
+the credential variables from their environment before it runs them.
 
 `ORBIT_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it
 started: one chained line per command with the shell, its working directory, exit code and

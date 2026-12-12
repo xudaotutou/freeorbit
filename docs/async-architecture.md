@@ -160,7 +160,8 @@ concurrency test does), while the CLI stays one process per session on purpose. 
 ```
 two sessions, each waiting 1.5 s : 1656 ms together   (serial would be >3000 ms)
 host binary                      : 12.0 MB static musl (was 11.2 MB)
-agent component                  : 145 KB (was 96 KB: MoonBit's async runtime, then execute-many)
+agent component                  : 145 KB at the time of this measurement (was 96 KB; the current
+                                   components are ~200 KB after the harness split)
 ```
 
 Stage B (`execute-many`) is implemented too: a reply may carry

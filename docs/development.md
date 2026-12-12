@@ -24,8 +24,8 @@ make ui-check     # type-check the UI without building it
 make mcp          # orbit-mcp: the client the model runs for external tools
 make audit        # orbitd-audit: verify, summarize, seal a chained ledger
 
-make image        # Alpine image: orbitd + gateway + mcp + audit + both components (28.5 MB)
-make image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (63 MB; needs `image`)
+make image        # Alpine image: orbitd + gateway + mcp + audit + both components (~28 MB)
+make image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (~63 MB; needs `image`)
 make smoke-model  # one task against a real endpoint; skips unless ORBIT_API_KEY is set
 ```
 
@@ -69,15 +69,16 @@ gateway/gateway.mbtx              the credential gateway (MoonBit native): forwa
                                   calls, holds the key
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + mock OpenAI endpoint and mock provider
-container/Containerfile           Alpine + static orbitd + gateway + mcp + audit + the component
+container/Containerfile           Alpine + static orbitd + gateway + mcp + audit + both components
 container/Containerfile.toolbox   the shipped image + jj, deliberately no git:
                                   manual only, never in a release (ADR 0007)
 container/entry.sh                waits for the gateway when keyless, then execs orbitd
 container/run.sh                  hardened two-container run: agent + credential sidecar
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
 skills/jj/SKILL.md                the model's jj instructions: local only, no git, no remote
-bench/                            deterministic tasks, two harness arms, a four-harness
-                                  comparison, and the numbers behind docs/benchmarks.md
+bench/                            deterministic tasks, two timeout arms, a four-harness
+                                  comparison, the three harness arms, and the numbers in
+                                  docs/benchmarks.md
 ```
 
 ## Licence

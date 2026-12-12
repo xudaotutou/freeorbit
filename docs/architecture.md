@@ -211,7 +211,7 @@ world orbit-agent {
 }
 ```
 
-Six of those signatures are deliberate choices, not conveniences:
+Every one of those signatures is a deliberate choice, not a convenience:
 
 - **`executor(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
   line, and *time* is the lever the model must hold: a fixed cutoff turns one long wait into

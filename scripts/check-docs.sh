@@ -5,7 +5,8 @@
 #   2. every docs/*.md page is linked from README.md (docs/adr/ is exempt: ADRs are reached
 #      through the ADR row in README, not one row each);
 #   3. every docs/adr/*.md has a "Status:" and a "Date:" line;
-#   4. no aggregate check count is stale.
+#   4. no aggregate check count is stale;
+#   5. the version README publishes is the version the host and the component report.
 #
 # Written to be read, not to be clever: failures name the file and line, a failure count is
 # printed, and the exit code is 1 if anything failed. Offline, no toolchain, like
@@ -23,9 +24,9 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 
 # The one number here. It is the aggregate `make check` count that README.md and
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
-# this script and fix whatever it names. (Per-suite counts live in docs/verification.md and
-# name their scope, e.g. "19 deployment checks"; this guard only matches the bare total.)
-EXPECTED_CHECKS=810
+# this script and fix whatever it names. Per-suite counts are deliberately not published in
+# prose (they rot faster than the total): the suites print their own `ok` lines.
+EXPECTED_CHECKS=811
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -107,6 +108,18 @@ while IFS= read -r rec; do
   [ "$number" = "$EXPECTED_CHECKS" ] || bad "$file:$line: stale check count '$number' (README and verification publish $EXPECTED_CHECKS)"
 done < "$tmp/counts"
 section_ok "aggregate check counts in README.md and docs/ agree with $EXPECTED_CHECKS ($claims claims)"
+
+# ---- 5. the published version is the one the code reports ----------------------------
+section
+crate_version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' host/Cargo.toml | head -1)
+kernel_version=$(sed -n 's/.*freeorbit-kernel \([0-9][0-9.]*\) .*/\1/p' kernel/src/protocol.mbt | head -1)
+readme_version=$(sed -n 's/^| version | `\([0-9][0-9.]*\)`.*/\1/p' README.md | head -1)
+[ -n "$readme_version" ] || bad "README.md: no '| version | \`x.y.z\`' row to check"
+[ "$readme_version" = "$crate_version" ] \
+  || bad "README.md publishes $readme_version but host/Cargo.toml says $crate_version"
+[ "$readme_version" = "$kernel_version" ] \
+  || bad "README.md publishes $readme_version but kernel/src/protocol.mbt says $kernel_version"
+section_ok "the published version agrees with host/Cargo.toml and the component ($readme_version)"
 
 # ---- verdict -------------------------------------------------------------------------
 echo

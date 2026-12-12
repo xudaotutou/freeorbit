@@ -7,9 +7,9 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.16.0` (tag `v0.16.0`): the harness set — one loop in one library, two policy components, a tree-wide budget, and the model choosing the harness when it delegates |
-| checks | **810** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
+| checks | **811** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
-| image | rebuilt on a tag; the source ships two components over one loop (200 KB and 201 KB) |
+| image | `ghcr.io/xudaotutou/freeorbit:0.16.0` — Alpine + static `orbitd`, gateway, `orbit-mcp`, `orbitd-audit` + both harness components (200 KB and 201 KB) |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -130,8 +130,8 @@ can be dropped — but the first two are where the effort belongs.
 | 4 | **availability limits** | `--memory`, `--cpus`, `--pids-limit` | none of these is a leak control; they keep the host up |
 
 Two things follow, and both are in the code: the agent's container is scanned for secrets
-before it starts (`STRICT=1` refuses), and `ORBIT_AGENT_SHA256` can pin the component — the
-brain — so a run refuses bytes that are not the ones you meant. The reasoning, including what
+before it starts (`STRICT=1` refuses), and `ORBIT_AGENT_SHA256` pins the run's own component,
+so a run refuses bytes that are not the ones you meant. The reasoning, including what
 is deliberately *not* built (an approval step, a credential issuer), is
 [ADR 0005](docs/adr/0005-security-posture.md).
 
@@ -143,7 +143,7 @@ Three commands. Requirements: a container runtime with Compose (Docker Compose v
 
 ```bash
 make image                                   # ~2 min: the Alpine image, both components inside
-export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
+export ORBIT_API_KEY=sk-... ORBIT_MODEL=<a model your endpoint serves>
 docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
 
@@ -186,7 +186,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 810 checks, no key, no network, no container (~1 min)
+make check                                   # 811 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -201,86 +201,56 @@ ORBIT_MOCK=/tmp/mock.txt ORBIT_AGENT_COMPONENT=$PWD/dist/orbit-agent.component.w
   ./host/target/release/orbitd run "write a greeting"
 ```
 
-`orbitd doctor` says where the credential lives and which component is loaded; `orbitd
-sessions` lists what a machine has run; `orbitd watch` follows a live one.
+`orbitd doctor` says which component and harness set a run loads, and how processes are owned;
+`orbitd sessions` lists what a machine has run; `orbitd watch` follows a live one.
 
 ## What's implemented
 
-### The runtime
+A short list; each line names the document that argues it.
 
-- **Async WIT imports** — `execute`, `execute-many`, `execute-until`, `tasks`, `complete` are
-  `async func` served by one tokio runtime (two 1 s commands: 2.02 s → 1.01 s).
-- **Process ownership** — every command runs in its own process group, the deadline kills the
-  group, and the host is a child subreaper that sweeps `setsid` escapees.
-- **Command isolation** — each command also runs in its own user+PID namespace (busybox
-  `unshare`, measured +1.38 ms per command), so `ps` shows only that command and it cannot
-  signal `orbitd`. A host that forbids nested namespaces degrades to the shared namespace,
-  `orbitd doctor` reports which mode is active, and `ORBIT_ISOLATE_COMMANDS=0` forces the old
-  behaviour. The filesystem and the network stay shared — [ADR 0004](docs/adr/0004-execution-boundary.md).
-- **One task lifecycle** — background commands and sub-agents share spawn/poll/wait/cancel;
-  a task's outcome is recorded on disk and survives a restart.
-- **A harness the model picks when it delegates** — the loop lives in one place
-  (`kernel/loop/`), and each harness is a component over it (`minimal`, `plan`).
-  `ORBIT_HARNESSES` names the set, `tasks.spawn(kind=agent)` must name one, the ledger and the
-  session record say which loop ran what, and the console shows it. Every harness has the same
-  seven imports, so choosing a loop cannot buy a capability
-  ([ADR 0008](docs/adr/0008-harness-selection.md)).
-- **One spend ceiling per tree** — every agent in a session tree charges one counter
-  (`host/src/budget.rs`), so a sub-agent cannot spend a budget its parent already used, and
-  `meter.cost-micros` reports the tree's spend, not the agent's. A resumed session starts with
-  what earlier runs spent.
-- **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
-  honour `Retry-After`, typed error codes, context-window discovery.
-- **The credential gateway** — the key is not in the sandbox the model's commands run in.
-- **Sessions as data** — the transcript is the model's memory (it may rewrite it), `meta.json`,
-  one owner per session via `flock`, `ship`/`adopt` between nodes with per-file hashes.
-- **Skills and MCP** — a read-only skills catalog the model opens only when a task matches, and
-  `orbit-mcp call` for external tools whose credentials never enter the sandbox (the gateway
-  adds them).
-- **A checked workspace and a pinned brain** — `workspace-scan.sh` reports credentials before a
-  container starts, and `ORBIT_AGENT_SHA256` refuses a component whose bytes are not the ones
-  you pinned.
+**The runtime**
 
-### Driving a session
+- **One loop, loadable harnesses** — the loop is a MoonBit component (`kernel/loop/`), and a
+  harness is a policy component over it (`minimal`, `plan`). The model must name a harness when
+  it delegates; every harness has the same 7 imports and no WASI, so the choice cannot buy a
+  capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
+- **A spend ceiling per tree** — every agent under a session charges one counter, so a
+  sub-agent cannot spend what its parent already used, and the meter reports the tree's spend.
+- **Async WIT + owned processes** — `execute`/`tasks`/`complete` are `async func` on one tokio
+  runtime; every command gets a process group, a deadline that kills the group, a subreaper
+  sweep for escapees, and (where the host allows it) its own user+PID namespace
+  ([ADR 0002](docs/adr/0002-rust-host.md), [ADR 0004](docs/adr/0004-execution-boundary.md)).
+- **One task lifecycle** — background commands and sub-agents share spawn/poll/wait/cancel; the
+  outcome is on disk and survives a restart.
+- **A provider layer, not a framework** — OpenAI and Anthropic shapes, retries honouring
+  `Retry-After`, typed error codes, context window from the endpoint
+  ([contract](docs/architecture.md#the-model-layer)).
+- **Sessions as data** — transcript is the model's memory, `meta.json` and the task ledger are
+  the record, one owner per session via `flock`, `ship`/`adopt` between nodes.
 
-- **A console that is a control plane, not a second runtime** — a JSON API over the sessions on
-  a machine; `POST /api/sessions` starts one through a `Launcher` (`local` podman/docker, `k8s`
-  Pod, or `none` for a read-only deployment). It holds no provider key and decides nothing with
-  model-written content ([ADR 0006](docs/adr/0006-console-control-plane.md)).
-- **A browser that can start and stop work** — the page lists sessions, shows a timeline with
-  incremental polling, sends a message, requests a stop, creates a session and deletes one it
-  started. A read-only deployment answers 501 and the page shows that sentence verbatim, so the
-  same build is honest in both modes.
-- **A terminal door that needs no service** — `orbitd watch` follows a timeline (and stops when
-  the session ends), `orbitd say` writes one line to the person's side, `orbitd stop`
-  interrupts the command in flight. This replaced the full-screen TUI: same three actions, one
-  binary, same channel resolution.
+**Driving a session**
+
+- **A control plane, not a second runtime** — JSON API over a machine's sessions; starts one
+  through a `Launcher` (`local`, `k8s`, or `none` for read-only). It holds no key and shows the
+  harness that ran a session and each delegated subtask ([ADR 0006](docs/adr/0006-console-control-plane.md)).
+- **Two other doors** — a browser page that can start and stop sessions, and
+  `orbitd watch`/`say`/`stop` for a terminal with no service at all.
 - **Multi-user, to the depth that is honest** — token, trusted-header or HS256-JWT identity;
-  every session has an owner; a user sees only their own and gets a 404 (not a 403) for anyone
-  else's; per-owner session and spend quotas; retention for the disposable copies.
+  per-owner sessions and quotas; 404 (not 403) for someone else's session
+  ([multi-user](docs/multi-user.md)).
 
-### What is left behind
+**What is left behind**
 
 - **A workspace the session cannot keep** — `--ephemeral` copies the tree in and returns a
-  diff; `--apply` gives it back, and only a person can pass that.
-  `deploy/compose.ephemeral.yaml` mounts the seed read-only, which makes the guarantee physical
-  rather than procedural.
-- **A toolbox image for version control** — `make image-toolbox` is the shipped runtime plus jj,
-  deliberately without git or a network remote, so a session can have local history without
-  adding tools to the image that ships. The refusals around it are
-  [ADR 0007](docs/adr/0007-tools-and-verification.md).
-- **A ledger you can check** — every model call is one hash-chained line in the gateway's
-  `usage.jsonl`; `orbitd-audit verify` recomputes the chain from raw bytes, `summary`/`spend`
-  aggregate by model and owner, and `seal` catches the tail truncation a chain cannot.
-- **A record of what actually ran** — every command the host starts is one hash-chained line in
-  `<session>/exec.jsonl`, checked by the same verifier and shown by the console and
-  `orbitd watch`. It is the host's word, not the model's; the limitation that follows from a
-  shared container is written down rather than papered over.
-- **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of containers,
-  both verified against podman ([deploying](docs/deploy.md)).
-
-**Measurement** — 810 offline shell checks and 215 Rust tests in one `make check`, plus a
-benchmark suite that measures the harness rather than the model.
+  diff; `--apply` is a person's flag ([workspace](docs/operations.md)).
+- **A verifiable ledger, not a log** — every model call is a hash-chained line in the gateway's
+  `usage.jsonl`, and every command is a chained line in `<session>/exec.jsonl`;
+  `orbitd-audit verify` recomputes both from raw bytes ([audit](docs/audit.md)).
+- **Two deployment files and an image** — Compose and a Kubernetes Pod over the same pair of
+  containers; the image ships both components ([deploying](docs/deploy.md)).
+- **Measured, not asserted** — 811 offline shell checks and 215 Rust tests in `make check`, a
+  benchmark suite that measures the harness rather than the model, and a three-arm runner for
+  the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
 ## Documentation
 
@@ -305,9 +275,8 @@ benchmark suite that measures the harness rather than the model.
 | [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
-| [Verification](docs/verification.md) | exactly what the 810 checks cover |
-| [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
-| [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
+| [Verification](docs/verification.md) | exactly what the 811 checks cover |
+| [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**
 
@@ -317,7 +286,13 @@ benchmark suite that measures the harness rather than the model.
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Positioning](docs/positioning.md) | the four-layer competition map, what FreeOrbit is not, and the difference it can defend |
 | [Roadmap](docs/roadmap.md) | what happened, release by release; what is next; what is refused |
+
+**Working on it**
+
+| doc | what it covers |
+|---|---|
 | [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
+| [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection |
 
 ## Licence

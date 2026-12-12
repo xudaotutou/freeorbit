@@ -42,7 +42,7 @@ Prefer a copy over a mount when the directory matters: `cp -a project /tmp/sessi
 ## Prerequisites
 
 ```bash
-make image                     # ~2 minutes: musl binaries + Alpine image, 28.2 MB
+make image                     # ~2 minutes: musl binaries + Alpine image (~28 MB; GHCR has the exact size)
 export ORBIT_API_KEY=sk-...    # the key never enters the agent container
 export ORBIT_MODEL=gpt-4o-mini
 ```
@@ -59,7 +59,7 @@ vendored async runtime, which keeps its own Apache-2.0 copy, and wasmtime).
 ## A session that needs version control
 
 The shipping image has no `git` and no `jj`, so a session that needs local history runs a
-second image. `make image-toolbox` builds `freeorbit:toolbox` (63 MB, manual only — not part
+second image. `make image-toolbox` builds `freeorbit:toolbox` (~63 MB, manual only — not part
 of `make image`, `make check` or a release): it is built **from the shipped image**, so the
 runtime, entrypoint, uid and env are identical, with jj 0.48.0 added (static musl, tarball
 pinned by sha256), deliberately **no git**, and `JJ_USER=agent` / `JJ_EMAIL=agent@localhost`

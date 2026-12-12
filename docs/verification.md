@@ -3,15 +3,20 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 810 shell checks + 215 Rust tests, all offline
+make check   # 811 shell checks + 215 Rust tests, all offline
 ```
 
-- **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
+The two totals are the only counts published here, and `scripts/check-docs.sh` fails if README
+and this page disagree with them. Every shell suite prints one `ok` line per check, so the
+split is visible in the output instead of being repeated in prose where it would rot. The
+sections below say what each suite covers, not how many lines it prints.
+
+- **Protocol and loop checks**: the kernel fixture's ABI and zero imports, action
   validation and clamping, batch validation (empty, oversized, missing shell, timeout
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **161 host checks**, including 41 cancellation checks: the guest loop really runs commands,
+- **The host suite**, including 41 cancellation checks: the guest loop really runs commands,
   its output reaches the transcript the guest keeps, a prose reply is rejected inside the loop
   and the loop continues, the meter charges reported usage, a turn-budget stop is a typed
   failure, a batch of two 1 s commands finishes in ~1.15 s with both results in one turn, a
@@ -32,27 +37,27 @@ make check   # 810 shell checks + 215 Rust tests, all offline
   when the pattern never appears. The human channel is covered here too: a command no longer
   sees `$ORBIT_INBOX`, writing through it fails, a decoy path exported by the deployment is
   not inherited, and a message written to the isolated inbox still reaches the model.
-- **A harness the model chooses.** The host suite loads a second component
+- **The harness set.** The host suite loads a second component
   (`ORBIT_HARNESSES`), proves both loops run in one session with the same seven imports,
   proves each child's prompt describes the loop it actually runs, that the task ledger records
   which harness ran which subtask, and that a run without the variable offers only its own loop.
   The session records are checked too: the root names `minimal`, each child names its own
   harness, and each `component_sha256` equals the digest of the component file that ran.
 
-- **18 harness-conformance checks**: the same script runs against both shipped loops and
+- **Harness-conformance checks**: the same script runs against both shipped loops and
   asserts the runtime's promises hold on either — the status footer the prompt promises, the
   human channel, the terminal `done`, the record naming the loop, the ceiling stopping it, and
   a prompt that describes the policy it actually runs (plus the plan checkpoint landing on its
   cadence and not on the minimal loop).
 
-- **30 capability checks**: the boundary is measured, not assumed — a command under a
+- **Capability checks**: the boundary is measured, not assumed — a command under a
   different identity cannot read the provider key or another session's state, a closed
   loopback port is refused, an agent task without a harness (or with one this run does not
   offer) is refused with the offered set named, and a shell task may not name one. Three
   postures the runtime does not itself enforce (same-uid `/proc`, cross-session files, no
   egress policy) print as explicit gaps, and `CAPABILITY_STRICT=1` turns them into failures.
 
-- **56 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+- **The CLI suite**: one run one session, `sessions`/`show`, the refusal of a second task,
   session ids that try to leave the sessions directory (including one arriving inside a bundle,
   which must be refused *and* must leave the directory it named untouched), an error naming its
   cause rather than only its action, `show` printing a readable time, and the stdout-is-the-
@@ -62,25 +67,25 @@ make check   # 810 shell checks + 215 Rust tests, all offline
   lives (and warning when the model can read it), and the component pin: a wrong
   `ORBIT_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
   prints the hash.
-- **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
-- **21 model-layer checks**: a 429 is retried and `Retry-After` honoured, a 400 is not
+- **The HTTP surface**, against a local mock endpoint: request shape, usage decoding, errors.
+- **The model layer**: a 429 is retried and `Retry-After` honoured, a 400 is not
   retried and is classified, a truncated reply becomes a correction instead of a dead run, a
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
   the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
   endpoint's context windows.
-- **16 workspace-hygiene checks**: the scanner catches `.env*`, private keys, `.npmrc`,
+- **Workspace hygiene**: the scanner catches `.env*`, private keys, `.npmrc`,
   `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
   tree, skips `node_modules`, and `container/run.sh` actually consults it (pinned, because a
   scanner nobody calls is a library).
-- **19 deployment checks**: the manifests agree with the runtime — the key is in the
+- **Deployment**: the manifests agree with the runtime — the key is in the
   gateway and never in the agent, the agent is keyless, the done-file handshake is on both
   sides with one shared volume, every container drops all capabilities, and no literal key
   is committed.
-- **15 deployment-state checks** (`scripts/check-deploy-state.sh`): every shipped manifest keeps
+- **Deployment state** (`scripts/check-deploy-state.sh`): every shipped manifest keeps
   the session record under `/state` and the workspace at `/work` (including the read-only
   ephemeral compose override), the state volume is declared where the host needs it, and the
   agent's side of the done-file handshake is intact.
-- **27 credential-gateway checks**: the key is added by the gateway and absent from the
+- **The credential gateway**: the key is added by the gateway and absent from the
   agent, an OpenAI body carries the injected tags, the Anthropic shape gets `x-api-key` and
   a version header, a 429 is passed through rather than retried twice, an unreachable
   provider is a 502 with no credential in the body, `/v1/models` is forwarded with the
@@ -89,37 +94,37 @@ make check   # 810 shell checks + 215 Rust tests, all offline
   same run completes through the gateway, `doctor` says where the key lives without printing
   it, and a one-shot deployment can finish: the gateway exits when the session's done file
   appears instead of serving forever.
-- **34 skills checks**: a catalog is scanned into `<session>/skills/index.json` with names,
+- **Skills**: a catalog is scanned into `<session>/skills/index.json` with names,
   descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
   never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
   the directory name; the prompt names the index exactly once and contains no skill content.
-- **62 credential-gateway ledger checks**: one line per forwarded call in both provider
+- **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
   writes nothing, `ORBIT_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
   producing ten whole JSON documents with no interleaving.
-- **21 disposable-workspace checks**: the copy is what commands see, the source tree is
+- **The disposable workspace**: the copy is what commands see, the source tree is
   byte-identical afterwards, a same-size edit is still detected, `--apply` carries edits and
   deletions back, `ORBIT_EPHEMERAL=1` does the same as the flag, a missing source refuses to
   run rather than editing the wrong tree, and version-control metadata is handled
   deliberately: jj's machine-local `.jj/` is not copied, `.git/` is kept so history inspection
   can be the task, and the diff ignores both.
-- **5 process-isolation checks** (`tests/isolation_tests.sh`): `orbitd doctor` reports which
+- **Process isolation** (`tests/isolation_tests.sh`): `orbitd doctor` reports which
   command-isolation mode is active, a host that forbids nested namespaces degrades to the
   shared PID namespace and says so, `ORBIT_ISOLATE_COMMANDS=0` forces the old behaviour, a
   forced-off command still sees the shared process tree, and the deadline still kills the
   whole group under isolation.
-- **23 exec-record checks** (`tests/exec_log_tests.sh`): every command the host starts appends
+- **The exec record** (`tests/exec_log_tests.sh`): every command the host starts appends
   one hash-chained line to `<session>/exec.jsonl` (one line per command, the exit code, the
   workdir, `stopped_early`, sequence numbers from one, genesis as the first `prev`); the
   independent `orbitd-audit` verifier accepts the chain and reports a rewritten command at the
   line it happened; a resumed run appends instead of truncating; `ORBIT_EXEC_LOG` moves the
   record; an unwritable record does not fail the session; and the timeline shows the command
   with its exit code and duration.
-- **60 MCP checks**: `orbit-mcp list` and `call`, the JSON-RPC body the upstream really
+- **MCP**: `orbit-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the
   ledger as `mcp:<server>/<tool>`.
-- **163 audit checks**: a real gateway and mock provider produce a ledger whose chain
+- **Audit**: a real gateway and mock provider produce a ledger whose chain
   `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
   line it happened; the chain continues across a gateway restart; `summary` totals match;
   CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
@@ -128,7 +133,7 @@ make check   # 810 shell checks + 215 Rust tests, all offline
   traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
   and quotas, and — with a stub container runtime — the launcher's argv: state and workspace
   mounts, `ORBIT_HOME=/state`, and no key in the agent's command line or environment.
-- **98 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
+- **100 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
   `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
   poll, and a 401 returning to the token form.
 - Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
@@ -148,8 +153,8 @@ It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local l
 key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
 (2 turns, $0, `hello.txt` written, record done with a finish time).
 
-The container is verified two ways: by the `release` workflow on a tag (green on `v0.15.0` — it
-builds the musl binaries, runs `version` and `doctor`, runs an offline session, and checks
-that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
+The container is verified two ways: by the `release` workflow on a tag (green on `v0.16.0` — it
+builds the musl binaries and both components, runs `version` and `doctor`, runs an offline
+session, and checks that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
 with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
 session through the gateway, and the hardened flag set.
