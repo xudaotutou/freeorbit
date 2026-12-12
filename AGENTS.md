@@ -5,8 +5,8 @@ point at a file you can open. FreeOrbit v0.16.0, Apache-2.0 ([LICENSE](LICENSE),
 
 ## What this is
 
-- **One runtime, one session per process.** `orbitd` runs exactly one session; several
-  sessions are several processes (or containers), never a built-in scheduler.
+- **One human task, one container.** `orbitd` runs one root session in it; a session tree
+  lives in that process; several tasks are several containers, never a built-in scheduler.
 - **The agent loop lives in a MoonBit WebAssembly component**
   (`orbit-agent.component.wasm`): the loop, its memory policy and its time budget are guest code.
 - **The Rust host supplies only capabilities** a component cannot have — processes, disk,
@@ -89,8 +89,9 @@ import is a security decision, not plumbing: the list and the docs change togeth
   being unable to spawn processes, open sockets or read the key. A harness is a policy over
   the same loop, never an extra capability: `host/` loads `ORBIT_HARNESSES` components with
   the same linker, and `tasks.spawn(kind=agent)` must name one of them.
-- **One process = one session.** No scheduler, no session multiplexer, no global budget shared
-  across processes. Parallelism inside a task is the model's business.
+- **One root session per process, one human task per container.** No scheduler, no session
+  multiplexer, no global budget shared across processes. Parallelism inside a task is the
+  model's business.
 - **The model owns `transcript.json`.** The host reads it fresh and writes back exactly what
   `memory.write` was given (atomic rename); it never re-serialises its own copy over the model's
   edits. It is memory, not evidence.

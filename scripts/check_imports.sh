@@ -1,12 +1,15 @@
 #!/bin/sh
-# The kernel is a WebAssembly component that imports nothing but WASI, so the stock
+# The kernel is a WebAssembly component that imports nothing (pure), so the stock
 # wasmtime CLI can run it with no custom host and no embedding: that is the invariant
 # the whole deployment rests on. Catch drift here instead of at runtime.
 set -eu
 KERNEL=${ORBIT_KERNEL:-tests/fixtures/orbit-kernel.component.wasm}
 AGENT=${ORBIT_AGENT_COMPONENT:-dist/orbit-agent.component.wasm}
 [ -f "$KERNEL" ] || { echo "kernel not found: $KERNEL" >&2; exit 1; }
-command -v wasm-tools >/dev/null 2>&1 || { echo "wasm-tools not installed; skipping" >&2; exit 0; }
+command -v wasm-tools >/dev/null 2>&1 || {
+  echo "wasm-tools not found: install it or put it on PATH — the import gate needs it" >&2
+  exit 1
+}
 if ! wasm-tools component wit "$KERNEL" >/dev/null 2>&1; then
   echo "$KERNEL is not a WebAssembly component" >&2
   exit 1

@@ -134,3 +134,15 @@ Two consequences worth knowing:
 | key visible to a model command, before | yes (`env`, `/proc`) |
 | key visible to a model command, after | no (not present; cross-process read is denied by uid isolation between the two containers) |
 | gateway offline checks | 25 in `tests/gateway_tests.sh`, no key and no network |
+
+## Update (v0.16.0 — what a command can still do)
+
+The Consequences section says a direct loopback call "costs tokens (bounded by the provider's
+quota and the session budget)". The provider's quota half still holds; the session-budget half
+does not. The spend ceiling is the host's tree budget (`host/src/budget.rs`), and the host is
+not in that path: a model command can `POST 127.0.0.1:18990/v1/chat/completions` itself and
+spend outside the ceiling. The gateway's usage ledger still records each forwarded call (strict
+mode turns a failed append into a 500), so the spend is visible, not bounded. The options are an authenticated channel — hard when the
+host and the model's commands share one uid, and a token a command can read is not a secret —
+or a spend ceiling enforced at the gateway. [The ADR 0005 update](0005-security-posture.md)
+records the budget change itself; [limitations](../limitations.md) carries this bypass.

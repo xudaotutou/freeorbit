@@ -85,9 +85,11 @@ one-second command finish in ~1.4 s and the thread count does not move.
 
 Two consequences worth being precise about:
 
-- **The CLI does not use it today.** `orbitd run` is one session per process on purpose:
-  how many independent tasks run at once belongs to the operator (more containers), not to
-  the runtime. A built-in fan-out was tried and removed — it cannot restart one session
+- **The CLI does not use it for concurrent root sessions.** `orbitd run` is one root session
+  per process on purpose: how many independent tasks run at once belongs to the operator
+  (more containers), not to the runtime. Sub-agents are the instances that park on the pool:
+  a session tree's children share one driver thread, so a sub-agent costs a store and a fiber.
+  A built-in fan-out was tried and removed — it cannot restart one session
   independently, give each its own log, or let the operator pick the concurrency.
 - **The sub-agent case is different from that removed fan-out**, and the difference is who
   decides. Fan-out decided concurrency for the operator; sub-agents let the model decide
@@ -155,7 +157,7 @@ That fixes the shape of the feature:
 Stage A is in the tree: `execute`, `complete` and `run` are `async func`, the host uses
 `component-model-async` + tokio. The library API drives several sessions in one process
 (`orbitd::agent_host::Runtime::run` is `&self`, so callers can `join!` two of them — the
-concurrency test does), while the CLI stays one process per session on purpose. Measured on the shipping shape (static musl binary):
+concurrency test does), while the CLI stays one root session per process on purpose. Measured on the shipping shape (static musl binary):
 
 ```
 two sessions, each waiting 1.5 s : 1656 ms together   (serial would be >3000 ms)

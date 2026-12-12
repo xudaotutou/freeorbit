@@ -1,9 +1,11 @@
 # Honest limitations
 
-- **We pay for async ahead of the capability that needs it.** The shipped CLI runs one
+- **We pay for async ahead of the capability that needs it.** The shipped CLI runs one root
   session per process, so the async ABI's only real benefit — many instances on one bounded
-  thread pool — is not used yet; it is there for sub-agents. Meanwhile it costs ~41 KB of
-  component, ~0.8 MB of host and a dependency on a feature wasmtime calls incomplete.
+  thread pool — is not used for concurrent root sessions. The instances that park on that
+  pool are sub-agents, which is what it is there for: each sub-agent is another instance of
+  the component in the same session tree. Meanwhile it costs ~41 KB of component, ~0.8 MB of
+  host and a dependency on a feature wasmtime calls incomplete.
 - **The async ABI is wasmtime's, and its support is still documented as incomplete.** Since
   wasmtime 48, `component-model-async` is a **default cargo feature**, so it no longer has to
   be named to get the bindings; the embedder still has to switch it on for the engine
@@ -11,9 +13,10 @@
   call its support *"very incomplete"* and a handful of edge cases are marked `should_panic`
   in its tests. It is what this runtime is built on now, so that risk is carried: the ABI can
   change under us.
-- **One process, one session.** Several tasks are several processes. That is a deliberate
-  refusal to build a scheduler, not a missing feature; it also means each session gets its
-  own budget, log and restart story.
+- **One container, one human task.** `orbitd` runs one root session; a session tree
+  (sub-agents) lives in that process; several tasks are several containers, never a built-in
+  scheduler. The spend ceiling is the tree's; what stays per process is retries and the
+  log/restart story.
 - **Process ownership is enforced, and that changes one workflow.** The host declares itself
   a child subreaper and sweeps after every command: anything that reports the host as its
   parent but belongs to no command is killed and reaped. So a `setsid` escapee no longer
@@ -109,10 +112,23 @@
   chain, and a gateway that was modified could write a valid-looking one. Attribution is still
   "the model did it" — a session has no per-user identity inside it. The transcript remains the
   model's draft, not evidence.
-- **The sandbox has no egress policy.** The credential is outside it (see
-  [the gateway](operations.md#the-credential-gateway)), but the network is not: a command can still reach
-  the internet. `unshare -n` is denied inside the container, so closing this needs a
-  per-command namespace we cannot create or a microVM platform that provides one.
+- **The runtime has no per-command egress policy.** The credential is outside it (see
+  [the gateway](operations.md#the-credential-gateway)), but the network is not: a command can
+  still reach the internet. `unshare -n` is denied inside the container, so closing this at
+  runtime needs a per-command namespace we cannot create or a microVM platform that provides
+  one. On Kubernetes the opt-in first step is `deploy/networkpolicy.yaml`, a Pod-level step a
+  person applies; the enforcement is the CNI's (`kind`'s default does not enforce one) and it
+  is untested on a cluster that enforces one.
+- **The gateway is a loopback HTTP server, and it does not authenticate the caller.** It
+  shares the agent's network namespace, and that namespace includes the model's commands, so
+  a command can `POST 127.0.0.1:18990/v1/chat/completions` directly: the call is forwarded,
+  the tokens are spent, and the host's tree budget is not in that path. The gateway appends a
+  ledger line for each forwarded call ([audit](audit.md)) — a failed append is only a 500
+  under `ORBIT_AUDIT_STRICT=1` — so the spend is visible even when it is outside the ceiling.
+  An authenticated channel is hard when the host and the commands
+  share one uid — a token a command can read is not a secret
+  ([ADR 0003](adr/0003-isolation-gateway.md)) — so a gateway-side spend ceiling is the cheap
+  backstop, and it is on the [roadmap](roadmap.md).
 - **The credential gateway is not in the action path, and must stay that way.** It was
   rejected as a place to enforce command policy: that would put a decider between the model
   and its machine, which is the one thing this design refuses to do.
@@ -127,6 +143,7 @@
   recorded in `launches.jsonl` and can be stopped from the UI; there is no restart, no health
   reconciliation, and no per-user quota yet. `ORBIT_DONE_FILE`'s handshake is not wired into the
   launcher, so a gateway container outlives its agent until someone stops the session.
-- **The budget is per session.** Two processes have two ceilings; a shared fleet ceiling
-  would need an external counter and was deliberately dropped with the shell runtime.
+- **The budget is per session tree, not per fleet.** Two root sessions (two containers) have
+  two ceilings; a fleet-wide ceiling would need an external counter and was deliberately
+  dropped with the shell runtime.
 

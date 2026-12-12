@@ -6,7 +6,9 @@
 #      through the ADR row in README, not one row each);
 #   3. every docs/adr/*.md has a "Status:" and a "Date:" line;
 #   4. no aggregate check count is stale;
-#   5. the version README publishes is the version the host and the component report.
+#   5. the version README publishes is the version the host and the component report;
+#   6. no README, deployment doc or manifest claims the session record cannot be rewritten
+#      (the chain makes an edit visible, it does not prevent one).
 #
 # Written to be read, not to be clever: failures name the file and line, a failure count is
 # printed, and the exit code is 1 if anything failed. Offline, no toolchain, like
@@ -26,7 +28,7 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. Per-suite counts are deliberately not published in
 # prose (they rot faster than the total): the suites print their own `ok` lines.
-EXPECTED_CHECKS=811
+EXPECTED_CHECKS=817
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -95,7 +97,7 @@ section_ok "every ADR ($adrs) has Status: and Date:"
 # date, and its counts are evidence of what was true then, so it is deliberately exempt.
 # A scoped claim names its scope ("19 deployment checks") and does not match.
 section
-grep -rnoE '[0-9]+ (shell |offline )?checks|[0-9]+ (shell|offline)\b' README.md docs/*.md 2>/dev/null \
+grep -rnoE '[0-9]+\*{0,2} (shell |offline )?checks|[0-9]+\*{0,2} (shell|offline)\b' README.md docs/*.md 2>/dev/null \
   | awk -F: '{ num = $3; sub(/[^0-9].*$/, "", num); key = $1 ":" $2 ":" num; if (!seen[key]++) print $1 ":" $2 ":" num }' \
   > "$tmp/counts" || true
 claims=0
@@ -120,6 +122,25 @@ readme_version=$(sed -n 's/^| version | `\([0-9][0-9.]*\)`.*/\1/p' README.md | h
 [ "$readme_version" = "$kernel_version" ] \
   || bad "README.md publishes $readme_version but kernel/src/protocol.mbt says $kernel_version"
 section_ok "the published version agrees with host/Cargo.toml and the component ($readme_version)"
+
+# ---- 6. the session record is memory, not evidence -----------------------------------
+# The hash chain makes an edit visible; it does not prevent one. Prose that says the record
+# "cannot be rewritten" promises tamper-proofing the chain does not provide, and it is the
+# kind of sentence a security review will quote back at us.
+section
+hits=$(grep -nE 'cannot (edit|rewrite)[^.]*record' README.md deploy/compose.yaml \
+  deploy/kubernetes.yaml container/Containerfile 2>/dev/null || true)
+if [ -n "$hits" ]; then
+  while IFS= read -r hit; do
+    file=${hit%%:*}
+    rest=${hit#*:}
+    line=${rest%%:*}
+    bad "$file:$line: claims the session record cannot be rewritten — the chain makes an edit visible, it does not prevent one"
+  done <<EOF
+$hits
+EOF
+fi
+section_ok "no README, deployment doc or manifest claims the session record cannot be rewritten"
 
 # ---- verdict -------------------------------------------------------------------------
 echo

@@ -107,3 +107,15 @@ should put it outside the runtime (a CI gate, a review queue), not inside the lo
   is reachable), which is the order this ADR argues for.
 - The runtime does not grow an approval mechanism, a credential issuer, or a scheduler; those
   live outside it, and the roadmap says so rather than leaving them implied.
+
+## Update (v0.16.0 — economic authority)
+
+The correction table above records the spend ceiling as "currently per session", with a shared
+budget "on the roadmap". Both were closed by [`host/src/budget.rs`](../../host/src/budget.rs):
+one `Arc<TreeBudget>` — one `AtomicU64` inside — is created for a session tree and carried by
+every agent in it, so a child charges the same counter its parent does. The check runs before
+a call and the charge after it, because a call's price is only known once the provider answers
+— so a tree can overshoot its ceiling by at most one in-flight call per agent, not by a whole
+budget. The separate gap that remains is the loopback gateway bypass: a command can call the
+gateway directly, outside the host's tree budget (see [the ADR 0003 update](0003-isolation-gateway.md)
+and [limitations](../limitations.md)).

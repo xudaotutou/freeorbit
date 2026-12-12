@@ -1,21 +1,22 @@
 # Deploying FreeOrbit
 
-One session is one **process pair**: the runtime (`orbitd`, which runs the model loop) and
-the credential gateway (`orbit-llm-gateway`, which holds the key). They share a network
-namespace and nothing else. Several sessions are several pairs — the runtime has no
-scheduler, so a deployment is a loop over pairs, not a service with a queue.
+One human task is one **container pair** (two containers): the runtime (`orbitd`, which runs
+the model loop) and the credential gateway (`orbit-llm-gateway`, which holds the key). They
+share a network namespace and nothing else. Several tasks are several pairs — the runtime has
+no scheduler, so a deployment is a loop over pairs, not a service with a queue.
 
-Two manifests ship with the repository:
+Two deployment manifests ship with the repository, plus an optional NetworkPolicy:
 
 | file | runs where | verified how |
 |---|---|---|
 | [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: the task completed, its file landed in the host workspace |
 | [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
+| [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the API key | never committed filled in |
 
-`make check` re-checks the manifests against the runtime on every run (19 deployment checks: the key
-stays in the gateway, the handshake is on both sides, capabilities are dropped everywhere),
-so they cannot silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
+`make check` re-checks the manifests against the runtime on every run: the key stays in the
+gateway, the handshake is on both sides, capabilities are dropped everywhere — so they cannot
+silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
 state split described below: it fails if the agent's `ORBIT_HOME` moves back under `/work`,
 or if the `/state` mount disappears from either manifest.
 
@@ -237,6 +238,27 @@ spec:
 A Job finishes when every container terminates, which is why the done-file handshake above
 matters here too.
 
+### Egress on Kubernetes (opt-in)
+
+[`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) is an optional NetworkPolicy for
+the session Pod: no ingress, and egress only to DNS plus public addresses. It excludes the
+private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and IPv6 `fc00::/7`,
+`fe80::/10`) and the cloud metadata address `169.254.169.254`, so a model command cannot
+reach cluster-internal services or take node credentials, while DNS and the provider's public
+endpoint still work:
+
+```bash
+kubectl apply -f deploy/networkpolicy.yaml
+```
+
+Three caveats decide whether it does anything. It is **opt-in** and separate from
+`deploy/kubernetes.yaml` on purpose — that Pod manifest stays consumable by `podman play
+kube`, which does not apply NetworkPolicy. **Enforcement is the CNI's**: a cluster whose
+plugin does not implement NetworkPolicy accepts the object and enforces nothing. And if the
+model endpoint is on a **private network**, its CIDR has to be added to the `except` list or
+the session loses its provider. It has not been tested here on a cluster with an enforcing
+CNI.
+
 ## The console (optional)
 
 A session needs no console, and everything above works without one. The console is what turns
@@ -291,7 +313,9 @@ exists; `kubectl create secret` is not available without a cluster.
 
 - **Command egress is open.** The agent's container has a network so that the gateway (in the
   same namespace) can reach the provider; a model command can reach the same network. See
-  [limitations](limitations.md) and [ADR 0004](adr/0004-execution-boundary.md).
+  [limitations](limitations.md) and [ADR 0004](adr/0004-execution-boundary.md). The runtime
+  still has no per-command egress policy; the Pod-level NetworkPolicy above is a manifest an
+  operator opts into, not a runtime guarantee.
 - **The kernel is shared.** This is a container boundary, not a VM boundary.
 - **The workspace is disposable; the session record is not.** In Compose the workspace is a
   bind mount while `ORBIT_HOME` is the `orbit-state` named volume; in Kubernetes they are two

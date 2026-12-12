@@ -231,6 +231,7 @@ else
   skip "python3 is unavailable, so a closed port could not be allocated for the socket check"
 fi
 gap "the runtime has no per-command egress policy: a command shares the host's network, and 'no network' cannot be asserted per command (docs/limitations.md)"
+gap "the gateway is a loopback HTTP server without authentication: a command can POST /v1/chat/completions directly and spend outside the host's tree budget; the ledger records it (docs/limitations.md)"
 
 # ---- 4. a sub-agent task spawn is opt-in -------------------------------------------------
 # The kernel refuses a spawn(kind=agent) it was not allowed, and says why. Drive the refusal

@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 811 shell checks + 215 Rust tests, all offline
+make check   # 817 shell checks + 215 Rust tests, all offline
 ```
 
 The two totals are the only counts published here, and `scripts/check-docs.sh` fails if README
@@ -16,7 +16,7 @@ sections below say what each suite covers, not how many lines it prints.
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **The host suite**, including 41 cancellation checks: the guest loop really runs commands,
+- **The host suite**, including the cancellation checks: the guest loop really runs commands,
   its output reaches the transcript the guest keeps, a prose reply is rejected inside the loop
   and the loop continues, the meter charges reported usage, a turn-budget stop is a typed
   failure, a batch of two 1 s commands finishes in ~1.15 s with both results in one turn, a
@@ -53,9 +53,10 @@ sections below say what each suite covers, not how many lines it prints.
 - **Capability checks**: the boundary is measured, not assumed — a command under a
   different identity cannot read the provider key or another session's state, a closed
   loopback port is refused, an agent task without a harness (or with one this run does not
-  offer) is refused with the offered set named, and a shell task may not name one. Three
+  offer) is refused with the offered set named, and a shell task may not name one. Four
   postures the runtime does not itself enforce (same-uid `/proc`, cross-session files, no
-  egress policy) print as explicit gaps, and `CAPABILITY_STRICT=1` turns them into failures.
+  egress policy, and the unauthenticated loopback gateway) print as explicit gaps, and
+  `CAPABILITY_STRICT=1` turns them into failures.
 
 - **The CLI suite**: one run one session, `sessions`/`show`, the refusal of a second task,
   session ids that try to leave the sessions directory (including one arriving inside a bundle,
@@ -79,8 +80,10 @@ sections below say what each suite covers, not how many lines it prints.
   scanner nobody calls is a library).
 - **Deployment**: the manifests agree with the runtime — the key is in the
   gateway and never in the agent, the agent is keyless, the done-file handshake is on both
-  sides with one shared volume, every container drops all capabilities, and no literal key
-  is committed.
+  sides with one shared volume, every container drops all capabilities, the Pod does not
+  automount a service-account token, the opt-in NetworkPolicy selects that Pod and excludes
+  the cloud metadata address, no literal key is committed, and no deployment doc claims the
+  session record cannot be rewritten.
 - **Deployment state** (`scripts/check-deploy-state.sh`): every shipped manifest keeps
   the session record under `/state` and the workspace at `/work` (including the read-only
   ephemeral compose override), the state volume is declared where the host needs it, and the
@@ -128,15 +131,15 @@ sections below say what each suite covers, not how many lines it prints.
   `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
   line it happened; the chain continues across a gateway restart; `summary` totals match;
   CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
-- **115 console tests** (54 unit tests in the crate and 61 integration tests): the API's auth
+- **The console suite** (unit and integration tests): the API's auth
   split (data needs the token, the page shell does not, 401 before 404), id and static-path
   traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
   and quotas, and — with a stub container runtime — the launcher's argv: state and workspace
   mounts, `ORBIT_HOME=/state`, and no key in the agent's command line or environment.
-- **100 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
+- **The UI wire test** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
   `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
   poll, and a 401 returning to the token form.
-- Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
+- Plus the Rust integration tests (`cargo test --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
   has exactly one owner. These run in CI rather than in `make check`.

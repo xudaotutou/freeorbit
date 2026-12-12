@@ -2,9 +2,11 @@
 # The agent's session state must not live in the workspace the model can write.
 #
 # /work is mounted writable into the agent container, and every command the model runs can
-# change it; the session record (transcript, meta, logs) is exactly what must not be editable
-# from there. Both shipped manifests therefore keep ORBIT_HOME on a volume of its own at
-# /state, separate from the workspace at /work. This is the regression guard for that split:
+# change it; the session record (transcript, meta, logs) must survive losing /work. The split
+# is about losing the workspace, not about making the record tamper-proof — the session shares
+# orbitd's uid (docs/limitations.md). Both shipped manifests therefore keep ORBIT_HOME on a
+# volume of its own at /state, separate from the workspace at /work. This is the regression
+# guard for that split:
 # it fails if ORBIT_HOME moves back under /work, or if the /state mount or the workspace
 # mount disappears.
 #

@@ -11,7 +11,8 @@
         │     │   image: freeorbit:dev (shipped) or freeorbit:toolbox (jj, ADR 0007)
         │     ├── orbitd (Rust, static musl, 13.0 MB)          ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
-        │     │     one session per process; several sessions are several containers
+        │     │     one root session per process; a session tree lives in it
+        │     │     several tasks are several containers
         │     │     holds: processes, disk, sockets, budget — and no credential
         │     │     each `bash -lc` runs in its own user+PID namespace (ADR 0004)
         │     │
@@ -140,7 +141,7 @@ which is the measurement ADR 0001 rests on. It is not in the image.
 
 ## The control plane: three doors, one data model
 
-The runtime has no interface of its own. `orbitd` runs one session and writes it to disk;
+The runtime has no interface of its own. `orbitd` runs one root session and writes it to disk;
 everything that *drives* a session reads that directory and adds the one thing a file cannot:
 a way to talk back. There are three such doors, and they differ only in what they need to exist.
 
@@ -315,7 +316,7 @@ no plugin market, no per-harness digest pin yet, no fuel.
 ## How a step flows
 
 ```
-orbitd run "task"                      ← one process, one session, one Store
+orbitd run "task"                      ← one process, one root session, one Store
   ├─ one Store<HostState> + one component instance
   ├─ takes an exclusive lock on the session directory
   ├─ binds the seven imports and calls the guest's run(task)
@@ -360,15 +361,18 @@ The async ABI buys exactly one thing: **many component instances can be parked a
 bounded thread pool**. Nothing else in the runtime needs it — every import would behave the
 same as a synchronous call, because the guest has nothing else to do while it waits.
 
-That one thing matters for where this is going: **a model that spawns sub-agents**. Each
+That one thing matters because a model can spawn sub-agents. Each
 sub-agent is another instance with its own store; a thread per sub-agent would cap parallelism
 at the thread count and cost a stack each. On the async ABI they are fibers — measured in
 `host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
 thread count unchanged.
 
-What the shipped CLI does *not* do today is use it: `orbitd run` is one session per process
-by design, because how many sessions run at once belongs to the operator, not the runtime.
-So for a `orbitd run` invocation the async ABI is a cost paid ahead of the capability:
+What the shipped CLI does *not* do today is use it for concurrent root sessions: `orbitd run`
+is one root session per process by design, because how many independent tasks run at once
+belongs to the operator (more containers), not the runtime. The instances that do use it are
+sub-agents: a session tree's children are fibers parked on its driver thread, so a sub-agent
+costs a store and a fiber, not a thread. For a root session that never delegates, the async ABI
+is a cost paid ahead of the capability:
 
 | | sync ABI | async ABI (now) |
 |---|---|---|

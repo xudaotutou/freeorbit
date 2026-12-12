@@ -30,8 +30,8 @@ services:
       ORBIT_API_TAGS: ${ORBIT_API_TAGS:-}
       ORBIT_ANTHROPIC_VERSION: ${ORBIT_ANTHROPIC_VERSION:-2023-06-01}
       ORBIT_GATEWAY_LISTEN: 127.0.0.1:18990
-      # The authoritative usage ledger: written by the gateway, unreadable and unwritable
-      # from the agent's container, so a session cannot rewrite what it spent.
+      # The authoritative usage ledger: written by the gateway, on a volume the agent's
+      # container never mounts, so what a session spent is the gateway's record, not its own.
       ORBIT_AUDIT_FILE: /audit/usage.jsonl
       # External tools (MCP Phase 1). One ORBIT_MCP_<SERVER>_URL per catalog server, and its
       # credential as ORBIT_MCP_<SERVER>_KEY or ORBIT_MCP_<SERVER>_KEY_FILE. <SERVER> is the
@@ -79,7 +79,8 @@ services:
       ORBIT_MODEL: ${ORBIT_MODEL:-gpt-4o-mini}
       ORBIT_API_STYLE: ${ORBIT_API_STYLE:-openai}
       # Session state lives on its own volume, not in the workspace the model writes: the
-      # record stays when the workspace is deleted, and the model cannot edit it.
+      # record stays when the workspace is deleted; it is the host's word, not proof against
+      # a hostile model (docs/limitations.md).
       ORBIT_HOME: /state
       ORBIT_WORKDIR: /work
       # Optional read-only skills. Point SKILLS_DIR at a host directory of SKILL.md files;

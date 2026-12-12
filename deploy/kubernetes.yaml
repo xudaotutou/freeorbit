@@ -35,6 +35,9 @@ metadata:
     app: freeorbit
 spec:
   restartPolicy: Never
+  # No API credential is needed inside the session, and the default token would be a
+  # long-lived credential readable by the model's commands.
+  automountServiceAccountToken: false
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
@@ -66,8 +69,8 @@ spec:
         # without that handshake a one-shot Pod would never reach Succeeded.
         - name: ORBIT_GATEWAY_EXIT_FILE
           value: "/session/agent.done"
-        # The authoritative usage ledger. Written here, never readable by the agent's
-        # container, so a session cannot rewrite what it spent.
+        # The authoritative usage ledger. Written here, on a volume the agent's container
+        # never mounts, so what a session spent is the gateway's record, not its own.
         - name: ORBIT_AUDIT_FILE
           value: "/audit/usage.jsonl"
         # External tools (MCP Phase 1). The catalog's server names (github -> GITHUB) key
@@ -110,8 +113,9 @@ spec:
           value: "openai"
         - name: ORBIT_MODEL
           value: "gpt-4o-mini"
-        # Session state, separate from the workspace: the model's commands write /work but
-        # cannot rewrite their own record, and losing the workspace keeps the record.
+        # Session state, separate from the workspace: losing /work keeps the record. The
+        # record is the host's word; a model that edits it is visible in the chain, not
+        # prevented (docs/limitations.md).
         - name: ORBIT_HOME
           value: "/state"
         - name: ORBIT_WORKDIR
@@ -163,8 +167,9 @@ spec:
     # Swap emptyDir for a PersistentVolumeClaim to keep the workspace after the Pod is gone.
     - name: workspace
       emptyDir: {}
-    # The session's own record, on a volume of its own so the model's commands cannot
-    # rewrite it. emptyDir is deliberate: a session is one Pod, so its record needs no life
+    # The session's own record, on a volume of its own so losing the workspace does not
+    # lose it. The session shares the uid, so the chain shows an edit; it does not prevent
+    # one. emptyDir is deliberate: a session is one Pod, so its record needs no life
     # beyond it, and moving a session to another node is `orbitd ship` / `orbitd adopt`
     # (a verified bundle), not a shared filesystem. Swap in a PVC instead only if records
     # must outlive the Pod on this cluster.

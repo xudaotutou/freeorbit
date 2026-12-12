@@ -47,7 +47,8 @@ RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/
     /usr/local/bin/orbitd-audit /usr/local/bin/orbit-entrypoint
 
 # Session state lives outside the workspace: a container can be thrown away and its
-# sessions still read, and a model that wrecks /work cannot rewrite its own record.
+# sessions still read; a model that wrecks /work does not take the record with it. The
+# chain shows an edit, not who made it (docs/limitations.md).
 ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
     ORBIT_HOME=/state \
     ORBIT_WORKDIR=/work

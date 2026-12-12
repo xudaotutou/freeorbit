@@ -43,8 +43,9 @@ layers can plug into.
   harnesses with their own UX, and the bench compares several of them on one model rather
   than claiming this repository is a better terminal agent. FreeOrbit is the layer *below*
   that question: which process, which capabilities, whose credential, which record.
-- **Not a scheduler and not a multi-tenant service.** One runtime, one session per process;
-  the console starts sessions but does not supervise or multiplex them.
+- **Not a scheduler and not a multi-tenant service.** One runtime, one root session per
+  process, one human task per container; the console starts sessions but does not supervise or
+  multiplex them.
 
 ## The difference we can defend
 
@@ -77,8 +78,9 @@ Honest limits of that position: it is an architectural claim about where the cho
 not a measured result. In the v0.16.0 tree a session loads one pinned component plus an optional named set, and the host
 only knows the loops it was configured with; a deployment that offers several is a
 configuration question, not a benchmark of one. The invariant list above is what the runtime
-enforces today, whichever brain is loaded, and a shared budget across a session tree is still
-on the roadmap ([roadmap](roadmap.md)).
+enforces today, whichever brain is loaded. The tree's spend ceiling shipped in v0.16; what
+remains on the roadmap is credential issuance, the gateway's economic backstop, and
+tamper-evident exec records ([roadmap](roadmap.md)).
 
 ## What we are not claiming
 

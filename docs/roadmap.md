@@ -159,13 +159,13 @@ the phase plan if one fires.
 ## What is next
 
 The first three are the security stack of [ADR 0005](adr/0005-security-posture.md) in the order it
-argues for: economic authority, credential issuance, then visibility. The runtime-side features
-follow them.
+argues for: economic authority at the gateway, credential issuance, then visibility. The
+runtime-side features follow them.
 
-1. **A shared budget across a session tree.** Each sub-agent currently bills its own counters
-   against the same ceiling, so N children can each spend the full budget. A shared
-   `Arc<AtomicU64>` across the tree is the missing accounting, and the driver already exists to
-   carry it: this is the "economic authority" copy problem, not bookkeeping.
+1. **What the gateway may refuse.** It is an unauthenticated loopback server in the agent's
+   network namespace, so a command can spend through it outside the host's tree budget (the
+   ledger still records it). An authenticated channel is hard when both share a uid; a
+   gateway-side spend ceiling is the cheap backstop. Decide before calling the economics done.
 2. **Credential issuance, as a platform capability.** Short-lived, per-repository tokens
    (GitHub App installation tokens, OIDC → STS) are what makes "no long-lived key in the
    workspace" true by construction. The runtime should not grow an issuer: it should accept what
@@ -179,10 +179,11 @@ follow them.
    `unshare -n` is denied inside the container (measured). The two honest options are a second,
    network-less executor container — ~100 ms per command as an RPC (measured), with a layer
    between the model and its machine — or a microVM platform that supplies per-sandbox egress.
-   On Kubernetes there is a cheaper first step that has not been taken: the session Pod has
-   unrestricted egress today and no `NetworkPolicy`, so it can reach cluster services and, on a
-   cloud, the node metadata service. It is not written yet partly because the enforcement is the
-   CNI's — `kind`'s default does not enforce one — so it needs a test cluster that does.
+   On Kubernetes there is a cheaper first step: the session Pod has unrestricted egress by
+   default and no NetworkPolicy is applied, so it can reach cluster services and, on a
+   cloud, the node metadata service. `deploy/networkpolicy.yaml` is the opt-in first step now —
+   a Pod-level step a person applies — but enforcement is the CNI's (`kind`'s default does not
+   enforce one) and it is untested on a cluster that enforces one.
 5. **Streaming, if it ever earns its keep.** The capability it was meant to deliver — reacting to
    output *while* a command runs — is now `stop_on`: the host watches the output and kills the
    group on a match, measured at 0.6 s for a command that would otherwise run 10 s. A real WIT
@@ -202,8 +203,9 @@ follow them.
 - **An approval step inside the loop.** It would make the harness decide, which is the one thing
   Freehand's design refuses. The gate belongs in the environment: no credential, no route, a
   workspace that can be thrown away, deployment files reviewed by a person.
-- **A scheduler.** One process, one session; several sessions are several processes or
-  containers. The console's `Launcher` starts them; the runtime still does not schedule them.
+- **A scheduler.** One root session per process; one human task per container; several tasks
+  are several containers. The console's `Launcher` starts them; the runtime still does not
+  schedule them.
 - **A credential issuer in the runtime.** Minting tokens is a platform property; the runtime
   consumes what it is given.
 - **A memory compactor.** The model owns its memory; deleting stale context is its decision.

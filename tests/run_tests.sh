@@ -21,7 +21,7 @@ check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]
 k() { "$ORBIT" kernel "$@"; }
 step() { k step "$1" "$2" "$3" "$4"; }
 
-# ---- the kernel is a component that imports only WASI --------------------------------
+# ---- the kernel is a component that imports nothing (pure) ---------------------------
 if command -v wasm-tools >/dev/null 2>&1; then
   wit=$(wasm-tools component wit "$KERNEL")
   case $wit in
@@ -35,7 +35,7 @@ if command -v wasm-tools >/dev/null 2>&1; then
   case $wit in
     *'import '*)
       case $(printf '%s' "$wit" | sed -n 's/^  import \(.*\);/\1/p' | grep -v '^wasi:' | head -1) in
-        '') ok "the component imports WASI only" ;;
+        '') ok "the component imports no non-WASI interface" ;;
         *) bad "the component imports a non-WASI interface" ;;
       esac
       ;;

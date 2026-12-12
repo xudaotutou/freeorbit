@@ -7,7 +7,7 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.16.0` (tag `v0.16.0`): the harness set — one loop in one library, two policy components, a tree-wide budget, and the model choosing the harness when it delegates |
-| checks | **811** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
+| checks | **817** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | `ghcr.io/xudaotutou/freeorbit:0.16.0` — Alpine + static `orbitd`, gateway, `orbit-mcp`, `orbitd-audit` + both harness components (200 KB and 201 KB) |
 | licence | Apache-2.0 |
@@ -26,10 +26,11 @@ FreeOrbit turns that into an architecture:
 - the model's commands are ordinary `bash -lc` in a hardened rootless container;
 - the provider key lives in a gateway sidecar, outside what those commands can read.
 
-There is one runtime. `orbitd` runs exactly one session per process — several tasks are
-several processes (or containers), never a built-in scheduler. Parallelism *inside* a task is
-the model's business, and the runtime gives it a primitive for that: a task handle, a tree-wide
-budget, and a named loop to delegate to.
+There is one runtime. A human task is one container; inside it `orbitd` runs one root session,
+and a session tree (sub-agents) lives in that process. Several tasks are several containers,
+never a built-in scheduler. Parallelism *inside* a task is the model's business, and the
+runtime gives it a primitive for that: a task handle, a tree-wide budget, and a named loop to
+delegate to.
 
 What it refuses on purpose: a scheduler, per-command policy or approval, fixed command
 timeouts, a compactor that edits the model's memory, and a plugin API or marketplace for loops
@@ -47,7 +48,8 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
         │     │   image: freeorbit:dev, or freeorbit:toolbox for a session that needs jj
         │     ├── orbitd  (Rust, static musl, 13.0 MB)                 ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
-        │     │     one session per process; several sessions are several containers
+        │     │     one root session per process; a session tree lives in it
+        │     │     several tasks are several containers
         │     │     each command runs in its own user+PID namespace (ADR 0004)
         │     ├── orbit-agent.component.wasm       (MoonBit, 200 KB)   ← boundary 3: logic host
         │     │     the `minimal` harness: the loop with no extra policy
@@ -95,7 +97,7 @@ export ORBIT_HARNESSES="plan=$PWD/dist/orbit-harness-plan.component.wasm"
 - **The choice is evidence.** The session record carries `harness` and the component's digest,
   `log/tasks/index.jsonl` records which harness ran each subtask, `orbitd doctor` lists the set,
   and the console shows the loop on the session and on every delegated subtask.
-- **The root's loop is still the operator's.** `orbitd run` starts one session with one
+- **The root's loop is still the operator's.** `orbitd run` starts one root session with one
   component; delegation is where the model takes over.
 
 It is not a plugin market and not a hot swap: the set is files the operator names at launch, a
@@ -149,10 +151,10 @@ docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 
 What you get: the session's summary on stdout, its exit code, and everything it wrote in
 `workspace/`. The session itself is **not** there: it lives in a separate `orbit-state`
-volume (`/state/sessions/<id>/`), so throwing the workspace away does not throw away the
-record of what happened — and a model that wrecks its own directory still cannot rewrite
-that record. Already have an image? Skip the first command and set
-`FREEORBIT_IMAGE=your/tag`.
+volume (`/state/sessions/<id>/`), and that record survives losing the workspace. It is the
+host's word, not proof against a hostile model — the chain makes an edit visible, it does not
+prevent one ([limitations](docs/limitations.md), [audit](docs/audit.md)). Already have an
+image? Skip the first command and set `FREEORBIT_IMAGE=your/tag`.
 
 Two containers, one network namespace: the **agent** runs the model loop and the model's
 `bash -lc` commands with no credential and no capabilities; the **gateway** holds the key
@@ -186,7 +188,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 811 checks, no key, no network, no container (~1 min)
+make check                                   # 817 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -248,7 +250,7 @@ A short list; each line names the document that argues it.
   `orbitd-audit verify` recomputes both from raw bytes ([audit](docs/audit.md)).
 - **Two deployment files and an image** — Compose and a Kubernetes Pod over the same pair of
   containers; the image ships both components ([deploying](docs/deploy.md)).
-- **Measured, not asserted** — 811 offline shell checks and 215 Rust tests in `make check`, a
+- **Measured, not asserted** — 817 offline shell checks and 215 Rust tests in `make check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -275,7 +277,7 @@ A short list; each line names the document that argues it.
 | [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
-| [Verification](docs/verification.md) | exactly what the 811 checks cover |
+| [Verification](docs/verification.md) | exactly what the 817 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**

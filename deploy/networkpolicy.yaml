@@ -1,0 +1,67 @@
+# FreeOrbit on Kubernetes: an OPT-IN egress policy for the session Pod.
+#
+# This file is deliberately NOT part of deploy/kubernetes.yaml: that manifest must stay
+# valid for `podman play kube`, which does not apply NetworkPolicy (and has no cluster
+# network to police). Apply this separately on a real cluster:
+#
+#   kubectl apply -f deploy/networkpolicy.yaml
+#
+# The Pod's job is deliberate: it runs the model's `bash -lc` commands. This policy keeps
+# the agent container's network from reaching anything but DNS and public addresses, so a
+# command cannot talk to cluster-internal services or to the cloud metadata service
+# (169.254.169.254), which would hand it node credentials. The provider endpoint is public,
+# so the run's model calls still work; the gateway lives in the same Pod, on loopback,
+# which a NetworkPolicy does not govern.
+#
+# Two things it does not decide:
+#   - Enforcement is the CNI's. A cluster whose plugin does not implement NetworkPolicy
+#     accepts this object and enforces nothing; check your CNI before relying on it.
+#   - If your model endpoint is on a private network (an internal gateway, a VPN range, a
+#     cloud private endpoint), add its CIDR to the `except` list below, or the session
+#     loses its provider. Private cluster ranges are excluded on purpose; a public
+#     endpoint needs no change.
+#
+# Not tested here on a cluster with an enforcing CNI: it is a manifest to apply and
+# verify, not a property this repository can claim.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: freeorbit-session
+  labels:
+    app: freeorbit
+spec:
+  # The Pod's own label (metadata.labels.app in deploy/kubernetes.yaml).
+  podSelector:
+    matchLabels:
+      app: freeorbit
+  policyTypes:
+    - Ingress
+    - Egress
+  # No ingress: the session accepts no inbound connections. The gateway is reached on
+  # loopback inside the same Pod, not over the cluster network.
+  ingress: []
+  egress:
+    # 1. DNS, to wherever the cluster's resolver lives. Without this, no name resolves.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. Public IPv4: any address except the cloud metadata service and the private
+    #    ranges, which is what covers cluster-internal services and node-local endpoints.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32   # cloud instance metadata (credentials)
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+    # 3. Public IPv6, likewise excluding unique-local and link-local addresses.
+    - to:
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fc00::/7
+              - fe80::/10
