@@ -5,7 +5,7 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.14.0` (tag `v0.14.0`): the browser can start and stop sessions, and the full-screen TUI is gone — the terminal door is `watch`/`say`/`stop` |
+| version | `0.15.0` (tag `v0.15.0`): commands run in their own PID namespace, a jj toolbox that is the shipped image plus Jujutsu, Apache-2.0, and docs that match |
 | checks | **734** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 12.2 MB compressed, 28.2 MB on disk (Alpine + four static binaries + a 196 KB component) |

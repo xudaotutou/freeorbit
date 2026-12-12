@@ -98,7 +98,7 @@ credential issuance, then visibility — with the runtime-side features after th
    lifecycle and budget work above comes first. The runtime still does not grow a scheduler for
    it.
 7. **Keep the image job honest**: it is manual/`v*`-only by design, and it now runs on a tag —
-   green on `v0.14.0` (musl build, `version`, `doctor`, an offline session, and the gateway
+   green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
 
