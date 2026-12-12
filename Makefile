@@ -17,6 +17,10 @@ AGENT_CORE := $(DIST)/orbit-agent.core.wasm
 AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
+# The `plan` harness: same world, different entry package, so a second component.
+PLAN_CORE := $(DIST)/orbit-harness-plan.core.wasm
+PLAN_COMPONENT := $(DIST)/orbit-harness-plan.component.wasm
+PLAN_WASM := kernel/_build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
 
 .PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened
 
@@ -34,6 +38,9 @@ kernel:
 	$(WASMTOOLS) component embed $(AGENT_WIT) $(AGENT_WASM) --encoding utf16 --output $(AGENT_CORE)
 	$(WASMTOOLS) component new $(AGENT_CORE) --output $(AGENT_COMPONENT)
 	@printf 'built %s (%s bytes)\n' "$(AGENT_COMPONENT)" "$$(wc -c < $(AGENT_COMPONENT) | tr -d ' ')"
+	$(WASMTOOLS) component embed $(AGENT_WIT) $(PLAN_WASM) --encoding utf16 --output $(PLAN_CORE)
+	$(WASMTOOLS) component new $(PLAN_CORE) --output $(PLAN_COMPONENT)
+	@printf 'built %s (%s bytes)\n' "$(PLAN_COMPONENT)" "$$(wc -c < $(PLAN_COMPONENT) | tr -d ' ')"
 
 # Regenerate the typed bindings after editing kernel/wit/world.wit.
 bindings:
@@ -41,6 +48,8 @@ bindings:
 		--ignore-module-file --project-name freeorbit/kernel
 	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
 		--ignore-module-file --project-name freeorbit/kernel --gen-dir gen-agent
+	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
+		--ignore-module-file --project-name freeorbit/kernel --gen-dir gen-agent-plan
 	@sh scripts/gen-abi-shim.sh
 
 # The fast local loop: build both components and run every offline check. No container,

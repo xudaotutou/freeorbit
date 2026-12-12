@@ -277,6 +277,30 @@ Type safety protects the harness boundary: model bytes are never spliced into th
 command, and the host never parses model text. It does not — and cannot — make the model's
 own commands safe. Containment is the container's job.
 
+### Harnesses: one loop, a policy per component
+
+The loop is one implementation (`kernel/loop/`); a **harness** is a thin entry package that
+gives it a policy and a component of its own. Two ship today: `minimal` (no extra policy,
+what a run loads unless told otherwise) and `plan` (asks for a short numbered plan first and
+re-states its position every third turn).
+
+Which harness approaches a subtask is the **model's** decision, made when it delegates:
+
+- the operator loads a named set: `ORBIT_HARNESSES="plan=dist/orbit-harness-plan.component.wasm"`;
+- `tasks.spawn(kind = agent)` carries `harness` and **must** name one of them — a missing or
+  unknown name is a refused turn that lists the set, and a `shell` task may not name one;
+- `config.current().harnesses` gives the model the names and one-line hints, which the shared
+  prompt renders as a capability notice;
+- the host loads each component with the **same linker**, so a harness has the same seven
+  imports and no WASI; the tree budget, the credential boundary and the ledger are runtime
+  properties that no choice of loop can change;
+- `log/tasks/index.jsonl` records which harness ran which subtask.
+
+The root session's harness is the component the run was started with (`minimal`). Each level
+chooses for the next; the rule is recursive and every edge is recorded. [ADR
+0008](adr/0008-harness-selection.md) records what this deliberately does not do: no hot swap,
+no plugin market, no per-harness digest pin yet, no fuel.
+
 ## How a step flows
 
 ```

@@ -1,0 +1,4 @@
+import {
+  "freeorbit/kernel/loop" @loop,
+  "freeorbit/kernel/async-core" @async-core,
+}

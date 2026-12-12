@@ -1,0 +1,17 @@
+import {
+  "freeorbit/kernel/gen-agent-plan/interface/freeorbit/agent/agent" @agent,
+}
+
+warnings = "-44"
+supported_targets = "wasm"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "wasm": {
+      "export-memory-name": "memory",
+      "heap-start-address": 16,
+    },
+  },
+)

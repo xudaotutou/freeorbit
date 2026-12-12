@@ -1832,6 +1832,11 @@ impl Runtime {
         })
     }
 
+    /// The harness names this run offers, in the order the operator listed them.
+    pub fn harness_names(&self) -> Vec<String> {
+        self.harnesses.iter().map(|h| h.name.clone()).collect()
+    }
+
     /// The model-facing prompt, from the component (no second artifact needed).
     pub async fn prompt(&self) -> Result<String> {
         let mut store = Store::new(

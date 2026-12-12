@@ -6,7 +6,7 @@ component, and a boundary stack that starts before the container.**
 | | |
 |---|---|
 | version | `0.15.1` (tag `v0.15.1`): a launch waits out a runtime binary that is momentarily open for writing instead of reporting it as unrunnable |
-| checks | **779** offline — no key, no network, no container (`make check`, ~1 min) |
+| checks | **785** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 12.2 MB compressed, 28.3 MB on disk (Alpine + four static binaries + a 196 KB component) |
 | licence | Apache-2.0 |
@@ -146,7 +146,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 779 checks, no key, no network, no container (~1 min)
+make check                                   # 785 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -179,6 +179,11 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
   behaviour. The filesystem and the network stay shared — [ADR 0004](docs/adr/0004-execution-boundary.md).
 - **One task lifecycle** — background commands and sub-agents share spawn/poll/wait/cancel;
   a task's outcome is recorded on disk and survives a restart.
+- **A harness the model picks when it delegates** — the loop lives in one place
+  (`kernel/loop/`), and each harness is a component over it. `ORBIT_HARNESSES` names the set
+  the operator loaded, `tasks.spawn(kind=agent)` must name one, and the ledger records which
+  harness ran which subtask. Every harness has the same seven imports, so choosing a loop
+  cannot buy a capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
 - **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
   honour `Retry-After`, typed error codes, context-window discovery.
 - **The credential gateway** — the key is not in the sandbox the model's commands run in.
@@ -229,7 +234,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of containers,
   both verified against podman ([deploying](docs/deploy.md)).
 
-**Measurement** — 779 offline shell checks and 207 Rust tests in one `make check`, plus a
+**Measurement** — 785 offline shell checks and 207 Rust tests in one `make check`, plus a
 benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -255,7 +260,7 @@ benchmark suite that measures the harness rather than the model.
 | [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
-| [Verification](docs/verification.md) | exactly what the 779 checks cover |
+| [Verification](docs/verification.md) | exactly what the 785 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 

@@ -71,6 +71,18 @@
   credential files, key material, tokens in `.git/config`, sockets) before a container starts,
   and `STRICT=1` refuses to start. It is a scanner: a secret it does not recognise, or a
   workspace mounted by something other than `container/run.sh`, is not covered.
+- **A harness is chosen at delegation time, and that is the only time it is chosen.** There
+  is no hot swap: a session keeps the loop it started with, and a subtask keeps the loop it
+  was delegated with. `ORBIT_HARNESSES` is a launch-time list of files — no registry, no
+  signature policy, no pull. Only `ORBIT_AGENT_SHA256` pins a component (the run's own); a
+  second harness is loaded without its own digest being pinned or recorded. And the claim
+  that model-chosen harnesses beat a fixed one is **not measured yet**: the machinery and the
+  two loops exist, the three-arm experiment (fixed minimal / fixed plan / chosen) is the next
+  step, not a result.
+- **`make bindings` output ordering is not stable.** wit-bindgen emits the same code in a
+  different order between runs, so regenerating churns `kernel/gen*` and `kernel/interface/`
+  with reorder-only diffs. Validate the component afterwards; do not read a reorder as a
+  semantic change.
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".

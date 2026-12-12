@@ -25,7 +25,7 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. (Per-suite counts live in docs/verification.md and
 # name their scope, e.g. "19 deployment checks"; this guard only matches the bare total.)
-EXPECTED_CHECKS=779
+EXPECTED_CHECKS=785
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM

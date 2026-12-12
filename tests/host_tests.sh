@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
 ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
 AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+PLAN=${ORBIT_PLAN_COMPONENT:-$ROOT/dist/orbit-harness-plan.component.wasm}
 KERNEL=${ORBIT_KERNEL:-$ROOT/tests/fixtures/orbit-kernel.component.wasm}
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
@@ -270,6 +271,55 @@ case $subhprompt in
   *'  - minimal: '*) ok "the prompt lists the harness the run offers" ;;
   *) bad "the prompt does not list the offered harness" ;;
 esac
+
+# ---- a second harness is a different loop, and the model picks it when it delegates ---
+# The point of the set is that a subtask can be approached differently from the parent, so
+# the run below delegates to the `plan` harness in the same session: a different component,
+# the same seven imports, its own record in the ledger.
+if [ -f "$PLAN" ]; then
+  workplan=$TMP/workplan && mkdir -p "$workplan"
+  cat > "$TMP/mockplan.txt" <<'MOCK'
+{"action":"task","op":"spawn","kind":"agent","spec":"plan work","harness":"plan"}
+{"action":"task","op":"spawn","kind":"agent","spec":"minimal work","harness":"minimal"}
+{"action":"task","op":"wait","id":1,"timeout_s":30}
+{"action":"task","op":"wait","id":2,"timeout_s":30}
+{"action":"done","summary":"both loops ran"}
+@key=plan work {"action":"exec","shell":"printf plan > which.txt","timeout_s":5}
+@key=plan work {"action":"done","summary":"the plan loop finished"}
+@key=minimal work {"action":"exec","shell":"printf minimal > which2.txt","timeout_s":5}
+@key=minimal work {"action":"done","summary":"the minimal loop finished"}
+MOCK
+  (cd "$workplan" && ORBIT_MOCK="$TMP/mockplan.txt" \
+    ORBIT_HARNESSES="plan=$PLAN" ORBIT_HOME="$workplan/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+    "$ORBITD" run --allow-subagents --session plan "use both loops" > /dev/null 2>&1)
+  planmeta=$(find "$workplan/.orbit/sessions/plan/agents" -name meta.json 2>/dev/null | sort | head -1)
+  minimalmeta=$(find "$workplan/.orbit/sessions/plan/agents" -name meta.json 2>/dev/null | sort | tail -1)
+  check "the plan child ran to done" "done" "$(jq -r .status "$planmeta")"
+  check "the minimal child ran to done" "done" "$(jq -r .status "$minimalmeta")"
+  planprompt=$(jq -r '.[] | select(.role == "system") | .content' \
+    "$(dirname "$planmeta")/transcript.json" 2>/dev/null)
+  case $planprompt in
+    *'You are running under the plan harness'*) ok "the plan child was given the plan policy" ;;
+    *) bad "the plan child's prompt does not describe the plan harness" ;;
+  esac
+  minimalprompt=$(jq -r '.[] | select(.role == "system") | .content' \
+    "$(dirname "$minimalmeta")/transcript.json" 2>/dev/null)
+  case $minimalprompt in
+    *'You are running under the plan harness'*) bad "the minimal child was given the plan policy" ;;
+    *) ok "the minimal child was not given the plan policy" ;;
+  esac
+  ledger="$workplan/.orbit/sessions/plan/log/tasks/index.jsonl"
+  check "the ledger records which harness ran the plan child" "plan" \
+    "$(jq -r 'select(.event == "start" and .kind == "agent") | .harness' "$ledger" | head -1)"
+  # the same binary, loading neither: only the run's own loop exists
+  oneprompt=$(cd "$workplan" && ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" prompt --allow-subagents 2>/dev/null)
+  case $oneprompt in
+    *'  - plan: '*) bad "the prompt lists a harness that was not loaded" ;;
+    *) ok "without ORBIT_HARNESSES only the run's own loop is offered" ;;
+  esac
+else
+  printf 'skip the plan harness: %s is missing (run make kernel)\n' "$PLAN"
+fi
 
 # ---- sub-agents: the model spawns another instance of itself ------------------------
 # Each sub-agent gets its own session directory and its own transcript; the model holds a

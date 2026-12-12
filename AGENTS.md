@@ -21,7 +21,7 @@ point at a file you can open. FreeOrbit v0.15.1, Apache-2.0 ([LICENSE](LICENSE),
 | path | what it is |
 |---|---|
 | `host/` | `orbitd`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `host/src/main.rs` and `host/src/cli.rs`; capability implementations in `host/src/agent_host.rs`; tasks/sub-agents in `host/src/tasks.rs`. |
-| `kernel/` | the MoonBit component: `agent/` the loop, `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
+| `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
 | `gateway/` | the credential gateway, MoonBit native (`gateway.mbtx`): holds the key, forwards HTTP, runs no command. [ADR 0003](docs/adr/0003-isolation-gateway.md). |
 | `session/` | `orbit-session`: the one Rust reader of a session directory. |
 | `console/` | `orbitd-console`: control-plane JSON API over that reader; no provider key; starts sessions through a `Launcher`. [ADR 0006](docs/adr/0006-console-control-plane.md). |
@@ -47,7 +47,7 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 |---|---|---|
 | `make check` | every offline shell suite + every crate's Rust tests | a previous `make host`; moon, wasm-tools, cargo, python3 |
 | `make host` | builds `orbitd` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
-| `make kernel` | MoonBit → core wasm → component (into `dist/`, fixture into `tests/fixtures/`) | moon, wasm-tools |
+| `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`dist/`, `tests/fixtures/`) | moon, wasm-tools |
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
 | `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
 | `make ui` / `make ui-check` | builds / type-checks the browser bundle | moon (JS target) |
@@ -67,8 +67,10 @@ The contract is `kernel/wit-agent/world.wit` (`kernel/wit/world.wit` for the pur
 fixture). Change it in this order:
 
 1. edit the WIT;
-2. `make bindings` — wit-bindgen regenerates `kernel/gen-agent/`, then
-   `scripts/gen-abi-shim.sh` re-applies the hand-written shim; `make kernel` builds the component;
+2. `make bindings` — wit-bindgen regenerates `kernel/gen-agent/` and
+   `kernel/gen-agent-plan/`, then `scripts/gen-abi-shim.sh` re-applies the hand-written
+   shims; `make kernel` builds both components. Its output ordering is not stable between
+   runs, so reorder-only churn in `kernel/gen*` is expected: validate, do not chase the diff;
 3. update the guest (`kernel/agent/agent.mbt`, `kernel/src/`);
 4. implement the host side in `host/src/`;
 5. extend the tests (`tests/host_tests.sh`, crate test modules) and run `make check`;
@@ -82,8 +84,10 @@ import is a security decision, not plumbing: the list and the docs change togeth
 
 ## Hard invariants — never break these
 
-- **Seven typed imports, no WASI in the agent component.** The deployment rests on the guest
-  being unable to spawn processes, open sockets or read the key.
+- **Seven typed imports, no WASI in every agent component.** The deployment rests on the guest
+  being unable to spawn processes, open sockets or read the key. A harness is a policy over
+  the same loop, never an extra capability: `host/` loads `ORBIT_HARNESSES` components with
+  the same linker, and `tasks.spawn(kind=agent)` must name one of them.
 - **One process = one session.** No scheduler, no session multiplexer, no global budget shared
   across processes. Parallelism inside a task is the model's business.
 - **The model owns `transcript.json`.** The host reads it fresh and writes back exactly what
