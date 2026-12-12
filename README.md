@@ -9,7 +9,7 @@ component, and a boundary stack that starts before the container.**
 | checks | **734** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 12.2 MB compressed, 28.2 MB on disk (Alpine + four static binaries + a 196 KB component) |
-| licence | MIT |
+| licence | Apache-2.0 |
 
 ## What it is
 
@@ -216,6 +216,10 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 
 ## Licence
 
-MIT, with one vendored exception: `kernel/async-core/` is MoonBit's async runtime, Apache-2.0,
-and keeps its own licence and headers ([why](kernel/async-core/README.md)). The component
-embeds that runtime; the host embeds wasmtime.
+Apache-2.0. `NOTICE` carries the attribution and the bundled third-party licences; the
+project's patent grant comes with the licence, which is why it was chosen over MIT.
+
+One vendored component keeps its own copy: `kernel/async-core/` is MoonBit's async runtime,
+Apache-2.0, and keeps its own licence and per-file headers ([why](kernel/async-core/README.md)).
+The component embeds that runtime; the host embeds wasmtime, Apache-2.0 with the LLVM
+exception. Both are compatible with the project licence, and both notices are in `NOTICE`.

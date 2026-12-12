@@ -1,0 +1,12 @@
+FreeOrbit
+Copyright 2026 FreeOrbit contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It bundles third-party software under its own licence, kept with the source:
+
+- kernel/async-core/ — MoonBit's async runtime, Apache License 2.0. The files keep their
+  original per-file headers and their own LICENSE (see kernel/async-core/LICENSE and
+  kernel/async-core/README.md).
+- wasmtime — embedded in the host binary, Apache License 2.0 with the LLVM exception
+  (see host/Cargo.lock for the exact version).

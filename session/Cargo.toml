@@ -3,7 +3,7 @@ name = "orbit-session"
 version = "0.1.0"
 edition = "2021"
 description = "Read a FreeOrbit session directory (meta, transcript, task ledger): the shared reader for the console API, `orbitd watch`/`say` and any future CLI"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "orbit_session"

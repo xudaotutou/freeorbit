@@ -3,7 +3,7 @@ name = "orbitd"
 version = "0.14.0"
 edition = "2021"
 description = "FreeOrbit host: embeds the MoonBit agent component and serves its imports"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "orbitd"

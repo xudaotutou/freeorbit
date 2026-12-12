@@ -3,7 +3,7 @@ name = "orbit-mcp"
 version = "0.1.0"
 edition = "2021"
 description = "FreeOrbit MCP client: discover external tools from the catalog and call them through the credential gateway"
-license = "MIT"
+license = "Apache-2.0"
 
 [[bin]]
 name = "orbit-mcp"

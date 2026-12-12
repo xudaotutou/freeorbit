@@ -1,6 +1,6 @@
 name = "freeorbit/ui"
 version = "0.1.0"
-license = "MIT"
+license = "Apache-2.0"
 description = "FreeOrbit console UI: luna.mbt rendering of a session timeline"
 import {
   "mizchi/luna@0.26.2",

@@ -3,7 +3,7 @@ name = "orbitd-console"
 version = "0.1.0"
 edition = "2021"
 description = "FreeOrbit console: a read-mostly HTTP API and static UI server over the shared session reader. Holds no provider credential."
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "orbit_console"
