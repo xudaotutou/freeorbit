@@ -9,11 +9,11 @@ binary only when you need one.
 
 ```bash
 make check        # build the components + every offline check (~1 min, no key, no network)
-make kernel       # MoonBit -> core wasm -> component (dist/ + tests/fixtures/)
+make kernel       # MoonBit -> core wasm -> both components + the kernel fixture
 make host         # orbitd for local work (glibc, fast iteration)
 make host-musl    # the static musl binary that ships
 make gateway      # the credential gateway, static (MoonBit native; needs gcc + ar)
-make bindings     # regenerate kernel/gen + kernel/gen-agent after editing the WIT
+make bindings     # regenerate kernel/gen, gen-agent and gen-agent-plan after editing the WIT
 
 make console-check # type-check the control-plane API: the inner loop, sub-second once warm
 make console      # the control-plane API, release with LTO (glibc, for local work)
@@ -24,7 +24,7 @@ make ui-check     # type-check the UI without building it
 make mcp          # orbit-mcp: the client the model runs for external tools
 make audit        # orbitd-audit: verify, summarize, seal a chained ledger
 
-make image        # Alpine image: static orbitd + gateway + mcp + audit + the component (28.3 MB)
+make image        # Alpine image: orbitd + gateway + mcp + audit + both components (28.5 MB)
 make image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (63 MB; needs `image`)
 make smoke-model  # one task against a real endpoint; skips unless ORBIT_API_KEY is set
 ```
@@ -41,16 +41,20 @@ model; `make run-hardened` does the same inside the two hardened containers.
 ```
 kernel/wit-agent/world.wit        the agent contract (imports + run/prompt/version)
 kernel/wit/world.wit              the pure kernel contract, for the test fixture
-kernel/agent/agent.mbt            the agent loop, in the guest (async)
+kernel/loop/loop.mbt              the agent loop, in the guest (async), parameterised by a Profile
+kernel/agent/agent.mbt             the `minimal` harness: an entry package over the loop
+kernel/harnesses/plan/plan.mbt     the `plan` harness: the same loop, a different policy
 kernel/src/protocol.mbt           typed action compilation and validation
 kernel/src/prompt.mbt             everything the model sees, ~450 words
-kernel/gen-agent/, kernel/gen/    wit-bindgen output (committed; make bindings re-applies)
+kernel/gen-agent/, kernel/gen-agent-plan/, kernel/gen/
+                                  wit-bindgen output (committed; make bindings re-applies)
 host/src/main.rs                  the CLI entry point
 host/src/cli.rs                   run / sessions / show / watch / say / stop / ship / adopt / doctor
 host/src/agent_host.rs            the imports: process, batch, stop_on, disk, HTTP, meter
 host/src/tasks.rs                 background tasks and sub-agents, one driver thread per tree
 host/src/llm.rs                   provider shapes, retries, error codes, context discovery
 host/src/exec_log.rs              the chained record of every command the host started
+host/src/budget.rs                one spend ceiling for a whole session tree
 host/src/reaper.rs                subreaper: adopt, sweep and reap what a command left behind
 host/src/workspace.rs             the disposable workspace: copy in, diff out
 host/src/kernel_host.rs           drives the kernel test fixture

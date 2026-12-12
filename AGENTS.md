@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI agents working here. This is a map, not the manual: every statement should
-point at a file you can open. FreeOrbit v0.15.1, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+point at a file you can open. FreeOrbit v0.16.0, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 
 ## What this is
 
@@ -29,7 +29,7 @@ point at a file you can open. FreeOrbit v0.15.1, Apache-2.0 ([LICENSE](LICENSE),
 | `mcp/`, `audit/` | `orbit-mcp` (JSON-RPC client through the gateway, no credential); `orbitd-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `deploy/`, `container/` | Compose/Kubernetes/ephemeral manifests; `Containerfile` (+`.toolbox`), `entry.sh`, hardened two-container `run.sh`. |
-| `tests/`, `bench/` | offline shell suites, mocks and fixtures; deterministic benchmark tasks (the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
+| `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`. |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
 | `dist/`, `tests/fixtures/` | build output (`make kernel`), git-ignored. |

@@ -146,7 +146,8 @@ Knobs, all environment variables on the `up` line:
 | `AGENT_MEMORY`, `AGENT_CPUS` | container ceilings | `1g`, `1` |
 | `FREEORBIT_IMAGE` | image tag to run | `freeorbit:dev` |
 | `STRICT` | `1` makes the workspace scan refuse to start | unset (warn) |
-| `ORBIT_AGENT_SHA256` | pin the component: a different file refuses to run | unset (accept) |
+| `ORBIT_AGENT_SHA256` | pin the run's own component: a different file refuses to run | unset (accept) |
+| `ORBIT_HARNESSES` | extra loops an agent task may name, `name=path` comma-separated; the image ships `plan` at `/opt/freeorbit/orbit-harness-plan.component.wasm` | unset (only the run's own loop) |
 
 `podman` instead of Docker: the file works through the Docker-compatible API, e.g.
 `DOCKER_HOST=unix:///run/podman/podman.sock docker compose -f deploy/compose.yaml up`
@@ -178,8 +179,8 @@ is exactly what the gateway arrangement needs.
 
 ```bash
 # 1. make the image reachable by the cluster
-docker tag freeorbit:dev registry.example.com/freeorbit:0.15.1
-docker push registry.example.com/freeorbit:0.15.1
+docker tag freeorbit:dev registry.example.com/freeorbit:0.16.0
+docker push registry.example.com/freeorbit:0.16.0
 #    or, with kind:
 #    kind load docker-image freeorbit:dev
 #    then edit both `image:` lines in deploy/kubernetes.yaml

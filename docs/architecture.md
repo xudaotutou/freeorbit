@@ -15,8 +15,10 @@
         │     │     holds: processes, disk, sockets, budget — and no credential
         │     │     each `bash -lc` runs in its own user+PID namespace (ADR 0004)
         │     │
-        │     └── orbit-agent.component.wasm (MoonBit, 196 KB) ← boundary 3: logic host
-        │           one warm instance per session, the agent brain
+        │     ├── orbit-agent.component.wasm (MoonBit, 200 KB) ← boundary 3: logic host
+        │     │     the `minimal` harness: one warm instance per session, the agent brain
+        │     └── orbit-harness-plan.component.wasm (MoonBit, 201 KB)
+        │           the `plan` harness: the same loop with a different policy
         │           import  executor  (execute, execute-many, execute-until: async)
         │                   control   (recv: async, the human's channel)
         │                   tasks     (spawn, poll, wait, cancel, all: async)
@@ -200,10 +202,10 @@ world orbit-agent {
                        // execute-many(list<command>) -> list<result<exec-result, string>>
     import tasks;      // spawn/poll/wait/cancel/all over background work:
                        //   kind=shell  -> a command, output to a log file
-                       //   kind=agent  -> another instance of this agent
+                       //   kind=agent  -> another instance, on the harness it names
     import memory;     // read() -> string / write(transcript) -> result<_, string>
     import llm;        // complete(messages) -> result<string, string>
-    import config;     // settings { max-turns, context-limit, max-cost-micros }
+    import config;     // settings { max-turns, context-limit, max-cost-micros, harnesses }
     import meter;      // usage { input, output, cached tokens, cost-micros }
     export agent;      // run(task), prompt(), version()
 }

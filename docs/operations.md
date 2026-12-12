@@ -105,8 +105,9 @@ process-isolation revision. Which mode is active is reported, not assumed;
 `ORBIT_ISOLATE_COMMANDS` is described under [Commands](#commands).
 
 The image is Alpine + three **statically linked** Rust binaries (`orbitd`, `orbit-mcp`,
-`orbitd-audit`) + the static MoonBit gateway + the component: **28.2 MB** on disk
-(12.2 MB compressed), and it runs as UID 1000 with no daemon inside. `orbitd` embeds
+`orbitd-audit`) + the static MoonBit gateway + both harness components: **28.5 MB** on disk
+(about 12.2 MB compressed; the size that ships is the size of the next tag's build), and it
+runs as UID 1000 with no daemon inside. `orbitd` embeds
 wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed shell
 driver); `git`, `curl`, `jq` and a MoonBit toolchain are absent too — the host uses `ureq`
 and `serde_json`, so this image stays free of version control. A task that wants version
@@ -134,8 +135,8 @@ about keeping data in:
 | class | flags | what it does | what it does not do |
 |---|---|---|---|
 | **availability** | `--memory`, `--cpus`, `--pids-limit`, tmpfs size | keeps the host up when a command misbehaves | does not stop exfiltration; a leak needs no memory |
-| **blast radius** | `ORBIT_MAX_TASKS` (8), `ORBIT_MAX_SUBAGENTS` (4), `ORBIT_MAX_SUBAGENT_DEPTH` (2) | bounds how many independent actors one session can create, and keeps it observable | does not share a budget between them |
-| **economic** | `ORBIT_MAX_COST`, `ORBIT_PRICE_*` | bounds what one session may spend | is per session: each sub-agent has its own ceiling (roadmap: shared budget) |
+| **blast radius** | `ORBIT_MAX_TASKS` (8), `ORBIT_MAX_SUBAGENTS` (4), `ORBIT_MAX_SUBAGENT_DEPTH` (2) | bounds how many independent actors one session can create, and keeps it observable | does not bound what they spend — the tree budget does |
+| **economic** | `ORBIT_MAX_COST`, `ORBIT_PRICE_*` | bounds what one **session tree** may spend: every agent in it charges one counter (`host/src/budget.rs`), and `meter.cost-micros` reports the tree's spend | does not price a call before it is made, so the tree can overshoot by at most one in-flight call per agent |
 
 The security properties come from the layers above these: no credential in the sandbox
 (the gateway), and a workspace with nothing secret in it (the scanner).
@@ -158,7 +159,10 @@ reach. That includes its environment: with `ORBIT_API_KEY` in it, one command �
 `env | grep ORBIT_API_KEY` — reads the key and, because the sandbox has network access,
 could send it anywhere. Dropping the variable is not a fix either: a process can read the
 environment of another process with the same uid through `/proc`, so the key has to leave
-the sandbox, not just its argv.
+the sandbox, not just its argv. Two things are true and worth stating separately: commands no
+longer inherit the key variables at all (`host/src/agent_host.rs::command_env` removes them,
+measured by `tests/capability_tests.sh`), and a same-uid process can still read `/proc` of the
+host — which is why the deployment form, not the runtime, is the boundary.
 
 So it does. `orbit-llm-gateway` is a second, small process that holds the key and shares
 only the agent's network namespace:
@@ -279,6 +283,43 @@ to the next node. A bundle carries a manifest with a sha256 per file, and `adopt
 bundle that does not match it. There is no scheduler or service discovery — several sessions
 are several processes, and that is stated plainly rather than implied.
 
+## Harnesses: what a run may load, and what it records
+
+A session tree runs one loop per agent, chosen by whoever delegated. The operator decides
+*which* loops exist, never which one is used:
+
+| variable | what it does | default |
+|---|---|---|
+| `ORBIT_AGENT_COMPONENT` | the component the run itself starts with | `dist/orbit-agent.component.wasm` |
+| `ORBIT_HARNESS_NAME` | the name that component is offered under | `minimal` |
+| `ORBIT_HARNESSES` | extra harnesses, `name=path` separated by commas | none |
+
+```bash
+# one run, two loops: the model may delegate a subtask to `plan`
+ORBIT_HARNESSES="plan=$PWD/dist/orbit-harness-plan.component.wasm" \
+  orbitd run --allow-subagents "migrate the config loader; split it if that helps"
+```
+
+A malformed list is a startup error, not a silently smaller set. `orbitd doctor` prints what a
+run offers and what it was started with:
+
+```
+component: dist/orbit-agent.component.wasm
+  sha256:  bdf3545a…
+harnesses: minimal, plan (default: minimal)
+```
+
+An `agent` task must name one of those names; a missing or unknown name is a refused turn that
+lists the set, and a `shell` task may not name one. The choice is recorded three times: the
+session's `meta.json` (`harness`, `component_sha256`), the task ledger
+(`log/tasks/index.jsonl`, one `harness` per delegated task), and the console's session detail
+(`harness` plus a `subtasks` array). Recorded is not pinned — only `ORBIT_AGENT_SHA256` pins the
+run's own component, and the set is a launch-time list of files, not a registry.
+
+The image ships both components (`/opt/freeorbit/orbit-agent.component.wasm` and
+`orbit-harness-plan.component.wasm`), so a container deployment opts in with
+`-e ORBIT_HARNESSES=plan=/opt/freeorbit/orbit-harness-plan.component.wasm`.
+
 ## Commands
 
 ```
@@ -316,7 +357,7 @@ manifests set it to `/state`), `ORBIT_WORKDIR`,
 `ORBIT_ISOLATE_COMMANDS`, `ORBIT_CTX_LIMIT`, `ORBIT_MAX_TURNS`, `ORBIT_PRICE_IN`,
 `ORBIT_PRICE_OUT`, `ORBIT_PRICE_CACHED`, `ORBIT_MAX_COST`, `ORBIT_MOCK`, `ORBIT_MOCK_USAGE`,
 `ORBIT_KERNEL`, `ORBIT_MAX_SUBAGENTS`, `ORBIT_MAX_SUBAGENT_DEPTH`, `ORBIT_SKILLS`,
-`ORBIT_AUDIT_FILE`, `ORBIT_HUMAN_DIR`.
+`ORBIT_AUDIT_FILE`, `ORBIT_HUMAN_DIR`, `ORBIT_HARNESSES`, `ORBIT_HARNESS_NAME`.
 
 `ORBIT_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it
 started: one chained line per command with the shell, its working directory, exit code and

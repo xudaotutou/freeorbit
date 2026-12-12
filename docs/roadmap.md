@@ -124,6 +124,28 @@ local history without adding tools to the image that ships
 ([ADR 0007](adr/0007-tools-and-verification.md)). The project licence moved to Apache-2.0, with a
 `NOTICE` that carries what is bundled.
 
+## v0.16.0 — the harness is a choice, and the budget is the tree's
+
+The loop became a library and a harness became a policy component over it (`kernel/loop/`,
+with `minimal` and `plan` shipping), so the operator loads a named set (`ORBIT_HARNESSES`) and
+the **model** picks one when it delegates: `tasks.spawn(kind=agent)` must name a harness, an
+unknown or missing name is a refused turn, and a shell task may not name one. Choosing a loop
+cannot buy a capability — every harness is loaded with the same linker and the same seven
+imports ([ADR 0008](adr/0008-harness-selection.md)). The choice is evidence, not a claim: the
+session record carries `harness` plus the component digest, the task ledger names the harness of
+every delegated task, `orbitd doctor` lists the set, and the console shows the loop on the
+session and on each subtask.
+
+The ceiling moved from the process to the tree: every agent under a session charges one counter
+(`host/src/budget.rs`), so a sub-agent can no longer spend a budget its parent already used, and
+`meter.cost-micros` reports what the tree has spent. A resumed session keeps what earlier runs
+spent. The same pass removed the provider credential variables from every command's environment.
+
+The experiment this exists for ships as a runner (`bench/harness-arms.sh`: minimal, plan, and
+model-chosen) and is honestly labelled unmeasured until it runs against a frontier model. Also
+new: `AGENTS.md` as the map an agent reads first, and `scripts/check-docs.sh` in `make check` so
+links, page indexing, ADR headers and the published check counts cannot rot silently.
+
 ## Settled: the command runs in the agent's container
 
 This one is not re-litigated: **the model's commands run in the agent's own container**

@@ -36,7 +36,7 @@
   work running, with a handle, a log and a deadline — but it means a model that backgrounds
   work with `&` will find it gone.
 - **`orbitd` is 13.0 MB of Rust** (static musl), the gateway is 2.7 MB of MoonBit (static, linking
-  OpenSSL for TLS), and the component is 196 KB because it
+  OpenSSL for TLS), and each component is about 200 KB because it
   ships MoonBit's async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
   session would want a log-structured format.

@@ -74,7 +74,7 @@ about *where the choice happens* and *what cannot change with it*, not about bei
 harness.
 
 Honest limits of that position: it is an architectural claim about where the choice belongs,
-not a measured result. In the v0.15.1 tree a session loads one pinned component, and the host
+not a measured result. In the v0.16.0 tree a session loads one pinned component plus an optional named set, and the host
 only knows the loops it was configured with; a deployment that offers several is a
 configuration question, not a benchmark of one. The invariant list above is what the runtime
 enforces today, whichever brain is loaded, and a shared budget across a session tree is still

@@ -33,6 +33,9 @@ RUN apk add --no-cache bash ca-certificates \
 COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
 COPY gateway/orbit-llm-gateway /usr/local/bin/orbit-llm-gateway
 COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
+# The second harness is optional: a run reaches it only when ORBIT_HARNESSES names it. It is
+# in the image so a deployment can opt in without building a second image.
+COPY dist/orbit-harness-plan.component.wasm /opt/freeorbit/orbit-harness-plan.component.wasm
 # The MCP client the model runs: it speaks loopback HTTP to the gateway and holds no
 # credential, so the key stays in the other container.
 COPY mcp/target/x86_64-unknown-linux-musl/release/orbit-mcp /usr/local/bin/orbit-mcp

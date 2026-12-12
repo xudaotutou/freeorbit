@@ -1,14 +1,15 @@
 # FreeOrbit
 
-A cloud-native, minimal agent runtime: **Freehand's philosophy, a MoonBit WebAssembly
-component, and a boundary stack that starts before the container.**
+A cloud-native, minimal agent runtime: **Freehand's philosophy, one loop as a MoonBit
+WebAssembly component, a harness the model picks per subtask, and a boundary stack that
+starts before the container.**
 
 | | |
 |---|---|
-| version | `0.15.1` (tag `v0.15.1`): a launch waits out a runtime binary that is momentarily open for writing instead of reporting it as unrunnable |
-| checks | **810** offline — no key, no network, no container (`make check`, ~1 min) |
+| version | `0.16.0` on `main` (next tag `v0.16.0`): the harness set — one loop in one library, two policy components, a tree-wide budget, and the model choosing the harness when it delegates |
+| checks | **810** offline shell checks and **215** Rust tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
-| image | 12.2 MB compressed, 28.3 MB on disk (Alpine + four static binaries + a 196 KB component) |
+| image | rebuilt on a tag; the source ships two components over one loop (200 KB and 201 KB) |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -17,17 +18,22 @@ Freehand showed that for frontier models the best harness is the one that decide
 FreeOrbit turns that into an architecture:
 
 - the agent loop, its memory policy and its time budget live **inside a MoonBit component**;
+- the loop exists **once**, as a library (`kernel/loop/`); a **harness** is a thin component that
+  gives it a policy, and which harness approaches a subtask is the **model's** decision at
+  delegation time — the runtime fixes only the boundary it may choose within;
 - a small Rust host supplies only what a component cannot have — a process, a disk, a socket —
-  and decides nothing about the task;
+  and decides nothing about the task, including which loop runs;
 - the model's commands are ordinary `bash -lc` in a hardened rootless container;
 - the provider key lives in a gateway sidecar, outside what those commands can read.
 
 There is one runtime. `orbitd` runs exactly one session per process — several tasks are
 several processes (or containers), never a built-in scheduler. Parallelism *inside* a task is
-the model's business, and the runtime gives it a primitive for that.
+the model's business, and the runtime gives it a primitive for that: a task handle, a tree-wide
+budget, and a named loop to delegate to.
 
 What it refuses on purpose: a scheduler, per-command policy or approval, fixed command
-timeouts, a compactor that edits the model's memory, and a plugin API for the loop.
+timeouts, a compactor that edits the model's memory, and a plugin API or marketplace for loops
+(the harness set is a launch-time list of files the operator names, not a distribution system).
 Approval is not in the loop: the gate for dangerous actions belongs in the environment
 (no credential, no route, a workspace nobody minds losing), not in the harness.
 
@@ -43,9 +49,11 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one session per process; several sessions are several containers
         │     │     each command runs in its own user+PID namespace (ADR 0004)
-        │     └── orbit-agent.component.wasm  (MoonBit, 196 KB)        ← boundary 3: logic host
-        │         the loop, its memory policy and its time budget
-        │         imports 7 typed capabilities, exports run/prompt/version
+        │     ├── orbit-agent.component.wasm       (MoonBit, 200 KB)   ← boundary 3: logic host
+        │     │     the `minimal` harness: the loop with no extra policy
+        │     │     imports 7 typed capabilities, exports run/prompt/version
+        │     └── orbit-harness-plan.component.wasm (MoonBit, 201 KB)
+        │           the `plan` harness: the same loop, a different policy
         │
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential
             orbit-llm-gateway (MoonBit, native, static, 2.7 MB)
@@ -56,12 +64,44 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
 |---|---|---|
 | container | keep damage inside | reason, schedule, decide |
 | `orbitd` | run commands, persist the transcript, call the model, meter spend | parse model text, choose strategy, hold the credential |
-| MoonBit component | loop, decide, remember, choose deadlines, fan out | spawn processes, open sockets, touch the disk |
+| MoonBit component | loop, decide, remember, choose deadlines, fan out, choose the next subtask's harness | spawn processes, open sockets, touch the disk |
 | gateway | hold the key, add the auth header, forward one request | run a command, read a file, retry |
 | the model's command | run, observe its own namespace, die with its process group | see `orbitd`, signal it, outlive its namespace |
 
 The full contract — all seven imports, what a turn's flow looks like, and what the toolchain
 actually allows — is in **[docs/architecture.md](docs/architecture.md)**.
+
+## Harnesses: the model picks the loop
+
+Freehand's finding is that a preset fixed *before* the model sees the task is a crutch for a
+weak model and a cage for a strong one. This runtime answers that one level up: the operator
+names a **set** of loops, and the model chooses one when it delegates.
+
+```bash
+# two loops available to this run; the run's own component is `minimal` by default
+export ORBIT_HARNESSES="plan=$PWD/dist/orbit-harness-plan.component.wasm"
+```
+
+```json
+{"action":"task","op":"spawn","kind":"agent","harness":"plan",
+ "spec":"split the migration into ordered steps, then do step one"}
+```
+
+- **Every delegation names a harness.** A missing or unknown name is a refused turn that lists
+  the set; a `shell` task may not name one. There is no silent default for an agent task.
+- **The choice cannot buy a capability.** Each harness is loaded with the same linker and has
+  the same seven imports, no WASI. The tree budget, the credential boundary and the ledger are
+  runtime properties, not properties of the loop.
+- **The choice is evidence.** The session record carries `harness` and the component's digest,
+  `log/tasks/index.jsonl` records which harness ran each subtask, `orbitd doctor` lists the set,
+  and the console shows the loop on the session and on every delegated subtask.
+- **The root's loop is still the operator's.** `orbitd run` starts one session with one
+  component; delegation is where the model takes over.
+
+It is not a plugin market and not a hot swap: the set is files the operator names at launch, a
+running session never changes loop, and a second harness is not yet pinned by its own digest —
+only recorded. [ADR 0008](docs/adr/0008-harness-selection.md) argues the decision and lists the
+revisit triggers.
 
 ## Three ways in
 
@@ -102,7 +142,7 @@ Three commands. Requirements: a container runtime with Compose (Docker Compose v
 [Development](docs/development.md) to build the image once.
 
 ```bash
-make image                                   # ~2 min: the Alpine image, 28.3 MB
+make image                                   # ~2 min: the Alpine image, both components inside
 export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
 docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
@@ -180,10 +220,15 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **One task lifecycle** — background commands and sub-agents share spawn/poll/wait/cancel;
   a task's outcome is recorded on disk and survives a restart.
 - **A harness the model picks when it delegates** — the loop lives in one place
-  (`kernel/loop/`), and each harness is a component over it. `ORBIT_HARNESSES` names the set
-  the operator loaded, `tasks.spawn(kind=agent)` must name one, and the ledger records which
-  harness ran which subtask. Every harness has the same seven imports, so choosing a loop
-  cannot buy a capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
+  (`kernel/loop/`), and each harness is a component over it (`minimal`, `plan`).
+  `ORBIT_HARNESSES` names the set, `tasks.spawn(kind=agent)` must name one, the ledger and the
+  session record say which loop ran what, and the console shows it. Every harness has the same
+  seven imports, so choosing a loop cannot buy a capability
+  ([ADR 0008](docs/adr/0008-harness-selection.md)).
+- **One spend ceiling per tree** — every agent in a session tree charges one counter
+  (`host/src/budget.rs`), so a sub-agent cannot spend a budget its parent already used, and
+  `meter.cost-micros` reports the tree's spend, not the agent's. A resumed session starts with
+  what earlier runs spent.
 - **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
   honour `Retry-After`, typed error codes, context-window discovery.
 - **The credential gateway** — the key is not in the sandbox the model's commands run in.
@@ -272,7 +317,8 @@ benchmark suite that measures the harness rather than the model.
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Positioning](docs/positioning.md) | the four-layer competition map, what FreeOrbit is not, and the difference it can defend |
 | [Roadmap](docs/roadmap.md) | what happened, release by release; what is next; what is refused |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification |
+| [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection |
 
 ## Licence
 
