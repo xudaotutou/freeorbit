@@ -5,7 +5,7 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.15.0` (tag `v0.15.0`): commands run in their own PID namespace, a jj toolbox that is the shipped image plus Jujutsu, Apache-2.0 |
+| version | `0.15.1` (tag `v0.15.1`): a launch waits out a runtime binary that is momentarily open for writing instead of reporting it as unrunnable |
 | checks | **734** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 12.2 MB compressed, 28.3 MB on disk (Alpine + four static binaries + a 196 KB component) |
@@ -229,7 +229,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of containers,
   both verified against podman ([deploying](docs/deploy.md)).
 
-**Measurement** — 734 offline shell checks and 206 Rust tests in one `make check`, plus a
+**Measurement** — 734 offline shell checks and 207 Rust tests in one `make check`, plus a
 benchmark suite that measures the harness rather than the model.
 
 ## Documentation

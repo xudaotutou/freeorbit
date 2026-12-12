@@ -580,6 +580,40 @@ fn local_start_without_a_key_file_fails_before_running_anything() {
     );
 }
 
+/// `ETXTBSY` is transient, and Linux produces it for reasons that have nothing to do with a
+/// test suite: `execve` refuses a file that any process holds open for writing, so an operator
+/// upgrading `podman` in place can hit it. Failing the launch is the wrong answer.
+///
+/// This reproduces the condition deterministically by holding the fake runtime open for writing
+/// longer than one attempt: without the retry the status is `Unknown` (the spawn failed), with it
+/// the launch comes out the other side.
+#[tokio::test]
+async fn a_runtime_that_is_being_written_is_waited_out_not_treated_as_missing() {
+    let fixture = Fixture::new("launcher-busy-binary");
+    let fake = FakePodman::install(&fixture);
+    fake.write_key();
+    fake.set_running(true);
+    let launcher = LocalLauncher::new(fake.settings(), fixture.home().to_path_buf());
+    let handle = handle_for_session("busy-check").expect("a valid handle");
+
+    // Linux refuses to exec a file that is open for writing anywhere — including here, in the
+    // process that is about to exec it.
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fake.command)
+        .expect("hold the fake runtime open for writing");
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+        drop(writer);
+    });
+
+    assert_eq!(
+        launcher.status(&handle).await.unwrap(),
+        SessionStatus::Running,
+        "a binary that is busy for a moment is waited out, not reported as unrunnable"
+    );
+}
+
 #[tokio::test]
 async fn status_parses_running_exited_and_unknown() {
     let fixture = Fixture::new("launcher-status");

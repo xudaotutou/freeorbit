@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 734 shell checks + 206 Rust tests, all offline
+make check   # 734 shell checks + 207 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action

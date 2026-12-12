@@ -224,6 +224,15 @@ The id is `{unix-seconds}-{6 lowercase hex}` when the caller does not supply one
 validated with `ids::validate_session_id` in both cases. Container names derive from it, so
 `podman ps --filter name=freeorbit-<id>` finds the pair.
 
+### When the runtime binary is busy
+
+Linux refuses to `exec` a file that any process holds open for writing (`ETXTBSY`),
+which happens when an operator upgrades `podman` or `kubectl` in place, and which the test suite
+reproduces under load (one test writes a fake runtime while another thread's `fork` still holds
+the write descriptor). A launch waits it out — six attempts, 10 ms apart — and only then reports
+the runtime as unrunnable. `console/tests/launcher.rs` holds the binary open for 35 ms to prove
+the wait, and fails if the retry is removed.
+
 ### Where the key goes
 
 The key is the gateway's, never the console's and never the agent's:

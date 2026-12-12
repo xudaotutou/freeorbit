@@ -83,6 +83,47 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+/// `ETXTBSY`: the binary is open for writing somewhere while we `exec` it.
+///
+/// Not hypothetical, and not test-only. Linux refuses `execve` on a file that any process holds
+/// open for writing, so an operator upgrading `podman` or `kubectl` in place can make one launch
+/// fail for no reason the console can act on. The suite reproduces it under load: one test
+/// writes its fake `kubectl` while another thread's `fork` has inherited that write descriptor,
+/// and until the child's own `exec` closes it (Rust opens files close-on-exec), an `exec` of the
+/// same inode fails.
+///
+/// Waiting a few milliseconds is the right response to a transient, self-clearing condition;
+/// failing the launch is not. Six attempts at 10 ms covers the window with room to spare and
+/// still gives up quickly on a genuinely broken binary.
+const BUSY_RETRIES: usize = 6;
+const BUSY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn is_executable_busy(error: &std::io::Error) -> bool {
+    // `ErrorKind::ExecutableFileBusy` is the name on this toolchain; the raw errno is kept as a
+    // fallback so the behaviour does not depend on when that variant was stabilised.
+    error.kind() == std::io::ErrorKind::ExecutableFileBusy || error.raw_os_error() == Some(26)
+}
+
+/// Spawn `command`, waiting out a transient `ETXTBSY` instead of failing the launch.
+///
+/// `Command` is a builder: after a failed spawn nothing was started, so retrying the same one is
+/// sound (args, env and the env-removals are still in it).
+async fn spawn_retrying(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+    let mut attempt = 0;
+    loop {
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(error) if is_executable_busy(&error) && attempt + 1 < BUSY_RETRIES => {
+                attempt += 1;
+                tokio::time::sleep(BUSY_DELAY).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+
+
 use crate::config::{LauncherBackend, LauncherSettings, PROVIDER_KEY_FILE_VAR};
 use crate::ids::validate_session_id;
 
@@ -527,13 +568,17 @@ impl LocalLauncher {
         // The console's own bearer token is not part of what a container runtime needs, and
         // the launched containers must never inherit it.
         command.env_remove("ORBIT_CONSOLE_TOKEN");
-        command.output().await.with_context(|| {
+        let child = spawn_retrying(&mut command).await.with_context(|| {
             format!(
                 "could not run {:?} (set ORBIT_LAUNCHER_CMD if the container runtime is not \
                  on PATH)",
                 self.settings.command
             )
-        })
+        })?;
+        child
+            .wait_with_output()
+            .await
+            .context("could not wait for the container runtime to finish")
     }
 
     /// Run the runtime and turn a non-zero exit into an error with its stderr attached.
@@ -730,7 +775,7 @@ impl K8sLauncher {
         command.env_remove("ORBIT_CONSOLE_TOKEN");
         // If writing the manifest fails, do not leave a half-fed `kubectl` behind.
         command.kill_on_drop(true);
-        let mut child = command.spawn().with_context(|| {
+        let mut child = spawn_retrying(&mut command).await.with_context(|| {
             format!(
                 "could not run {:?} (set ORBIT_LAUNCHER_CMD if kubectl is not on PATH)",
                 self.settings.command
