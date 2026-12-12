@@ -12,8 +12,9 @@ wit-bindgen 0.64.0, wasm-tools 1.264.0.
   MoonBit backends.
 - **A MoonBit guest can await an async import**, and a **Rust host can serve it without
   blocking** — verified end to end, with a real 20 ms suspension.
-- The async ABI is behind a **non-default** wasmtime feature (`component-model-async`) and
-  wasmtime's own docs call its support *"very incomplete"*. It is real, not production-hardened.
+- The async ABI depends on `component-model-async`, which has been a **default cargo feature
+  since wasmtime 48** (the embedder still enables it on the engine explicitly). wasmtime's own
+  docs call its support *"very incomplete"*. It is real, not production-hardened.
 
 ## What was measured
 

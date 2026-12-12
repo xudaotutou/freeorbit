@@ -52,7 +52,11 @@ const KEEP: usize = 16;
 /// Where agent tasks are instantiated from.
 pub struct Parts {
     pub engine: Engine,
-    pub component: Component,
+    /// The agent loops this run may load, by the name the model uses. `minimal` is always
+    /// present: it is the component the run was started with.
+    pub components: std::sync::Arc<std::collections::HashMap<String, Component>>,
+    /// The same set as the model sees, in order, so a sub-agent offers the same choices.
+    pub harnesses: Vec<crate::agent_host::AgentHarness>,
     pub linker: Linker<HostState>,
     /// One in-flight registry for the whole tree: a sub-agent's command must not look like a
     /// stray to its parent's reaper, which would kill it mid-run.
@@ -60,6 +64,9 @@ pub struct Parts {
     /// A sub-agent may start its own sub-agents only if the run allowed them; depth caps
     /// bound it further.
     pub allow_subagents: bool,
+    /// One spend ceiling for the whole tree. Every agent in it charges this counter, so a
+    /// child cannot spend a budget its parent has already used (see `crate::budget`).
+    pub budget: std::sync::Arc<crate::budget::TreeBudget>,
 }
 
 struct Entry {
@@ -78,6 +85,8 @@ struct Entry {
     /// This task's own process groups (plus the tree's, for stray detection).
     inflight: Inflight,
     depth: u32,
+    /// Which agent loop runs it; empty for a shell task.
+    harness: String,
 }
 
 struct Table {
@@ -89,6 +98,7 @@ struct AgentJob {
     id: u32,
     task: String,
     session: String,
+    harness: String,
     workdir: Option<String>,
     parent_workdir: PathBuf,
     depth: u32,
@@ -162,6 +172,7 @@ impl Tasks {
                             killed: Arc::new(AtomicBool::new(true)),
                             inflight: self.parts.inflight.child_of(),
                             depth: 0,
+                            harness: value["harness"].as_str().unwrap_or("").to_string(),
                         },
                     );
                 }
@@ -181,6 +192,7 @@ impl Tasks {
                                     killed: Arc::new(AtomicBool::new(true)),
                                     inflight: self.parts.inflight.child_of(),
                                     depth: 0,
+                                    harness: value["harness"].as_str().unwrap_or("").to_string(),
                                 },
                             );
                         }
@@ -248,13 +260,19 @@ impl Tasks {
         let _ = writeln!(file, "{value}");
     }
 
-    fn record_start(&self, id: u32, kind: &abi::TaskKind, at: &str) {
-        self.record(serde_json::json!({
+    fn record_start(&self, id: u32, kind: &abi::TaskKind, at: &str, harness: &str) {
+        let mut value = serde_json::json!({
             "id": id,
             "event": "start",
             "kind": kind_str(kind),
             "at": at,
-        }));
+        });
+        if !harness.is_empty() {
+            if let serde_json::Value::Object(fields) = &mut value {
+                fields.insert("harness".to_string(), serde_json::json!(harness));
+            }
+        }
+        self.record(value);
     }
 
     fn record_end(&self, id: u32, kind: &abi::TaskKind, at: &str, state: &abi::TaskState) {
@@ -367,9 +385,10 @@ impl Tasks {
                 killed: killed.clone(),
                 inflight,
                 depth: 0,
+                harness: String::new(),
             },
         );
-        self.record_start(id, &abi::TaskKind::Shell, &at);
+        self.record_start(id, &abi::TaskKind::Shell, &at, "");
 
         let guard = FinishGuard::new(tasks, id, killed, None);
         let runner = tokio::spawn(async move {
@@ -412,7 +431,19 @@ impl Tasks {
         parent_depth: u32,
         parent_workdir: PathBuf,
         session_id: String,
+        harness: String,
     ) -> Result<abi::Task, String> {
+        if harness.is_empty() {
+            return Err("an agent task needs a harness".to_string());
+        }
+        if !self.parts.components.contains_key(&harness) {
+            let mut names: Vec<String> = self.parts.components.keys().cloned().collect();
+            names.sort();
+            return Err(format!(
+                "unknown harness \"{harness}\"; this run offers: {}",
+                names.join(", ")
+            ));
+        }
         let depth = parent_depth + 1;
         if depth > max_depth() {
             return Err(format!(
@@ -453,14 +484,16 @@ impl Tasks {
                 killed: Arc::new(AtomicBool::new(false)),
                 inflight: self.parts.inflight.child_of(),
                 depth,
+                harness: harness.clone(),
             },
         );
-        self.record_start(id, &abi::TaskKind::Agent, &at);
+        self.record_start(id, &abi::TaskKind::Agent, &at, &harness);
 
         let job = AgentJob {
             id,
             task,
             session,
+            harness,
             workdir,
             parent_workdir,
             depth,
@@ -524,6 +557,7 @@ impl Tasks {
                 job.inflight,
                 job.depth,
                 resolved,
+                job.harness,
             )
             .await;
             let state = if killed_for_run.load(Ordering::Relaxed) {

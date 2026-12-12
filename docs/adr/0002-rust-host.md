@@ -2,6 +2,7 @@
 
 Status: accepted and implemented in v0.4 for the agent runtime; the pure kernel runtime
 remains as the no-Rust path. Builds on [ADR 0001](0001-kernel-boundary.md).
+Date: 2026-12-08
 
 ## Context
 

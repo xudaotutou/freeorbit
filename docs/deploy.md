@@ -13,7 +13,7 @@ Two manifests ship with the repository:
 | [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the API key | never committed filled in |
 
-`make check` re-checks the manifests against the runtime on every run (19 checks: the key
+`make check` re-checks the manifests against the runtime on every run (19 deployment checks: the key
 stays in the gateway, the handshake is on both sides, capabilities are dropped everywhere),
 so they cannot silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
 state split described below: it fails if the agent's `ORBIT_HOME` moves back under `/work`,

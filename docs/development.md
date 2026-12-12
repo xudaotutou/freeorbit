@@ -56,7 +56,8 @@ console/                          the control plane: API, auth, ownership, quota
 ui/                               the browser UI: MoonBit + luna, one static ES module
 mcp/                              orbit-mcp: JSON-RPC through the gateway, no credential here
 audit/                            orbitd-audit: verify, summarize, export, seal a chained file
-gateway/src/main.rs               the credential gateway: forwards model calls, holds the key
+gateway/gateway.mbtx              the credential gateway (MoonBit native): forwards model
+                                  calls, holds the key
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + mock OpenAI endpoint and mock provider
 container/Containerfile           Alpine + static orbitd + gateway + mcp + audit + the component

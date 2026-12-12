@@ -1,6 +1,7 @@
 # ADR 0001 — the kernel is a WebAssembly component; the host stays small
 
 Status: accepted (v0.3)
+Date: 2026-12-08
 Supersedes: the first draft of this ADR, which wrongly concluded MoonBit could not
 target the component model. See "Revision" at the end.
 

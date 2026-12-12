@@ -359,7 +359,7 @@ not the key.
 ## Tests
 
 ```
-make audit-test        # cargo test in audit/ (30 unit tests) + tests/audit_tests.sh (147 checks)
+make audit-test        # cargo test in audit/ (30 unit tests) + tests/audit_tests.sh (163 audit checks)
 make audit             # cargo build --release
 make audit-musl        # static x86_64-unknown-linux-musl build
 make gateway-ledger-test   # tests/gateway_ledger_tests.sh (the writer's field-level contract)

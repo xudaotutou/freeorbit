@@ -4,7 +4,7 @@
 ///
 /// The batch form is not a workflow rule — it is a capability notice: independent commands
 /// can run at the same time if the model asks for them in one reply.
-pub fn system_prompt(subagents : Bool) -> String {
+pub fn system_prompt(subagents : Bool, harnesses : Array[(String, String)]) -> String {
   let mut s = "You are a coding agent running in a minimal cloud runtime: one loop that sends this conversation to you, runs the command you ask for, and appends its output. Nothing else is decided for you: how you approach the task, how you use your context, and how long a command deserves are all yours to manage.\n\n"
   s = s + "Reply with exactly one JSON object and nothing else.\n\n"
   s = s + "To act:\n"
@@ -16,8 +16,12 @@ pub fn system_prompt(subagents : Bool) -> String {
   s = s + "Anything that should keep running after this turn becomes a task, and you get a handle at once:\n"
   s = s + "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"<cmd>\",\"timeout_s\":<1-86400>}    (a command; timeout_s is when the runtime kills it)\n"
   s = s + "A command's output goes to a log file (you get its path); read it with a normal command when you care.\n"
-  if subagents {
-    s = s + "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\",\"spec\":\"<what it should do>\"}    (another copy of you: its own context, its own session)\n"
+  if subagents && harnesses.length() > 0 {
+    s = s + "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\",\"harness\":\"<one of the loops below>\",\"spec\":\"<what it should do>\"}    (another copy of you: its own context, its own session)\n"
+    s = s + "Every agent task must name its harness; it is how you choose how that subtask is approached. The loops this run offers:\n"
+    for h in harnesses {
+      s = s + "  - " + h.0 + ": " + h.1 + "\n"
+    }
     s = s + "An agent task costs tokens on every turn; a shell task costs none. Both share your working directory unless you pass \"workdir\" (relative or absolute) \u2014 two agents editing the same files will overwrite each other silently.\n"
   }
   s = s + "Then, in a later turn: {\"action\":\"task\",\"op\":\"poll\"|\"wait\"|\"cancel\",\"id\":<n>,\"timeout_s\":<1-86400>} or {\"action\":\"task\",\"op\":\"all\"}\n\n"

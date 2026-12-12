@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 734 shell checks + 207 Rust tests, all offline
+make check   # 779 shell checks + 207 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -11,7 +11,7 @@ make check   # 734 shell checks + 207 Rust tests, all offline
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **144 host checks**, including 41 cancellation checks: the guest loop really runs commands,
+- **150 host checks**, including 41 cancellation checks: the guest loop really runs commands,
   its output reaches the transcript the guest keeps, a prose reply is rejected inside the loop
   and the loop continues, the meter charges reported usage, a turn-budget stop is a typed
   failure, a batch of two 1 s commands finishes in ~1.15 s with both results in one turn, a
@@ -32,6 +32,13 @@ make check   # 734 shell checks + 207 Rust tests, all offline
   when the pattern never appears. The human channel is covered here too: a command no longer
   sees `$ORBIT_INBOX`, writing through it fails, a decoy path exported by the deployment is
   not inherited, and a message written to the isolated inbox still reaches the model.
+- **30 capability checks**: the boundary is measured, not assumed — a command under a
+  different identity cannot read the provider key or another session's state, a closed
+  loopback port is refused, an agent task without a harness (or with one this run does not
+  offer) is refused with the offered set named, and a shell task may not name one. Three
+  postures the runtime does not itself enforce (same-uid `/proc`, cross-session files, no
+  egress policy) print as explicit gaps, and `CAPABILITY_STRICT=1` turns them into failures.
+
 - **56 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
   session ids that try to leave the sessions directory (including one arriving inside a bundle,
   which must be refused *and* must leave the directory it named untouched), an error naming its
@@ -103,7 +110,7 @@ make check   # 734 shell checks + 207 Rust tests, all offline
   `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
   line it happened; the chain continues across a gateway restart; `summary` totals match;
   CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
-- **113 console tests** (54 unit tests in the crate and 59 integration tests): the API's auth
+- **114 console tests** (54 unit tests in the crate and 60 integration tests): the API's auth
   split (data needs the token, the page shell does not, 401 before 404), id and static-path
   traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
   and quotas, and — with a stub container runtime — the launcher's argv: state and workspace

@@ -49,8 +49,8 @@ while [ "$i" -le "$ITERATIONS" ]; do
 @key=slow {"action":"done","summary":"slow child done"}
 @key=quick {"action":"exec","shell":"echo quick-step","timeout_s":10}
 @key=quick {"action":"done","summary":"quick child done"}
-@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"slow","workdir":null}
-@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"quick","workdir":null}
+@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"slow","workdir":null,"harness":"minimal"}
+@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"quick","workdir":null,"harness":"minimal"}
 @key=parent {"action":"task","op":"cancel","id":2}
 @key=parent {"action":"task","op":"cancel","id":1}
 @key=parent {"action":"done","summary":"cancelled both"}

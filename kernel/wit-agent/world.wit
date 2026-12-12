@@ -79,11 +79,18 @@ interface tasks {
     /// `timeout-s` is the deadline after which the host kills a shell task's process group on
     /// its own (ignored for agents, which stop by finishing or being cancelled). `workdir`
     /// applies to an agent task: its commands run there instead of the parent's directory.
+    /// Start background work and return its handle immediately.
+    ///
+    /// `harness` names which agent loop runs an `agent` task, from the set the operator made
+    /// available to this run (`config.settings.harnesses`). It is **required** for an agent
+    /// task: the model decides how a subtask is approached, and that decision has to be
+    /// explicit. It must be absent for a `shell` task, which has no loop of its own.
     spawn: async func(
         kind: task-kind,
         spec: string,
         timeout-s: option<u32>,
         workdir: option<string>,
+        harness: option<string>,
     ) -> result<task, string>;
 
     poll: async func(id: task-id) -> result<task-state, string>;
@@ -123,6 +130,13 @@ interface llm {
 
 /// Bounds the host sets: they limit what the agent may spend, not how it should work.
 interface config {
+    /// One agent loop the operator made available to this run. `hint` is one line the model
+    /// reads before choosing; the loop itself is compiled to a component the host loads.
+    record harness {
+        name: string,
+        hint: string,
+    }
+
     record settings {
         max-turns: u32,
         context-limit: u32,
@@ -132,6 +146,9 @@ interface config {
         /// model loop, and that should be a deliberate choice, not something a session
         /// discovers it has.
         subagents: bool,
+        /// The harnesses an `agent` task may name, in the order the operator listed them.
+        /// Empty means `agent` tasks are unavailable even when `subagents` is true.
+        harnesses: list<harness>,
     }
 
     current: func() -> settings;

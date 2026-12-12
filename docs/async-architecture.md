@@ -251,8 +251,9 @@ and `version` are `async func`; the host serves them with `component-model-async
 Stage C (streams) remains a proposal, because wasmtime's stream support is the least complete
 part of the ABI and it changes what the model can observe.
 
-The cost accepted is explicit: a non-default wasmtime feature its own docs call "very
-incomplete", a tokio dependency, ~0.8 MB on the static binary and ~50 KB on the component.
+The cost accepted is explicit: a wasmtime feature its own docs call "very incomplete" (a
+default cargo feature since wasmtime 48, but still enabled on the engine explicitly), a tokio
+dependency, ~0.8 MB on the static binary and ~50 KB on the component.
 
 What did **not** survive: the parallel shell runtime. There is one runtime, so there is one
 set of semantics for budget, resume and errors.

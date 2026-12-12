@@ -4,9 +4,13 @@
   session per process, so the async ABI's only real benefit — many instances on one bounded
   thread pool — is not used yet; it is there for sub-agents. Meanwhile it costs ~41 KB of
   component, ~0.8 MB of host and a dependency on a feature wasmtime calls incomplete.
-- **The async ABI is a non-default, explicitly incomplete wasmtime feature.** It is what
-  this runtime is built on now, so that risk is carried: `component-model-async` can change
-  under us, and a handful of edge cases are marked `should_panic` in wasmtime's own tests.
+- **The async ABI is wasmtime's, and its support is still documented as incomplete.** Since
+  wasmtime 48, `component-model-async` is a **default cargo feature**, so it no longer has to
+  be named to get the bindings; the embedder still has to switch it on for the engine
+  (`Config::wasm_component_model_async(true)`), which this host does. wasmtime's own docs still
+  call its support *"very incomplete"* and a handful of edge cases are marked `should_panic`
+  in its tests. It is what this runtime is built on now, so that risk is carried: the ABI can
+  change under us.
 - **One process, one session.** Several tasks are several processes. That is a deliberate
   refusal to build a scheduler, not a missing feature; it also means each session gets its
   own budget, log and restart story.

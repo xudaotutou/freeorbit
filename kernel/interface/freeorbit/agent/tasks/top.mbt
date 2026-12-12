@@ -26,9 +26,15 @@ pub(all) struct Task {
 /// `timeout-s` is the deadline after which the host kills a shell task's process group on
 /// its own (ignored for agents, which stop by finishing or being cancelled). `workdir`
 /// applies to an agent task: its commands run there instead of the parent's directory.
-pub async fn spawn(kind : TaskKind, spec : String, timeout_s : UInt?, workdir : String?) -> Result[Task, String] {
+/// Start background work and return its handle immediately.
+///
+/// `harness` names which agent loop runs an `agent` task, from the set the operator made
+/// available to this run (`config.settings.harnesses`). It is **required** for an agent
+/// task: the model decides how a subtask is approached, and that decision has to be
+/// explicit. It must be absent for a `shell` task, which has no loop of its own.
+pub async fn spawn(kind : TaskKind, spec : String, timeout_s : UInt?, workdir : String?, harness : String?) -> Result[Task, String] {
 
-      let lower_ptr : Int = mbt_ffi_malloc(32)
+      let lower_ptr : Int = mbt_ffi_malloc(44)
       defer mbt_ffi_free(lower_ptr)
 
       match kind {
@@ -79,6 +85,23 @@ pub async fn spawn(kind : TaskKind, spec : String, timeout_s : UInt?, workdir : 
             }
       }
 
+      match (harness) {
+            None => {
+                  mbt_ffi_store8((lower_ptr + 32) + 0, (0))
+
+                  ()
+            }
+            Some(payload0) => {
+                  mbt_ffi_store8((lower_ptr + 32) + 0, (1))
+
+                  let ptr = mbt_ffi_str2ptr(payload0)
+                  mbt_ffi_store32((lower_ptr + 32) + 8, payload0.length())
+                  mbt_ffi_store32((lower_ptr + 32) + 4, ptr)
+
+                  ()
+            }
+      }
+
       let result_ptr = mbt_ffi_malloc(40 * 1)
       defer mbt_ffi_free(result_ptr)
 
@@ -99,6 +122,15 @@ pub async fn spawn(kind : TaskKind, spec : String, timeout_s : UInt?, workdir : 
                         _ => panic()
                   }
 
+                  match (mbt_ffi_load8_u((lower_ptr) + 32)) {
+                        0 => ()
+                        1 => {
+                              mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 36))
+
+                        }
+                        _ => panic()
+                  }
+
             } else {
                   mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 4))
 
@@ -106,6 +138,15 @@ pub async fn spawn(kind : TaskKind, spec : String, timeout_s : UInt?, workdir : 
                         0 => ()
                         1 => {
                               mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 24))
+
+                        }
+                        _ => panic()
+                  }
+
+                  match (mbt_ffi_load8_u((lower_ptr) + 32)) {
+                        0 => ()
+                        1 => {
+                              mbt_ffi_free(mbt_ffi_load32((lower_ptr) + 36))
 
                         }
                         _ => panic()

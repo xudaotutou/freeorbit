@@ -6,7 +6,7 @@ component, and a boundary stack that starts before the container.**
 | | |
 |---|---|
 | version | `0.15.1` (tag `v0.15.1`): a launch waits out a runtime binary that is momentarily open for writing instead of reporting it as unrunnable |
-| checks | **734** offline — no key, no network, no container (`make check`, ~1 min) |
+| checks | **779** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
 | image | 12.2 MB compressed, 28.3 MB on disk (Alpine + four static binaries + a 196 KB component) |
 | licence | Apache-2.0 |
@@ -146,7 +146,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 734 checks, no key, no network, no container (~1 min)
+make check                                   # 779 checks, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -229,7 +229,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of containers,
   both verified against podman ([deploying](docs/deploy.md)).
 
-**Measurement** — 734 offline shell checks and 207 Rust tests in one `make check`, plus a
+**Measurement** — 779 offline shell checks and 207 Rust tests in one `make check`, plus a
 benchmark suite that measures the harness rather than the model.
 
 ## Documentation
@@ -255,8 +255,9 @@ benchmark suite that measures the harness rather than the model.
 | [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
-| [Verification](docs/verification.md) | exactly what the 734 checks cover |
+| [Verification](docs/verification.md) | exactly what the 779 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
+| [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 
 **Why, and what is not solved**
 
@@ -264,6 +265,7 @@ benchmark suite that measures the harness rather than the model.
 |---|---|
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove, and what they do not |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
+| [Positioning](docs/positioning.md) | the four-layer competition map, what FreeOrbit is not, and the difference it can defend |
 | [Roadmap](docs/roadmap.md) | what happened, release by release; what is next; what is refused |
 | [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification |
 

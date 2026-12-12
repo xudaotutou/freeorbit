@@ -25,7 +25,7 @@ else
     "$(wasm-tools component wit "$KERNEL" | sed -n 's/^  export \(.*\);/\1/p' | tr '\n' ' ')"
 fi
 
-# ---- the shipped component: exactly the five capabilities, no WASI --------------------
+# ---- the shipped component: exactly the seven capabilities, no WASI -------------------
 [ -f "$AGENT" ] || { echo "agent component not found: $AGENT" >&2; exit 1; }
 agent_imports=$(wasm-tools component wit "$AGENT" | sed -n 's/^  import \(.*\);$/\1/p')
 expected="freeorbit:agent/executor@0.1.0 freeorbit:agent/control@0.1.0 freeorbit:agent/tasks@0.1.0 freeorbit:agent/memory@0.1.0 freeorbit:agent/llm@0.1.0 freeorbit:agent/config@0.1.0 freeorbit:agent/meter@0.1.0"
@@ -39,4 +39,4 @@ if [ "$wasi" -ne 0 ]; then
   echo "the agent component imports WASI ($wasi interfaces); it must not" >&2
   exit 1
 fi
-printf 'agent imports exactly its eight capabilities, no WASI\n'
+printf 'agent imports exactly its seven capabilities, no WASI\n'

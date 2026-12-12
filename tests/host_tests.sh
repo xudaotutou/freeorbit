@@ -111,6 +111,39 @@ check "the guest stops when its spend reaches the budget" "1" "$rc"
 check "the stop names the spend" "yes" \
   "$(grep -q 'spend reached the budget (540 micros)' "$TMP/meter-broke.err" && echo yes || echo no)"
 
+# ---- one spend ceiling covers the tree, not one agent ------------------------------
+# Every sub-agent used to get its own HostState and therefore its own counter, so a root
+# that had spent half its ceiling could spawn children that each spent the whole ceiling
+# again. The counter is shared through the tree now: the second agent to reach for the
+# budget is refused. The differential is the point — without sharing, both agents finish.
+worktreeparts=$TMP/worktreeparts && mkdir -p "$worktreeparts"
+cat > "$TMP/mocktree.txt" <<'MOCK'
+{"action":"task","op":"spawn","kind":"agent","spec":"kid spends","harness":"minimal"}
+{"action":"task","op":"wait","id":1,"timeout_s":30}
+{"action":"done","summary":"tree finished"}
+@key=kid spends {"action":"exec","shell":"true","timeout_s":5}
+@key=kid spends {"action":"exec","shell":"true","timeout_s":5}
+@key=kid spends {"action":"done","summary":"kid done"}
+MOCK
+set +e
+(cd "$worktreeparts" && ORBIT_MOCK="$TMP/mocktree.txt" ORBIT_MOCK_USAGE="1000,100,0" \
+  ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0006 \
+  ORBIT_HOME="$worktreeparts/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
+  "$ORBITD" run --allow-subagents --session tree "spawn a kid" \
+  > /dev/null 2> "$TMP/tree.err")
+treerc=$?
+set -e
+kidmeta=$worktreeparts/.orbit/sessions/tree/agents/agent-1/meta.json
+check "the tree ceiling stops the child" "failed" "$(jq -r .status "$kidmeta")"
+# The child's own record must name the tree's spend, not its own: 630 is parent + child.
+check "the child saw the tree's spend" "630" \
+  "$(jq -r '.summary' "$kidmeta" | sed -n 's/.*budget (\([0-9]*\) micros).*/\1/p')"
+check "the child's stop names the budget" "yes" \
+  "$(case $(jq -r '.summary // ""' "$kidmeta") in *'reached the budget'*) echo yes ;; *) echo no ;; esac)"
+check "the tree ceiling stops the root too" "1" "$treerc"
+check "the root's stop names the budget" "yes" \
+  "$(case $(cat "$TMP/tree.err") in *'reached the budget'*) echo yes ;; *) echo no ;; esac)"
+
 # ---- a batch of commands runs concurrently and returns in input order ----------------
 workbatch=$TMP/workbatch && mkdir -p "$workbatch"
 cat > "$TMP/mockbatch.txt" <<'MOCK'
@@ -197,15 +230,56 @@ MOCK
 check "a full context keeps every message the model left there" "6" \
   "$(jq 'length' "$worknothresh/.orbit/sessions/big/transcript.json")"
 
+# ---- every agent task must name the loop that runs it -------------------------------
+# Which harness approaches a subtask is the model's decision, so it has to be explicit: a
+# missing name is a rejected turn, not a silent default. The set is the operator's.
+worksubh=$TMP/worksubh && mkdir -p "$worksubh"
+cat > "$TMP/mocksubh.txt" <<'MOCK'
+{"action":"task","op":"spawn","kind":"agent","spec":"no harness child"}
+{"action":"task","op":"spawn","kind":"agent","spec":"unknown harness child","harness":"nope"}
+{"action":"task","op":"spawn","kind":"shell","spec":"true","harness":"minimal"}
+{"action":"done","summary":"asked three bad questions"}
+MOCK
+(cd "$worksubh" && ORBIT_MOCK="$TMP/mocksubh.txt" ORBIT_HOME="$worksubh/.orbit" \
+  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --allow-subagents --session subh "ask" \
+  > /dev/null 2>&1)
+subhnotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$worksubh/.orbit/sessions/subh/transcript.json")
+case $subhnotes in
+  *'an agent task needs a "harness"'*) ok "an agent task without a harness is refused" ;;
+  *) bad "a harness-less agent task was accepted: $subhnotes" ;;
+esac
+case $subhnotes in
+  *'unknown harness "nope"'*'this run offers: minimal'*) ok "an unknown harness is refused with the set" ;;
+  *) bad "an unknown harness was not named with the offered set: $subhnotes" ;;
+esac
+case $subhnotes in
+  *'a shell task has no harness of its own'*) ok "a shell task that names a harness is refused" ;;
+  *) bad "a shell task was allowed to name a harness: $subhnotes" ;;
+esac
+check "no child session was created for the refused spawns" "no" \
+  "$([ -d "$worksubh/.orbit/sessions/subh/agents" ] && echo yes || echo no)"
+
+# the prompt must teach the choice, and only when it is available
+subhprompt=$(cd "$worksubh" && "$ORBITD" prompt --allow-subagents 2>/dev/null)
+case $subhprompt in
+  *'"harness":"<one of the loops below>"'*) ok "the prompt asks for a harness on agent tasks" ;;
+  *) bad "the prompt does not mention the harness field" ;;
+esac
+case $subhprompt in
+  *'  - minimal: '*) ok "the prompt lists the harness the run offers" ;;
+  *) bad "the prompt does not list the offered harness" ;;
+esac
+
 # ---- sub-agents: the model spawns another instance of itself ------------------------
 # Each sub-agent gets its own session directory and its own transcript; the model holds a
 # handle and decides when to wait or cancel. Depth is capped so a spawn cannot recurse.
 worksub=$TMP/worksub && mkdir -p "$worksub"
 cat > "$TMP/mocksub.txt" <<'MOCK'
-{"action":"subagent","op":"spawn","task":"child work"}
+{"action":"subagent","op":"spawn","task":"child work","harness":"minimal"}
 {"action":"subagent","op":"wait","id":1,"timeout_s":30}
 {"action":"done","summary":"parent collected the child"}
-@key=child work {"action":"subagent","op":"spawn","task":"grandchild"}
+@key=child work {"action":"subagent","op":"spawn","task":"grandchild","harness":"minimal"}
 @key=child work {"action":"done","summary":"the child did its work"}
 MOCK
 (cd "$worksub" && ORBIT_MOCK="$TMP/mocksub.txt" ORBIT_MAX_SUBAGENT_DEPTH=1 \
@@ -238,7 +312,7 @@ esac
 # cancelling a sub-agent stops it and the commands it owns
 workcancel2=$TMP/workcancel2 && mkdir -p "$workcancel2"
 cat > "$TMP/mocksubcancel.txt" <<'MOCK'
-{"action":"subagent","op":"spawn","task":"slow child"}
+{"action":"subagent","op":"spawn","task":"slow child","harness":"minimal"}
 {"action":"exec","shell":"sleep 2","timeout_s":10}
 {"action":"subagent","op":"cancel","id":1}
 {"action":"subagent","op":"poll","id":1}
@@ -266,7 +340,7 @@ check "no sub-agent is left marked running" "0" "$leftover"
 # a session ending takes its sub-agents with it
 workleak2=$TMP/workleak2 && mkdir -p "$workleak2"
 cat > "$TMP/mocksubleak.txt" <<'MOCK'
-{"action":"subagent","op":"spawn","task":"lingering child"}
+{"action":"subagent","op":"spawn","task":"lingering child","harness":"minimal"}
 {"action":"done","summary":"left a child running"}
 @key=lingering child {"action":"exec","shell":"sleep 5","timeout_s":30}
 @key=lingering child {"action":"done","summary":"never"}
@@ -325,7 +399,7 @@ esac
 # variable is ignored on purpose — an inherited environment must not start a model loop.
 workoff=$TMP/workoff && mkdir -p "$workoff"
 cat > "$TMP/mockoff.txt" <<'MOCK'
-{"action":"subagent","op":"spawn","task":"child work"}
+{"action":"subagent","op":"spawn","task":"child work","harness":"minimal"}
 {"action":"done","summary":"tried to spawn"}
 MOCK
 (cd "$workoff" && ORBIT_MOCK="$TMP/mockoff.txt" ORBIT_HOME="$workoff/.orbit" \
@@ -350,7 +424,7 @@ check "no sub-agent session was created" "no" \
 # the same refusal must hold for the current action shape, and for an explicit "off"
 workoff2=$TMP/workoff2 && mkdir -p "$workoff2"
 cat > "$TMP/mockoff2.txt" <<'MOCK'
-{"action":"task","op":"spawn","kind":"agent","spec":"child work"}
+{"action":"task","op":"spawn","kind":"agent","spec":"child work","harness":"minimal"}
 {"action":"done","summary":"tried the new shape"}
 MOCK
 (cd "$workoff2" && ORBIT_MOCK="$TMP/mockoff2.txt" ORBIT_HOME="$workoff2/.orbit" ORBIT_SUBAGENTS=1 \
@@ -376,8 +450,8 @@ esac
 # 200-increment counter ended at 101). `workdir` is the lever that prevents it.
 workiso=$TMP/workiso && mkdir -p "$workiso" && echo 0 > "$workiso/counter.txt"
 cat > "$TMP/mockiso.txt" <<'MOCK'
-{"action":"subagent","op":"spawn","task":"increment a","workdir":"work/a"}
-{"action":"subagent","op":"spawn","task":"increment b","workdir":"work/b"}
+{"action":"subagent","op":"spawn","task":"increment a","workdir":"work/a","harness":"minimal"}
+{"action":"subagent","op":"spawn","task":"increment b","workdir":"work/b","harness":"minimal"}
 {"action":"subagent","op":"wait","id":1,"timeout_s":60}
 {"action":"subagent","op":"wait","id":2,"timeout_s":60}
 {"action":"done","summary":"isolated workers done"}
@@ -587,7 +661,7 @@ workc2=$TMP/workc2 && mkdir -p "$workc2"
 cat > "$TMP/mockc2.txt" <<'MOCK'
 @key=kid {"action":"exec","shell":"sleep 2; echo child-step","timeout_s":10}
 @key=kid {"action":"done","summary":"child done"}
-@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":null}
+@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":null,"harness":"minimal"}
 @key=parent {"action":"task","op":"cancel","id":1}
 @key=parent {"action":"task","op":"wait","id":1,"timeout_s":3}
 @key=parent {"action":"done","summary":"cancelled immediately"}
@@ -607,7 +681,7 @@ worksc=$TMP/worksc && mkdir -p "$worksc"
 cat > "$TMP/mocksc.txt" <<'MOCK'
 @key=kid {"action":"exec","shell":"echo $$ > k.pid; exec sleep 51","timeout_s":120}
 @key=kid {"action":"done","summary":"never"}
-@key=parent3 {"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":null}
+@key=parent3 {"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":null,"harness":"minimal"}
 @key=parent3 {"action":"exec","shell":"echo $$ > f.pid; exec sleep 47","timeout_s":60}
 @key=parent3 {"action":"done","summary":"never"}
 MOCK

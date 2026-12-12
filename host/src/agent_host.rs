@@ -39,6 +39,10 @@ pub struct HostState {
     /// Usage scripted for mock runs: (input, output, cached) tokens per turn.
     mock_usage: Option<(u64, u64, u64)>,
     settings: Settings,
+    /// One spend ceiling for the whole tree: the root creates it, a sub-agent inherits the
+    /// same `Arc` through `Parts`, and every model call in the tree charges it. This is what
+    /// `meter.cost-micros` reports, so the model sees the tree's spend and not just its own.
+    budget: std::sync::Arc<crate::budget::TreeBudget>,
     usage: Usage,
     /// Prompt tokens of the most recent call. `usage.input_tokens` is cumulative for cost;
     /// this is what the context window is measured against.
@@ -789,6 +793,19 @@ fn command_env(command: &mut Command, session: &Path) {
         .env("ORBIT_SESSION_DIR", session_dir)
         .env_remove("ORBIT_INBOX")
         .env_remove("ORBIT_HUMAN_DIR");
+    // A command is the model's own process, and the model must not be handed a credential
+    // as an environment variable. In a gateway deployment this process has no key to leak,
+    // but a development run passes the key straight to the host, and then `env` inside a
+    // command would show it. The same-uid `/proc` read is the reason ADR 0003 moved the key
+    // to a sidecar in the first place; this removes the one copy that is purely our doing.
+    for secret in [
+        "ORBIT_API_KEY",
+        "ORBIT_GATEWAY_KEY_FILE",
+        "ORBIT_PROVIDER_KEY",
+        "ORBIT_PROVIDER_KEY_FILE",
+    ] {
+        command.env_remove(secret);
+    }
 }
 
 /// An operator's ceiling on command timeouts, for harness comparisons and for deployments
@@ -913,6 +930,9 @@ impl bindings::freeorbit::agent::meter::Host for HostState {
         let mut usage = self.usage.clone();
         usage.elapsed_ms = self.started.elapsed().as_millis() as u64;
         usage.last_input_tokens = self.last_input_tokens;
+        // Cost is the tree's, because that is the number the ceiling is measured against;
+        // tokens stay this agent's, because they are what this agent's context is made of.
+        usage.cost_micros = self.budget.spent_micros();
         usage
     }
 }
@@ -1036,6 +1056,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
         spec: String,
         timeout_s: Option<u32>,
         workdir: Option<String>,
+        harness: Option<String>,
     ) -> impl std::future::Future<
         Output = Result<bindings::freeorbit::agent::tasks::Task, String>,
     > + Send {
@@ -1046,6 +1067,11 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
             };
             match kind {
                 bindings::freeorbit::agent::tasks::TaskKind::Shell => {
+                    if harness.is_some() {
+                        return Err(
+                            "a shell task has no harness of its own; drop the field".to_string()
+                        );
+                    }
                     let spawned = tasks.spawn_shell(
                         spec.clone(),
                         timeout_s.unwrap_or(120),
@@ -1076,7 +1102,13 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
                     let depth = state.depth;
                     let parent_workdir = state.workdir.clone();
                     let session_id = state.session_id.clone();
-                    tasks.spawn_agent(spec, workdir, depth, parent_workdir, session_id)
+                    let Some(harness) = harness else {
+                        return Err(
+                            "an agent task needs a \"harness\" naming one of the loops this run offers"
+                                .to_string(),
+                        );
+                    };
+                    tasks.spawn_agent(spec, workdir, depth, parent_workdir, session_id, harness)
                 }
             }
         });
@@ -1325,20 +1357,23 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
         messages: String,
     ) -> impl std::future::Future<Output = Result<String, String>> + Send {
         // Take what this call needs, and advance the mock script before awaiting.
-        let (mock_line, mock_usage, max_cost, spent) = accessor.with(|mut access| {
+        let (mock_line, mock_usage, budget) = accessor.with(|mut access| {
             let state = access.data_mut();
             let task = state.task.clone();
             let line = match &mut state.mock {
                 Some(script) => script.next_for(&task),
                 None => None,
             };
-            (line, state.mock_usage, state.settings.max_cost_micros, state.usage.cost_micros)
+            (line, state.mock_usage, state.budget.clone())
         });
         async move {
-            // The host enforces the ceiling; the guest decides everything else.
-            if max_cost > 0 && spent >= max_cost {
+            // The host enforces the ceiling, and it is the tree's ceiling: a sub-agent that
+            // spends here spends the same budget its parent is counting against.
+            if budget.exhausted() {
                 return Err(format!(
-                    "stopped: spend {spent} micros reached the budget {max_cost}"
+                    "stopped: spend {} reached the budget {}",
+                    budget.spent_micros(),
+                    budget.limit_micros()
                 ));
             }
             if let Some(line) = mock_line {
@@ -1346,6 +1381,7 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 accessor.with(|mut access| {
                     let state = access.data_mut();
                     state.turns += 1;
+                    let before = state.usage.cost_micros;
                     match mock_usage {
                         Some((i, o, c)) => {
                             // The scripted usage is what this call "reported", so the context
@@ -1361,6 +1397,7 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                             0,
                         ),
                     }
+                    state.budget.charge(state.usage.cost_micros - before);
                     persist_meta(state, "running", None);
                     progress(&format!(
                         "turn {} · ctx {}/{} · {} in / {} out · ${:.4}",
@@ -1400,6 +1437,7 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 if usage.input > 0 {
                     state.last_input_tokens = usage.input;
                 }
+                let before = state.usage.cost_micros;
                 if usage.input == 0 && usage.output == 0 {
                     // Nothing reported: estimate so the ceiling stays meaningful.
                     charge(
@@ -1411,6 +1449,8 @@ impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostS
                 } else {
                     charge_reported(&mut state.usage, usage);
                 }
+                // The billed cost, added to the tree's counter, not just this agent's.
+                state.budget.charge(state.usage.cost_micros - before);
                 persist_meta(state, "running", None);
                 progress(&format!(
                     "turn {} · ctx {}/{} · {} in / {} out · ${:.4}",
@@ -1502,12 +1542,40 @@ fn load_mock() -> Option<MockScript> {
     Some(MockScript::load(&text))
 }
 
+/// The settings one agent runs under. A sub-agent inherits the run's choices, not the
+/// parent's spend: the ceiling is shared through `TreeBudget`, everything else is per agent.
+fn settings_for(allow_subagents: bool, harnesses: &[AgentHarness]) -> Settings {
+    Settings {
+        max_turns: std::env::var("ORBIT_MAX_TURNS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(40),
+        // Prefer the model's own window, so a 32k model is not budgeted as 128k.
+        context_limit: crate::llm::resolve_context_limit() as u32,
+        subagents: allow_subagents,
+        max_cost_micros: std::env::var("ORBIT_MAX_COST")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|usd| (usd * 1_000_000.0).round() as u64)
+            .unwrap_or(0),
+        harnesses: harnesses
+            .iter()
+            .map(|h| bindings::freeorbit::agent::config::Harness {
+                name: h.name.clone(),
+                hint: h.hint.clone(),
+            })
+            .collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn state_for(
     session: PathBuf,
     session_id: String,
     task: String,
+    settings: Settings,
+    budget: std::sync::Arc<crate::budget::TreeBudget>,
     carried: crate::sessions::Meta,
-    allow_subagents: bool,
 ) -> HostState {
     let inbox = session_inbox(&session);
     let stop_file = session_stop(&session);
@@ -1527,20 +1595,8 @@ fn state_for(
                 None
             }
         }),
-        settings: Settings {
-            max_turns: std::env::var("ORBIT_MAX_TURNS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(40),
-            // Prefer the model's own window, so a 32k model is not budgeted as 128k.
-            context_limit: crate::llm::resolve_context_limit() as u32,
-            subagents: allow_subagents,
-            max_cost_micros: std::env::var("ORBIT_MAX_COST")
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .map(|usd| (usd * 1_000_000.0).round() as u64)
-                .unwrap_or(0),
-        },
+        settings,
+        budget,
         usage: Usage {
             input_tokens: 0,
             output_tokens: 0,
@@ -1581,7 +1637,11 @@ pub async fn run_subagent(
     inflight: Inflight,
     depth: u32,
     workdir: Option<PathBuf>,
+    harness: String,
 ) -> Result<String, String> {
+    let component = parts.components.get(&harness).cloned().ok_or_else(|| {
+        format!("unknown harness \"{harness}\"; this run does not load it")
+    })?;
     let dir = PathBuf::from(&session);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Read the record next to the transcript, not by id: with a relative `ORBIT_HOME` the
@@ -1592,8 +1652,9 @@ pub async fn run_subagent(
         dir,
         session.clone(),
         task.clone(),
+        settings_for(parts.allow_subagents, &parts.harnesses),
+        parts.budget.clone(),
         carried,
-        parts.allow_subagents,
     );
     // The caller resolved the path already (relative paths are relative to the parent's
     // directory, so "work/a" means the same thing to whichever agent reads it).
@@ -1615,9 +1676,9 @@ pub async fn run_subagent(
     }
     persist_meta(store.data(), "running", None);
 
-    let instance = bindings::OrbitAgent::instantiate_async(&mut store, &parts.component, &parts.linker)
+    let instance = bindings::OrbitAgent::instantiate_async(&mut store, &component, &parts.linker)
         .await
-        .map_err(|e| format!("instantiating sub-agent {id}: {e}"))?;
+        .map_err(|e| format!("instantiating sub-agent {id} on the \"{harness}\" harness: {e}"))?;
     let result = store
         .run_concurrent(async |accessor| {
             instance
@@ -1671,10 +1732,82 @@ fn verify_component(path: &Path) -> Result<()> {
 
 pub struct Runtime {
     engine: Engine,
+    /// The run's own loop, kept for the pin and for `version`/`prompt`.
     component: Component,
+    /// Every loop the model may name, by that name. Always contains the run's own.
+    components: std::sync::Arc<std::collections::HashMap<String, Component>>,
+    /// The same set in the order the operator listed it, with the hint the model reads.
+    harnesses: Vec<AgentHarness>,
     linker: Linker<HostState>,
     /// Whether this process may start sub-agents. Per run, never from the environment.
     allow_subagents: bool,
+}
+
+/// The name of the loop the run starts with, and the only one that always exists.
+pub const DEFAULT_HARNESS: &str = "minimal";
+
+/// What a harness is called and what the model is told about it.
+#[derive(Debug, Clone)]
+pub struct AgentHarness {
+    pub name: String,
+    pub hint: String,
+}
+
+/// One line the model reads before choosing a loop. It describes the loop, not a workflow
+/// the model must follow; a harness with no table entry still loads, with a generic hint.
+fn harness_hint(name: &str) -> &'static str {
+    match name {
+        "minimal" => "one action per turn; nothing is decided for you beyond the protocol",
+        "plan" => "plans a short sequence first, then executes and checks it step by step",
+        _ => "a model loop this run provides; its hint is not known to the runtime",
+    }
+}
+
+/// Parse `ORBIT_HARNESSES` and load every named component.
+///
+/// Format: `name=path` entries separated by commas; a bare path keeps the default name.
+/// The run's own component is always `minimal` and needs no entry. A malformed list is a
+/// startup error: a run that silently had one loop fewer would be a lie about what it is.
+fn load_harnesses(
+    engine: &Engine,
+    default_path: &Path,
+) -> Result<(
+    std::collections::HashMap<String, Component>,
+    Vec<AgentHarness>,
+)> {
+    let mut specs: Vec<(String, std::path::PathBuf)> =
+        vec![(DEFAULT_HARNESS.to_string(), default_path.to_path_buf())];
+    if let Some(raw) = std::env::var_os("ORBIT_HARNESSES") {
+        for entry in raw.to_string_lossy().split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            let (name, path) = match entry.split_once('=') {
+                Some((name, path)) => (name.trim().to_string(), std::path::PathBuf::from(path.trim())),
+                None => (DEFAULT_HARNESS.to_string(), std::path::PathBuf::from(entry)),
+            };
+            if name.is_empty() {
+                return Err(anyhow!("ORBIT_HARNESSES has an entry with no name: {entry}"));
+            }
+            if path.as_os_str().is_empty() {
+                return Err(anyhow!("ORBIT_HARNESSES names {name} with no path"));
+            }
+            if specs.iter().any(|(known, _)| *known == name) {
+                return Err(anyhow!("ORBIT_HARNESSES names {name} twice"));
+            }
+            specs.push((name, path));
+        }
+    }
+    let mut components = std::collections::HashMap::new();
+    let mut listed = Vec::new();
+    for (name, path) in specs {
+        let component = Component::from_file(engine, &path).map_err(|e| {
+            anyhow!("loading the \"{name}\" harness at {}: {e}", path.display())
+        })?;
+        listed.push(AgentHarness {
+            name: name.clone(),
+            hint: harness_hint(&name).to_string(),
+        });
+        components.insert(name, component);
+    }
+    Ok((components, listed))
 }
 
 impl Runtime {
@@ -1686,11 +1819,14 @@ impl Runtime {
         let component = Component::from_file(&engine, component_path).map_err(|e| {
             anyhow!("loading the agent component at {}: {e}", component_path.display())
         })?;
+        let (components, harnesses) = load_harnesses(&engine, component_path)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
         bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
         Ok(Self {
             engine,
             component,
+            components: std::sync::Arc::new(components),
+            harnesses,
             linker,
             allow_subagents,
         })
@@ -1704,8 +1840,9 @@ impl Runtime {
                 PathBuf::new(),
                 "prompt".into(),
                 "prompt".into(),
+                settings_for(self.allow_subagents, &self.harnesses),
+                crate::budget::TreeBudget::unlimited(),
                 crate::sessions::Meta::new("prompt", "prompt"),
-                self.allow_subagents,
             ),
         );
         let instance =
@@ -1726,8 +1863,9 @@ impl Runtime {
                 PathBuf::new(),
                 "version".into(),
                 "version".into(),
+                settings_for(self.allow_subagents, &self.harnesses),
+                crate::budget::TreeBudget::unlimited(),
                 crate::sessions::Meta::new("version", "version"),
-                self.allow_subagents,
             ),
         );
         let instance =
@@ -1751,14 +1889,22 @@ impl Runtime {
             .unwrap_or_else(|| crate::sessions::Meta::new(&session_id, &task));
         carried.task = task.clone();
         carried.finished = None;
+        let settings = settings_for(self.allow_subagents, &self.harnesses);
+        // What earlier runs of this session already spent counts against the same ceiling:
+        // a restart must not refresh a budget.
+        let budget = crate::budget::TreeBudget::resumed(
+            settings.max_cost_micros,
+            (carried.cost_usd * 1_000_000.0).round() as u64,
+        );
         let mut store = Store::new(
             &self.engine,
             state_for(
                 dir.clone(),
                 session_id.clone(),
                 task.clone(),
+                settings,
+                budget.clone(),
                 carried,
-                self.allow_subagents,
             ),
         );
         // One task table per session, and one agent driver thread for its whole tree.
@@ -1766,10 +1912,12 @@ impl Runtime {
         store.data_mut().tasks = Some(crate::tasks::Tasks::new(
             std::sync::Arc::new(crate::tasks::Parts {
                 engine: self.engine.clone(),
-                component: self.component.clone(),
+                components: self.components.clone(),
+                harnesses: self.harnesses.clone(),
                 linker: self.linker.clone(),
                 inflight: tree_inflight,
                 allow_subagents: self.allow_subagents,
+                budget: budget.clone(),
             }),
             dir.clone(),
         ));

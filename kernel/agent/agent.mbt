@@ -142,7 +142,7 @@ fn adopt(current : Array[Json]) -> (Array[Json], Bool) {
     Some(a) =>
       if a.length() == 0 {
         let fresh : Array[Json] = []
-        fresh.push(message("system", @protocol.system_prompt(@config.current().subagents)))
+        fresh.push(message("system", @protocol.system_prompt(@config.current().subagents, harness_pairs(@config.current().harnesses))))
         (fresh, true)
       } else {
         (a, false)
@@ -158,7 +158,7 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
   let max_cost_micros = cfg.max_cost_micros.to_int64()
   let mut msgs = parse_messages(@memory.read())
   if msgs.length() == 0 {
-    msgs.push(message("system", @protocol.system_prompt(@config.current().subagents)))
+    msgs.push(message("system", @protocol.system_prompt(@config.current().subagents, harness_pairs(@config.current().harnesses))))
   }
   msgs.push(message("user", task))
 
@@ -374,6 +374,7 @@ pub async fn run(task : String, _background_group : @async-core.TaskGroup[Unit])
                   commands[i].shell,
                   Some(commands[i].timeout_s),
                   None,
+                  None,
                 ) {
                   Ok(task) => "[task " + task.id.to_string() + "] at " + task.at
                   Err(e) => "[harness] could not start the task: " + e
@@ -528,11 +529,57 @@ async fn spawn_task(action : Json, kind_text : String) -> String {
     Some(w) => Some(w)
     None => None
   }
-  match @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir) {
+  let harness = match string_field(action, "harness") {
+    Some(h) => if h.length() == 0 { None } else { Some(h) }
+    None => None
+  }
+  // A shell task has no loop of its own; an agent task has to name one this run offers.
+  let offered = @config.current().harnesses
+  if kind_text == "shell" && harness is Some(_) {
+    return "[harness] a shell task has no harness of its own; drop the field"
+  }
+  if kind_text == "agent" {
+    match harness {
+      Some(name) => {
+        let mut known = false
+        for h in offered {
+          if h.name == name {
+            known = true
+          }
+        }
+        if !known {
+          return "[harness] unknown harness \"" + name + "\"; this run offers: " + harness_names(offered)
+        }
+      }
+      None => return "[harness] an agent task needs a \"harness\""
+    }
+  }
+  match @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir, harness) {
     Ok(task) =>
       "[task " + task.id.to_string() + "] " + task_state_text(task.state) + "; at " + task.at
     Err(e) => "[harness] could not start the task: " + e
   }
+}
+
+/// The (name, hint) pairs the prompt renders; keeps the prompt library free of the
+/// interface package.
+fn harness_pairs(offered : Array[@config.Harness]) -> Array[(String, String)] {
+  let pairs : Array[(String, String)] = []
+  for h in offered {
+    pairs.push((h.name, h.hint))
+  }
+  pairs
+}
+
+fn harness_names(offered : Array[@config.Harness]) -> String {
+  let mut names = ""
+  for i in 0..<offered.length() {
+    if i > 0 {
+      names = names + ", "
+    }
+    names = names + offered[i].name
+  }
+  names
 }
 
 fn task_kind_of(text : String) -> @tasks.TaskKind {
@@ -547,7 +594,7 @@ fn task_kind_of(text : String) -> @tasks.TaskKind {
 
 /// The model-facing specification, so the host can print it without a second component.
 pub fn system_prompt() -> String {
-  @protocol.system_prompt(@config.current().subagents)
+  @protocol.system_prompt(@config.current().subagents, harness_pairs(@config.current().harnesses))
 }
 
 ///|

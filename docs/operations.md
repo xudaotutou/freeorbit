@@ -186,7 +186,7 @@ it needs either a per-command network namespace (`unshare -n` is denied inside t
 measured) or a microVM platform that supplies egress control. It is listed as a limitation
 rather than implied to be solved.
 
-The gateway is also 25 offline checks of its own — see [Verification](verification.md) — and
+The gateway is also 27 gateway checks of its own — see [Verification](verification.md) — and
 the decisions, measurements and rejected alternatives are in
 [ADR 0003](adr/0003-isolation-gateway.md).
 

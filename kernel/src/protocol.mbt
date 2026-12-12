@@ -134,6 +134,7 @@ fn emit_task(
   spec : String?,
   timeout_s : Int?,
   workdir : String?,
+  harness : String?,
 ) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
@@ -153,6 +154,9 @@ fn emit_task(
   }
   if workdir is Some(w) {
     m.set("workdir", Json::string(w))
+  }
+  if harness is Some(h) {
+    m.set("harness", Json::string(h))
   }
   emit(m)
 }
@@ -255,7 +259,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       "shell"
     }
     if op == "all" {
-      return emit_task("all", None, None, None, None, None)
+      return emit_task("all", None, None, None, None, None, None)
     }
     if op == "spawn" {
       let kind = match field_str(env, "kind") {
@@ -300,7 +304,13 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       } else {
         None
       }
-      return emit_task("spawn", None, Some(kind), Some(spec), timeout, workdir)
+      // The harness is carried through untouched; whether it is required (agent) or refused
+      // (shell) is a semantic check the guest makes, where the offered set is known.
+      let harness = match field_str(env, "harness") {
+        Some(h) => if h.length() == 0 { None } else { Some(h) }
+        None => None
+      }
+      return emit_task("spawn", None, Some(kind), Some(spec), timeout, workdir, harness)
     }
     if op == "poll" || op == "wait" || op == "cancel" {
       let id = match field_int(env, "id") {
@@ -315,7 +325,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       } else {
         None
       }
-      return emit_task(op, Some(id), None, None, timeout, None)
+      return emit_task(op, Some(id), None, None, timeout, None, None)
     }
     return emit_error(
       "bad-op",
@@ -374,6 +384,7 @@ pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> St
       Some("shell"),
       Some(shell),
       Some(clamp_timeout(field_int(env, "timeout_s"))),
+      None,
       None,
     )
   }

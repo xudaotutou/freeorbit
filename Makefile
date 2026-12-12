@@ -67,14 +67,19 @@ check: kernel gateway audit mcp
 	@$(MAKE) --no-print-directory console-test
 	@sh tests/workspace_tests.sh
 	@sh tests/isolation_tests.sh
+	@sh tests/capability_tests.sh
 	@sh tests/exec_log_tests.sh
 	@$(MAKE) --no-print-directory mcp-test
 	@$(MAKE) --no-print-directory audit-test
 	@sh scripts/check_imports.sh
+	@sh scripts/check-docs.sh
 	@sh scripts/check-deploy-state.sh
 
 test: kernel
 	@sh tests/run_tests.sh
+
+docs-check:
+	@sh scripts/check-docs.sh
 
 check-imports: kernel
 	@sh scripts/check_imports.sh
