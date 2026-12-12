@@ -10,14 +10,14 @@
 //!
 //! It never prints the token, never writes it anywhere, and never uses a provider key for a
 //! model call. A configured launcher reads the provider key file only to hand the value to a
-//! session's gateway container (see [`orbit_console::launcher`]).
+//! session's gateway container (see [`limes_console::launcher`]).
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use orbit_console::config::{AuthMode, LauncherBackend, LISTEN_VAR};
-use orbit_console::{serve_with_shutdown, AppState, Config};
+use limes_console::config::{AuthMode, LauncherBackend, LISTEN_VAR};
+use limes_console::{serve_with_shutdown, AppState, Config};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -28,7 +28,7 @@ async fn main() -> ExitCode {
             // `{:#}` prints the whole anyhow chain, so a one-line bind failure plus the
             // hint beneath it survive. Configuration errors are single messages with the
             // instructions in them.
-            eprintln!("orbitd-console: {error:#}");
+            eprintln!("limes-console: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -38,7 +38,7 @@ async fn run() -> Result<()> {
     let config = Config::from_env()?;
     let requested = config.listen;
     // Build the launcher before binding: a misconfigured backend (for example
-    // `ORBIT_LAUNCHER=k8s` with no kubectl) must fail startup, not the first request.
+    // `LIMES_LAUNCHER=k8s` with no kubectl) must fail startup, not the first request.
     let state = Arc::new(AppState::new(config)?);
 
     let listener = TcpListener::bind(requested).await.map_err(|error| {
@@ -53,7 +53,7 @@ async fn run() -> Result<()> {
     // With port 0 the kernel picked one; report the address clients actually need.
     let address = listener.local_addr().unwrap_or(requested);
 
-    println!("orbitd-console listening on http://{address}");
+    println!("limes-console listening on http://{address}");
     println!(
         "  sessions: {}",
         state.config.home.join("sessions").display()
@@ -151,7 +151,7 @@ async fn run() -> Result<()> {
     }
     if !address.ip().is_loopback() {
         eprintln!(
-            "orbitd-console: warning: listening on a non-loopback address in {} mode; the \
+            "limes-console: warning: listening on a non-loopback address in {} mode; the \
              console has no TLS, so put it behind a TLS-terminating proxy or a private network \
              (header mode is refused here on purpose: trusting a header off loopback delegates \
              authentication to the network)",
@@ -160,16 +160,16 @@ async fn run() -> Result<()> {
     }
 
     // Retention runs in the background: once now (before the first request is likely), then
-    // every six hours. It only touches `$ORBIT_HOME/ephemeral/`, never `sessions/`.
+    // every six hours. It only touches `$LIMES_HOME/ephemeral/`, never `sessions/`.
     if state.config.retention_days > 0 {
-        tokio::spawn(orbit_console::retention::run_periodically(
+        tokio::spawn(limes_console::retention::run_periodically(
             state.config.home.clone(),
             state.config.retention_days,
         ));
     }
 
     serve_with_shutdown(listener, state, shutdown_signal()).await?;
-    println!("orbitd-console: stopped");
+    println!("limes-console: stopped");
     Ok(())
 }
 

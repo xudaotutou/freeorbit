@@ -40,7 +40,7 @@ pub fn gateway_failure(server: &str, tool: &str, status: u16, body: &str) -> Str
 pub fn transport_failure(addr: &GatewayAddr, timed_out: bool, detail: &str) -> String {
     if timed_out {
         format!(
-            "timed out calling the MCP gateway at {} ({detail}); raise ORBIT_MCP_TIMEOUT_MS \
+            "timed out calling the MCP gateway at {} ({detail}); raise LIMES_MCP_TIMEOUT_MS \
              if the tool legitimately takes longer",
             addr.authority()
         )
@@ -76,7 +76,7 @@ pub fn success_body(server: &str, tool: &str, body: &str) -> Result<String, Stri
 ///
 /// ureq classifies timeouts as `ErrorKind::Io` (a socket read/write that did not finish),
 /// so the classification alone cannot tell "refused" from "too slow"; the underlying
-/// `io::Error` can. This is what makes the message name ORBIT_MCP_TIMEOUT_MS only when the
+/// `io::Error` can. This is what makes the message name LIMES_MCP_TIMEOUT_MS only when the
 /// timeout was actually the problem.
 fn is_timeout(transport: &ureq::Transport) -> bool {
     use std::error::Error as _;
@@ -207,6 +207,6 @@ mod tests {
         assert!(unreachable.contains("127.0.0.1:18990"), "{unreachable}");
         assert!(unreachable.contains("credential gateway"), "{unreachable}");
         let timeout = transport_failure(&addr(), true, "timeout");
-        assert!(timeout.contains("ORBIT_MCP_TIMEOUT_MS"), "{timeout}");
+        assert!(timeout.contains("LIMES_MCP_TIMEOUT_MS"), "{timeout}");
     }
 }

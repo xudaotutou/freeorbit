@@ -12,7 +12,7 @@
 //! ```
 //!
 //! `owner` sits after `model`, mirroring its position in the ledger line. A line without an
-//! `owner` field (an older ledger, or a gateway started without `ORBIT_LEDGER_OWNER`) gets an
+//! `owner` field (an older ledger, or a gateway started without `LIMES_LEDGER_OWNER`) gets an
 //! empty cell — never the string "unowned": the attribution is simply absent.
 //!
 //! Missing values are empty cells, never `0` and never `null`: a call with no reported cost and

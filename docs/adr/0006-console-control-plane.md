@@ -8,7 +8,7 @@ UI and the terminal view lives in the one binary rather than a second applicatio
 
 ## Context
 
-A person who is not an operator cannot use FreeOrbit today. Everything is a shell command,
+A person who is not an operator cannot use Limes today. Everything is a shell command,
 and the TUI needs a terminal on the machine holding the sessions. Two requests arrived
 together: a browser UI, and "several sessions, started from that UI".
 

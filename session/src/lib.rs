@@ -1,6 +1,6 @@
-//! The shared reader for a FreeOrbit session directory.
+//! The shared reader for a Limes session directory.
 //!
-//! A session is a plain directory under `$ORBIT_HOME/sessions/<id>`:
+//! A session is a plain directory under `$LIMES_HOME/sessions/<id>`:
 //!
 //! ```text
 //! <session>/
@@ -12,7 +12,7 @@
 //!   log/tasks/index.jsonl     append-only record of background tasks (start/end lines)
 //! ```
 //!
-//! The console API and the host's terminal commands (`orbitd watch`, `orbitd say`) both
+//! The console API and the host's terminal commands (`limes watch`, `limes say`) both
 //! need to read this, and the whole point of this crate is that they do it *once*. It has
 //! no UI dependency — only `serde_json` and `anyhow` — so the console can depend on it
 //! without dragging a terminal toolkit in.
@@ -41,9 +41,9 @@ pub use timeline::{Event, EventKind, TimelineCache};
 /// The subdirectory of a session that holds the human's write surface.
 pub const HUMAN_DIR: &str = "human";
 
-/// `$ORBIT_HOME`, defaulting to `./.orbit` — the same rule the host uses.
+/// `$LIMES_HOME`, defaulting to `./.limes` — the same rule the host uses.
 pub fn default_home() -> std::path::PathBuf {
-    std::env::var_os("ORBIT_HOME")
+    std::env::var_os("LIMES_HOME")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(".orbit"))
+        .unwrap_or_else(|| std::path::PathBuf::from(".limes"))
 }

@@ -2,10 +2,10 @@
 //!
 //! Three pieces, none of which is the server under test:
 //!
-//! - [`Fixture`]: a throwaway `$ORBIT_HOME` with a `sessions/` tree and (optionally) a
+//! - [`Fixture`]: a throwaway `$LIMES_HOME` with a `sessions/` tree and (optionally) a
 //!   `ui-dist/`, removed on drop.
 //! - [`TestServer`]: the real router on a real TCP socket, on a kernel-assigned port. It is
-//!   the same [`orbit_console::router`] the binary serves, only wrapped in a shutdown
+//!   the same [`limes_console::router`] the binary serves, only wrapped in a shutdown
 //!   channel so a test can stop it without leaking the listener.
 //! - [`request`]: a hand-written HTTP/1.1 client over `std::net::TcpStream`.
 //!
@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use orbit_console::config::{AuthSettings, LauncherSettings};
-use orbit_console::{AppState, Config};
+use limes_console::config::{AuthSettings, LauncherSettings};
+use limes_console::{AppState, Config};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -47,7 +47,7 @@ pub const LEDGER: &str = r#"{"id":1,"event":"start","kind":"shell","at":"log/tas
 {"id":2,"event":"end","kind":"agent","at":"agents/agent-2","state":"cancelled"}
 "#;
 
-/// A throwaway `$ORBIT_HOME`.
+/// A throwaway `$LIMES_HOME`.
 pub struct Fixture {
     root: PathBuf,
 }
@@ -56,7 +56,7 @@ impl Fixture {
     pub fn new(tag: &str) -> Self {
         let unique = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "orbit-console-test-{}-{tag}-{unique}",
+            "limes-console-test-{}-{tag}-{unique}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
@@ -64,7 +64,7 @@ impl Fixture {
         Self { root }
     }
 
-    /// `$ORBIT_HOME`: sessions live at `<home>/sessions/<id>`.
+    /// `$LIMES_HOME`: sessions live at `<home>/sessions/<id>`.
     pub fn home(&self) -> &Path {
         &self.root
     }
@@ -188,7 +188,7 @@ impl TestServer {
 
     /// A server whose API may start sessions, with the given launcher settings.
     ///
-    /// The `LocalLauncher` is pointed at whatever `ORBIT_LAUNCHER_CMD` the settings name, so a
+    /// The `LocalLauncher` is pointed at whatever `LIMES_LAUNCHER_CMD` the settings name, so a
     /// test can hand it a fake runtime script without a container runtime being installed.
     pub fn start_with_launcher(fixture: &Fixture, launcher: LauncherSettings) -> Self {
         Self::start_config(fixture, TOKEN, None, launcher)
@@ -229,7 +229,7 @@ impl TestServer {
             runtime.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(std_listener)
                     .expect("hand the listener to tokio");
-                let _ = orbit_console::serve_with_shutdown(listener, state, async move {
+                let _ = limes_console::serve_with_shutdown(listener, state, async move {
                     let _ = shutdown_rx.await;
                 })
                 .await;

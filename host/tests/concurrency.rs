@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// `ORBIT_HOME` is process-global, so tests that set it must not run at the same time —
+/// `LIMES_HOME` is process-global, so tests that set it must not run at the same time —
 /// otherwise one test's temp directory becomes another's session root and the guarantees
 /// under test stop meaning anything.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -22,16 +22,16 @@ fn repo_root() -> PathBuf {
 }
 
 fn component() -> PathBuf {
-    std::env::var_os("ORBIT_AGENT_COMPONENT")
+    std::env::var_os("LIMES_AGENT_COMPONENT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| repo_root().join("dist/orbit-agent.component.wasm"))
+        .unwrap_or_else(|| repo_root().join("dist/limes-agent.component.wasm"))
 }
 
 /// Two sessions, each waiting 1.5 s on a command. Serial would take >3 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_sessions_overlap_instead_of_queueing() {
     let _env = lock_env();
-    let work = std::env::temp_dir().join(format!("orbit-conc-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("limes-conc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
 
@@ -43,12 +43,12 @@ async fn two_sessions_overlap_instead_of_queueing() {
     )
     .unwrap();
 
-    std::env::set_var("ORBIT_MOCK", &mock);
-    std::env::set_var("ORBIT_HOME", work.join(".orbit"));
-    std::env::set_var("ORBIT_WORKDIR", &work);
-    std::env::remove_var("ORBIT_MAX_COST");
+    std::env::set_var("LIMES_MOCK", &mock);
+    std::env::set_var("LIMES_HOME", work.join(".limes"));
+    std::env::set_var("LIMES_WORKDIR", &work);
+    std::env::remove_var("LIMES_MAX_COST");
 
-    let runtime = orbitd::agent_host::Runtime::new(&component(), false).expect("load the component");
+    let runtime = limes::agent_host::Runtime::new(&component(), false).expect("load the component");
 
     let started = Instant::now();
     let (a, b) = tokio::join!(
@@ -66,7 +66,7 @@ async fn two_sessions_overlap_instead_of_queueing() {
 
     // Both sessions really ran and left their own transcript.
     for id in ["conc-a", "conc-b"] {
-        let dir = orbitd::sessions::session_dir(id);
+        let dir = limes::sessions::session_dir(id);
         assert!(
             dir.join("transcript.json").is_file(),
             "session {id} left no transcript at {}",
@@ -81,16 +81,16 @@ async fn two_sessions_overlap_instead_of_queueing() {
 #[test]
 fn a_session_has_one_owner() {
     let _env = lock_env();
-    let work = std::env::temp_dir().join(format!("orbit-lock-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("limes-lock-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
-    std::env::set_var("ORBIT_HOME", work.join(".orbit"));
+    std::env::set_var("LIMES_HOME", work.join(".limes"));
 
-    let first = orbitd::sessions::SessionLock::acquire("locked").expect("first lock");
-    let second = orbitd::sessions::SessionLock::acquire("locked");
+    let first = limes::sessions::SessionLock::acquire("locked").expect("first lock");
+    let second = limes::sessions::SessionLock::acquire("locked");
     assert!(second.is_err(), "a second owner was allowed on one session");
     drop(first);
-    let third = orbitd::sessions::SessionLock::acquire("locked");
+    let third = limes::sessions::SessionLock::acquire("locked");
     assert!(third.is_ok(), "the lock was not released when its owner dropped");
     let _ = std::fs::remove_dir_all(&work);
 }
@@ -117,7 +117,7 @@ fn thread_count() -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn many_sessions_share_one_bounded_thread_pool() {
     let _env = lock_env();
-    let work = std::env::temp_dir().join(format!("orbit-pool-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("limes-pool-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
 
@@ -129,13 +129,13 @@ async fn many_sessions_share_one_bounded_thread_pool() {
     )
     .unwrap();
 
-    std::env::set_var("ORBIT_MOCK", &mock);
-    std::env::set_var("ORBIT_HOME", work.join(".orbit"));
-    std::env::set_var("ORBIT_WORKDIR", &work);
-    std::env::remove_var("ORBIT_MAX_COST");
+    std::env::set_var("LIMES_MOCK", &mock);
+    std::env::set_var("LIMES_HOME", work.join(".limes"));
+    std::env::set_var("LIMES_WORKDIR", &work);
+    std::env::remove_var("LIMES_MAX_COST");
 
     let runtime =
-        std::sync::Arc::new(orbitd::agent_host::Runtime::new(&component(), false).expect("load the component"));
+        std::sync::Arc::new(limes::agent_host::Runtime::new(&component(), false).expect("load the component"));
 
     // Control: one instance parked on its command.
     let one = {

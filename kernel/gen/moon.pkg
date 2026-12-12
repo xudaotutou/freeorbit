@@ -1,5 +1,5 @@
 import {
-  "freeorbit/kernel/gen/interface/freeorbit/kernel/api" @api,
+  "limes/kernel/gen/interface/limes/kernel/api" @api,
 }
 
 warnings = "-44"

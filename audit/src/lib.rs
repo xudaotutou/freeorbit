@@ -1,7 +1,7 @@
 //! The audit side of the gateway's usage ledger.
 //!
 //! The gateway (`gateway/gateway.mbtx`) is the one process that sees every model response, so
-//! the JSON lines it appends to `ORBIT_AUDIT_FILE` are the authoritative record of what a
+//! the JSON lines it appends to `LIMES_AUDIT_FILE` are the authoritative record of what a
 //! session spent. Each line is a link in a SHA-256 hash chain: `prev` is the previous line's
 //! `hash` (64 zeros on the first line) and `hash` is the SHA-256 of the line's JSON text with
 //! the `hash` field removed — text that ends with the `prev` field, so the previous hash is
@@ -17,7 +17,7 @@
 //! - `seal`: an HMAC-SHA256 over the whole file, so a change the chain cannot see (truncation,
 //!   a trailing byte, a wholesale re-chain) is caught by a key the gateway never holds.
 //!
-//! The optional `owner` field is attribution the gateway copied from `ORBIT_LEDGER_OWNER`, not
+//! The optional `owner` field is attribution the gateway copied from `LIMES_LEDGER_OWNER`, not
 //! an authenticated identity; `summary` groups missing owners under `unowned` rather than
 //! guessing. See `docs/audit.md` for exactly what the chain proves and what it does not.
 

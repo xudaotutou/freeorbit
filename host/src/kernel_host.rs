@@ -11,16 +11,16 @@ use wasmtime::{Config, Engine, Store};
 mod bindings {
     wasmtime::component::bindgen!({
         path: "../kernel/wit",
-        world: "orbit-kernel",
+        world: "limes-kernel",
     });
 }
 
 fn fixture_path() -> std::path::PathBuf {
-    std::env::var_os("ORBIT_KERNEL")
+    std::env::var_os("LIMES_KERNEL")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             std::path::PathBuf::from(format!(
-                "{}/../tests/fixtures/orbit-kernel.component.wasm",
+                "{}/../tests/fixtures/limes-kernel.component.wasm",
                 env!("CARGO_MANIFEST_DIR")
             ))
         })
@@ -30,7 +30,7 @@ fn err<E: std::fmt::Display>(e: E) -> anyhow::Error {
     anyhow!("{e}")
 }
 
-/// `orbitd kernel <prompt|version|step ...>`
+/// `limes kernel <prompt|version|step ...>`
 pub fn dispatch(args: &[String]) -> Result<()> {
     let sub = args
         .first()
@@ -66,7 +66,7 @@ pub fn dispatch(args: &[String]) -> Result<()> {
 }
 
 fn call<T>(
-    f: impl FnOnce(&mut Store<()>, &bindings::exports::freeorbit::kernel::api::Guest) -> Result<T>,
+    f: impl FnOnce(&mut Store<()>, &bindings::exports::limes::kernel::api::Guest) -> Result<T>,
 ) -> Result<T> {
     let mut config = Config::new();
     config.wasm_component_model(true);
@@ -75,7 +75,7 @@ fn call<T>(
         Component::from_file(&engine, fixture_path()).map_err(|e| anyhow!("loading the kernel fixture: {e}"))?;
     let linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
-    let world = bindings::OrbitKernel::instantiate(&mut store, &component, &linker)
+    let world = bindings::LimesKernel::instantiate(&mut store, &component, &linker)
         .map_err(|e| anyhow!("instantiating the kernel fixture: {e}"))?;
-    f(&mut store, world.freeorbit_kernel_api())
+    f(&mut store, world.limes_kernel_api())
 }

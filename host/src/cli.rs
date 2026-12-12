@@ -1,6 +1,6 @@
 //! The CLI: one command surface, one runtime.
 //!
-//! `orbitd run` is strictly one session. Several independent tasks are run by starting
+//! `limes run` is strictly one session. Several independent tasks are run by starting
 //! several processes (or containers) — the host does not schedule a fleet, because
 //! scheduling is either the agent's job (inside one task) or the operator's (outside).
 
@@ -16,11 +16,11 @@ use crate::workspace;
 use crate::skills;
 
 pub fn component_path() -> PathBuf {
-    std::env::var_os("ORBIT_AGENT_COMPONENT")
+    std::env::var_os("LIMES_AGENT_COMPONENT")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(format!(
-                "{}/../dist/orbit-agent.component.wasm",
+                "{}/../dist/limes-agent.component.wasm",
                 env!("CARGO_MANIFEST_DIR")
             ))
         })
@@ -31,12 +31,12 @@ fn runtime(allow_subagents: bool) -> Result<Runtime> {
 }
 
 pub fn usage() -> &'static str {
-    "usage: orbitd <command> [args]
+    "usage: limes <command> [args]
 
   run [--session <id>] [--task-file <f>] [--allow-subagents] <task>
                                                    run one session (one task);
                                                    sub-agents are off unless allowed here
-  sessions [--json]                                list sessions under $ORBIT_HOME
+  sessions [--json]                                list sessions under $LIMES_HOME
   show <id>                                        a session's record and result
   watch [<id>] [--json]                            follow a session's timeline here;
                                                     no service, no token, no browser
@@ -53,15 +53,15 @@ pub fn usage() -> &'static str {
                                                    talk to the kernel test fixture
 
 environment:
-  ORBIT_AGENT_COMPONENT  the component to load
-  ORBIT_HOME             root for sessions (default ./.orbit)
-  ORBIT_WORKDIR          where commands run (default .)
-  ORBIT_MODEL, ORBIT_API_BASE, ORBIT_API_KEY
-  ORBIT_CTX_LIMIT, ORBIT_MAX_TURNS, ORBIT_PRICE_IN/OUT/CACHED, ORBIT_MAX_COST
-  ORBIT_MOCK, ORBIT_MOCK_USAGE
-  ORBIT_SKILLS           read-only skills to index for a run (default /skills)
+  LIMES_AGENT_COMPONENT  the component to load
+  LIMES_HOME             root for sessions (default ./.limes)
+  LIMES_WORKDIR          where commands run (default .)
+  LIMES_MODEL, LIMES_API_BASE, LIMES_API_KEY
+  LIMES_CTX_LIMIT, LIMES_MAX_TURNS, LIMES_PRICE_IN/OUT/CACHED, LIMES_MAX_COST
+  LIMES_MOCK, LIMES_MOCK_USAGE
+  LIMES_SKILLS           read-only skills to index for a run (default /skills)
 
-sub-agents: off for every run unless --allow-subagents is given. ORBIT_SUBAGENTS is
+sub-agents: off for every run unless --allow-subagents is given. LIMES_SUBAGENTS is
 deliberately ignored: an inherited environment must not start a second model loop.
 "
 }
@@ -88,7 +88,7 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         "version" => {
-            println!("orbitd {}", env!("CARGO_PKG_VERSION"));
+            println!("limes {}", env!("CARGO_PKG_VERSION"));
             let rt = runtime(false)?;
             println!("protocol {}", rt.version().await?);
             Ok(())
@@ -157,7 +157,7 @@ async fn run(args: &[String]) -> Result<()> {
         }
     }
 
-    if std::env::var_os("ORBIT_EPHEMERAL").is_some_and(|v| !v.is_empty()) {
+    if std::env::var_os("LIMES_EPHEMERAL").is_some_and(|v| !v.is_empty()) {
         ephemeral = true;
     }
     if apply && !ephemeral {
@@ -167,7 +167,7 @@ async fn run(args: &[String]) -> Result<()> {
     }
     if task_file.is_none() && task_parts.len() > 1 {
         return Err(anyhow!(
-            "one process runs one session, but {} tasks were given.\n\nStart one process per task, e.g. `orbitd run \"a\" & orbitd run \"b\" &`, quote a task that contains spaces, or pass --task-file.",
+            "one process runs one session, but {} tasks were given.\n\nStart one process per task, e.g. `limes run \"a\" & limes run \"b\" &`, quote a task that contains spaces, or pass --task-file.",
             task_parts.len()
         ));
     }
@@ -178,7 +178,7 @@ async fn run(args: &[String]) -> Result<()> {
     };
     if task.trim().is_empty() {
         return Err(anyhow!(
-            "run needs a task.\n\nOne process runs one session; for several tasks start several\nprocesses, e.g. `orbitd run \"a\" & orbitd run \"b\" &`."
+            "run needs a task.\n\nOne process runs one session; for several tasks start several\nprocesses, e.g. `limes run \"a\" & limes run \"b\" &`."
         ));
     }
 
@@ -188,26 +188,26 @@ async fn run(args: &[String]) -> Result<()> {
     match skills::generate_index(&sessions::session_dir(&id)) {
         Ok(0) => {}
         Ok(n) => {
-            if std::env::var_os("ORBIT_QUIET").is_none_or(|v| v.is_empty()) {
-                eprintln!("orbitd: {n} skill(s) indexed");
+            if std::env::var_os("LIMES_QUIET").is_none_or(|v| v.is_empty()) {
+                eprintln!("limes: {n} skill(s) indexed");
             }
         }
-        Err(reason) => eprintln!("orbitd: skills: {reason} (continuing without a skill index)"),
+        Err(reason) => eprintln!("limes: skills: {reason} (continuing without a skill index)"),
     }
-    // Copy the tree in before the runtime reads ORBIT_WORKDIR, then point the session at the
+    // Copy the tree in before the runtime reads LIMES_WORKDIR, then point the session at the
     // copy. Nothing else knows: the guest, the prompt and the commands all see a directory.
     let copy = if ephemeral {
-        let source = std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string());
+        let source = std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".to_string());
         let ws = match workspace::prepare(&id, Path::new(&source)) {
             Ok(ws) => {
                 let (files, bytes) = ws.size();
-                if std::env::var_os("ORBIT_QUIET").is_none_or(|v| v.is_empty()) {
+                if std::env::var_os("LIMES_QUIET").is_none_or(|v| v.is_empty()) {
                     eprintln!(
-                        "orbitd: ephemeral workspace: {files} file(s), {bytes} bytes copied from {}",
+                        "limes: ephemeral workspace: {files} file(s), {bytes} bytes copied from {}",
                         ws.source.display()
                     );
                 }
-                std::env::set_var("ORBIT_WORKDIR", &ws.workdir);
+                std::env::set_var("LIMES_WORKDIR", &ws.workdir);
                 Some(ws)
             }
             // No copy means the run would edit the real tree: refuse rather than guess.
@@ -226,7 +226,7 @@ async fn run(args: &[String]) -> Result<()> {
         ws.write_diff(&diff)?;
         let (added, removed, modified) = diff.counts();
         eprintln!(
-            "orbitd: workspace: {added} added, {removed} removed, {modified} modified (diff at {})",
+            "limes: workspace: {added} added, {removed} removed, {modified} modified (diff at {})",
             ws.diff_path.display()
         );
         if !diff.is_empty() {
@@ -234,10 +234,10 @@ async fn run(args: &[String]) -> Result<()> {
         }
         if apply {
             ws.apply(&diff)?;
-            eprintln!("orbitd: workspace: changes applied to {}", ws.source.display());
+            eprintln!("limes: workspace: changes applied to {}", ws.source.display());
         } else if !diff.is_empty() {
             eprintln!(
-                "orbitd: the original tree is untouched; review {} then re-run with --apply, or apply it yourself",
+                "limes: the original tree is untouched; review {} then re-run with --apply, or apply it yourself",
                 ws.diff_path.display()
             );
         }
@@ -270,7 +270,7 @@ fn models() -> Result<()> {
     }
     if !listed.iter().any(|m| m.id == client.model) {
         println!(
-            "\nwarning: ORBIT_MODEL={} is not listed by this endpoint",
+            "\nwarning: LIMES_MODEL={} is not listed by this endpoint",
             client.model
         );
     }
@@ -321,12 +321,12 @@ fn show(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `orbitd watch [<id>|--json]` — follow a session's timeline in the terminal.
+/// `limes watch [<id>|--json]` — follow a session's timeline in the terminal.
 ///
 /// The terminal view of a session: it needs no service, no token and no browser, so it works
-/// over SSH on a machine where only files and `orbitd` exist. It prints the existing timeline,
+/// over SSH on a machine where only files and `limes` exist. It prints the existing timeline,
 /// then polls for new rows and stops when the session has finished and there is nothing left
-/// to print — so it also composes: `orbitd watch x | grep '^\$ '`.
+/// to print — so it also composes: `limes watch x | grep '^\$ '`.
 fn watch(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "--json");
     let id = args.iter().find(|a| !a.starts_with('-')).cloned();
@@ -342,7 +342,7 @@ fn watch(args: &[String]) -> Result<()> {
             .map(|s| s.id)
             .ok_or_else(|| anyhow!("no sessions under {}", sessions::sessions_root().display()))?,
     };
-    let session = orbit_session::Session::open(&sessions::session_dir(&id))?;
+    let session = limes_session::Session::open(&sessions::session_dir(&id))?;
     let mut seen = 0usize;
     // Printable rows first, so a person who attaches late still sees the story.
     let mut quiet_since_finish = 0usize;
@@ -380,22 +380,22 @@ fn watch(args: &[String]) -> Result<()> {
     }
 }
 
-/// `orbitd say <id> <text>` — append one line to a session's human channel.
+/// `limes say <id> <text>` — append one line to a session's human channel.
 ///
-/// The path comes from the same function the console API uses (`orbit_session::human_inbox_for`),
+/// The path comes from the same function the console API uses (`limes_session::human_inbox_for`),
 /// so a line written here lands where the running host reads it — including for a session the
 /// console started, whose channel is `<home>/human/<id>/`.
 fn say(args: &[String]) -> Result<()> {
     let (id, text) = split_id_and_text(args, "say")?;
     sessions::validate_id(&id)?;
     let home = sessions::home();
-    orbit_session::send_human(&home, &id, &text)
+    limes_session::send_human(&home, &id, &text)
         .with_context(|| format!("could not write the human channel of {id}"))?;
-    println!("sent to {id} ({})", orbit_session::human_inbox_for(&home, &id).display());
+    println!("sent to {id} ({})", limes_session::human_inbox_for(&home, &id).display());
     Ok(())
 }
 
-/// `orbitd stop <id>` — ask the running host to stop the command in flight.
+/// `limes stop <id>` — ask the running host to stop the command in flight.
 fn stop(args: &[String]) -> Result<()> {
     let id = args
         .first()
@@ -416,7 +416,7 @@ fn split_id_and_text(args: &[String], command: &str) -> Result<(String, String)>
     let text = args[1..].join(" ");
     if text.trim().is_empty() {
         return Err(anyhow!(
-            "{command} needs a message after the id: `orbitd {command} <id> \"...\"`"
+            "{command} needs a message after the id: `limes {command} <id> \"...\"`"
         ));
     }
     Ok((id, text))
@@ -464,7 +464,7 @@ fn ship(args: &[String]) -> Result<()> {
     }
     let out = match args.get(1) {
         Some(path) => PathBuf::from(path),
-        None => PathBuf::from(format!("{id}.orbitpack")),
+        None => PathBuf::from(format!("{id}.limespack")),
     };
 
     // A bundle is the session directory plus a manifest of what it contains, so the other
@@ -596,7 +596,7 @@ async fn doctor() -> Result<()> {
     if let Ok(bytes) = fs::read(&component) {
         println!("  sha256:  {}", crate::agent_host::component_sha256(&component)?);
         println!("  bytes:   {}", bytes.len());
-        match std::env::var("ORBIT_AGENT_SHA256") {
+        match std::env::var("LIMES_AGENT_SHA256") {
             Ok(pinned) if !pinned.trim().is_empty() => {
                 let actual = crate::agent_host::component_sha256(&component)?;
                 let matches = actual.eq_ignore_ascii_case(pinned.trim());
@@ -606,7 +606,7 @@ async fn doctor() -> Result<()> {
                     if matches { "matches" } else { "MISMATCH: a run will refuse to start" }
                 );
             }
-            _ => println!("  pinned:  (none; set ORBIT_AGENT_SHA256 to enforce)"),
+            _ => println!("  pinned:  (none; set LIMES_AGENT_SHA256 to enforce)"),
         }
     } else {
         println!("  (missing)");
@@ -617,10 +617,10 @@ async fn doctor() -> Result<()> {
     println!("sub-agents: off (default; enable a run with --allow-subagents)");
     if crate::agent_host::stale_subagents_env() {
         println!(
-            "  warning:  ORBIT_SUBAGENTS is set but ignored; use the --allow-subagents flag"
+            "  warning:  LIMES_SUBAGENTS is set but ignored; use the --allow-subagents flag"
         );
     }
-    println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
+    println!("workdir:   {}", std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".into()));
     let rt = runtime(false)?;
     let harnesses = rt.harness_names();
     println!("harnesses: {} (default: {})", harnesses.join(", "), rt.default_harness());
@@ -650,7 +650,7 @@ async fn doctor() -> Result<()> {
         }
         println!("context:   {} tokens", crate::llm::resolve_context_limit());
     } else {
-        println!("model:     (no ORBIT_API_KEY and no gateway; mock runs only)");
+        println!("model:     (no LIMES_API_KEY and no gateway; mock runs only)");
     }
     let _ = std::io::stdout().flush();
     Ok(())

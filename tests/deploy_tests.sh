@@ -34,17 +34,17 @@ block() { # file start end  -> the text between two section headings
 gateway=$(block "$COMPOSE" '^  gateway:' '^  agent:')
 agent=$(block "$COMPOSE" '^  agent:' '^volumes:')
 
-if printf '%s' "$gateway" | grep -qE 'ORBIT_API_KEY:'; then
+if printf '%s' "$gateway" | grep -qE 'LIMES_API_KEY:'; then
   ok "compose: the gateway holds the provider key"
 else
-  bad "compose: the gateway has no ORBIT_API_KEY"
+  bad "compose: the gateway has no LIMES_API_KEY"
 fi
-if printf '%s' "$agent" | grep -qE 'ORBIT_API_KEY:'; then
+if printf '%s' "$agent" | grep -qE 'LIMES_API_KEY:'; then
   bad "compose: the agent container is given the provider key"
 else
   ok "compose: the agent container is given no provider key"
 fi
-if printf '%s' "$agent" | grep -qE 'ORBIT_LLM_PROXY: "1"'; then
+if printf '%s' "$agent" | grep -qE 'LIMES_LLM_PROXY: "1"'; then
   ok "compose: the agent runs keyless against the gateway"
 else
   bad "compose: the agent is not in keyless mode"
@@ -56,12 +56,12 @@ else
 fi
 
 # ---- compose: the handshake that ends a one-shot session ----------------------------
-if printf '%s' "$gateway" | grep -qE 'ORBIT_GATEWAY_EXIT_FILE: /session/agent\.done'; then
+if printf '%s' "$gateway" | grep -qE 'LIMES_GATEWAY_EXIT_FILE: /session/agent\.done'; then
   ok "compose: the gateway watches for the session's done file"
 else
   bad "compose: the gateway does not watch for the done file"
 fi
-if printf '%s' "$agent" | grep -qE 'ORBIT_DONE_FILE: /session/agent\.done'; then
+if printf '%s' "$agent" | grep -qE 'LIMES_DONE_FILE: /session/agent\.done'; then
   ok "compose: the agent writes the same done file"
 else
   bad "compose: the agent does not write the done file"
@@ -94,12 +94,12 @@ if grep -qE 'sk-[A-Za-z0-9]' "$K8S"; then
 else
   ok "kubernetes: no literal key in the manifest"
 fi
-if grep -qE 'ORBIT_LLM_PROXY' "$K8S"; then
+if grep -qE 'LIMES_LLM_PROXY' "$K8S"; then
   ok "kubernetes: the agent runs keyless against the gateway"
 else
   bad "kubernetes: the agent is not in keyless mode"
 fi
-n=$(grep -cE 'ORBIT_DONE_FILE|ORBIT_GATEWAY_EXIT_FILE' "$K8S" || true)
+n=$(grep -cE 'LIMES_DONE_FILE|LIMES_GATEWAY_EXIT_FILE' "$K8S" || true)
 if [ "$n" = "2" ]; then
   ok "kubernetes: the done-file handshake is on both containers"
 else
@@ -133,10 +133,10 @@ fi
 # deploy/networkpolicy.yaml is applied separately (podman play kube ignores it), and it is
 # the only thing that keeps a command from reaching cluster-internal services or the cloud
 # metadata service. Keep it selecting the same Pod the manifest creates.
-if [ -f "$NP" ] && grep -qE '^kind: NetworkPolicy' "$NP" && grep -qE '^[[:space:]]*app: freeorbit[[:space:]]*$' "$NP"; then
-  ok "networkpolicy: a NetworkPolicy selects the app: freeorbit Pod"
+if [ -f "$NP" ] && grep -qE '^kind: NetworkPolicy' "$NP" && grep -qE '^[[:space:]]*app: limes[[:space:]]*$' "$NP"; then
+  ok "networkpolicy: a NetworkPolicy selects the app: limes Pod"
 else
-  bad "networkpolicy: deploy/networkpolicy.yaml is missing or does not select app: freeorbit"
+  bad "networkpolicy: deploy/networkpolicy.yaml is missing or does not select app: limes"
 fi
 if [ -f "$NP" ] && grep -qE '^[[:space:]]*-[[:space:]]*169\.254\.169\.254/32' "$NP"; then
   ok "networkpolicy: the cloud metadata service is excluded from egress"

@@ -9,35 +9,35 @@
 #             record (`meta.json`, `tasks/index.jsonl`) says what it decided.
 #
 # This needs a real endpoint: it is the one experiment here that cannot be scripted, because
-# the thing under test is the model's choice. Without ORBIT_API_KEY/ORBIT_MODEL it prints the
+# the thing under test is the model's choice. Without LIMES_API_KEY/LIMES_MODEL it prints the
 # command and exits 0, so `make check` never needs a key.
 #
-#   ORBIT_API_KEY=... ORBIT_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
+#   LIMES_API_KEY=... LIMES_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
 #   BENCH_TASKS="bugfix fizzbuzz" BENCH_ROUNDS=3 bench/harness-arms.sh
 #
 # enventory: BENCH_BIN, BENCH_COMPONENT (minimal), BENCH_PLAN_COMPONENT, BENCH_ROUNDS,
-#           BENCH_TASKS, BENCH_WORK, BENCH_GAP_S, ORBIT_*
+#           BENCH_TASKS, BENCH_WORK, BENCH_GAP_S, LIMES_*
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/.." && pwd)
-BENCH_BIN=${BENCH_BIN:-$ROOT/host/target/release/orbitd}
-MINIMAL=${BENCH_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
-PLAN=${BENCH_PLAN_COMPONENT:-$ROOT/dist/orbit-harness-plan.component.wasm}
+BENCH_BIN=${BENCH_BIN:-$ROOT/host/target/release/limes}
+MINIMAL=${BENCH_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
+PLAN=${BENCH_PLAN_COMPONENT:-$ROOT/dist/limes-harness-plan.component.wasm}
 BENCH_ROUNDS=${BENCH_ROUNDS:-3}
 BENCH_GAP_S=${BENCH_GAP_S:-3}
 export BENCH_WORK=${BENCH_WORK:-$HERE/work-arms}
 
 if [ ! -x "$BENCH_BIN" ] || [ ! -f "$MINIMAL" ]; then
-  echo "build first: make host kernel (missing orbitd or the minimal component)" >&2
+  echo "build first: make host kernel (missing limes or the minimal component)" >&2
   exit 1
 fi
-if [ -z "${ORBIT_API_KEY:-}" ] && [ "${ORBIT_LLM_PROXY:-}" != "1" ]; then
-  echo "skip harness arms: no ORBIT_API_KEY (or ORBIT_LLM_PROXY=1); this experiment needs a model" >&2
+if [ -z "${LIMES_API_KEY:-}" ] && [ "${LIMES_LLM_PROXY:-}" != "1" ]; then
+  echo "skip harness arms: no LIMES_API_KEY (or LIMES_LLM_PROXY=1); this experiment needs a model" >&2
   exit 0
 fi
-if [ -z "${ORBIT_MODEL:-}" ]; then
-  echo "skip harness arms: set ORBIT_MODEL as well" >&2
+if [ -z "${LIMES_MODEL:-}" ]; then
+  echo "skip harness arms: set LIMES_MODEL as well" >&2
   exit 0
 fi
 if [ ! -f "$PLAN" ]; then
@@ -49,17 +49,17 @@ if [ -z "${BENCH_TASKS:-}" ]; then
   BENCH_TASKS=$(ls "$HERE/tasks")
 fi
 
-echo "# harness arms on $(hostname), $(date -u +%Y-%m-%dT%H:%M:%SZ), model ${ORBIT_MODEL:-?}, rounds $BENCH_ROUNDS" >&2
+echo "# harness arms on $(hostname), $(date -u +%Y-%m-%dT%H:%M:%SZ), model ${LIMES_MODEL:-?}, rounds $BENCH_ROUNDS" >&2
 
 arm_minimal() {
-  BENCH_COMPONENT="$MINIMAL" ORBIT_HARNESS_NAME=minimal "$@"
+  BENCH_COMPONENT="$MINIMAL" LIMES_HARNESS_NAME=minimal "$@"
 }
 arm_plan() {
-  BENCH_COMPONENT="$PLAN" ORBIT_HARNESS_NAME=plan "$@"
+  BENCH_COMPONENT="$PLAN" LIMES_HARNESS_NAME=plan "$@"
 }
 arm_chosen() {
-  BENCH_COMPONENT="$MINIMAL" ORBIT_HARNESS_NAME=minimal \
-    ORBIT_HARNESSES="plan=$PLAN" \
+  BENCH_COMPONENT="$MINIMAL" LIMES_HARNESS_NAME=minimal \
+    LIMES_HARNESSES="plan=$PLAN" \
     BENCH_RUN_ARGS="--allow-subagents" \
     BENCH_PROMPT_PREFIX='For work that splits into independent subtasks you may spawn agent tasks with {"action":"task","op":"spawn","kind":"agent","harness":"plan","spec":"..."}; whoever you delegate to runs a planning loop. Delegation costs tokens on every turn, so use it only when splitting the work pays for itself.' "$@"
 }

@@ -23,19 +23,19 @@ import {
 /// a command may do, and never inspects the transcript. It forwards HTTP and nothing else.
 ///
 /// Configuration (all from the environment of this process):
-///   ORBIT_API_KEY or ORBIT_GATEWAY_KEY_FILE   the credential, required
-///   ORBIT_API_BASE                            provider base, e.g. https://api.openai.com/v1
-///   ORBIT_API_STYLE                           openai (default) or anthropic
-///   ORBIT_API_TAGS                            comma separated; injected into the body
-///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
-///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
-///   ORBIT_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
-///   ORBIT_AUDIT_STRICT                        1 = refuse a call whose ledger line could not
+///   LIMES_API_KEY or LIMES_GATEWAY_KEY_FILE   the credential, required
+///   LIMES_API_BASE                            provider base, e.g. https://api.openai.com/v1
+///   LIMES_API_STYLE                           openai (default) or anthropic
+///   LIMES_API_TAGS                            comma separated; injected into the body
+///   LIMES_ANTHROPIC_VERSION                   default 2023-06-01
+///   LIMES_GATEWAY_LISTEN                      default 127.0.0.1:18990
+///   LIMES_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
+///   LIMES_AUDIT_STRICT                        1 = refuse a call whose ledger line could not
 ///                                             be written (500) instead of serving unrecorded
-///   ORBIT_LEDGER_OWNER                        attribution written to every line; empty = omitted
-///   ORBIT_MCP_<SERVER>_URL                    an MCP server to expose (see below)
-///   ORBIT_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
-///   ORBIT_MCP_<SERVER>_AUTH_HEADER            header name, default authorization
+///   LIMES_LEDGER_OWNER                        attribution written to every line; empty = omitted
+///   LIMES_MCP_<SERVER>_URL                    an MCP server to expose (see below)
+///   LIMES_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
+///   LIMES_MCP_<SERVER>_AUTH_HEADER            header name, default authorization
 ///
 /// Contract:
 ///   POST /v1/chat/completions, POST /v1/messages, GET /v1/models  -> forwarded
@@ -45,7 +45,7 @@ import {
 /// Upstream status and body are passed through unchanged, including 429: retrying is the
 /// agent's business, and doing it in two places would double the wait.
 ///
-/// The usage ledger: every forwarded model call appends one JSON line to ORBIT_AUDIT_FILE
+/// The usage ledger: every forwarded model call appends one JSON line to LIMES_AUDIT_FILE
 /// with the usage the provider reported. The gateway is the only process that sees every
 /// response, so this file -- not anything the model can write -- is the authoritative record
 /// of what was spent. Appends are one write per line with O_APPEND, so concurrent requests
@@ -57,11 +57,11 @@ import {
 /// reordering or dropping a line breaks the link the following line carries. The head is
 /// kept in this process and read back from the last line at startup, so a restart continues
 /// the chain instead of starting a second one. `audit/` is the second, independent
-/// implementation that verifies it (`orbitd-audit verify`), and `docs/audit.md` says what
+/// implementation that verifies it (`limes-audit verify`), and `docs/audit.md` says what
 /// the chain does and does not prove. One writer per file: a second gateway appending to the
 /// same ledger would fork the chain.
 ///
-/// Attribution: when ORBIT_LEDGER_OWNER is non-empty, every line carries that string as an
+/// Attribution: when LIMES_LEDGER_OWNER is non-empty, every line carries that string as an
 /// `owner` field between `model` and `input_tokens`. It is a label the gateway copies from
 /// its environment -- attribution, not authentication: nothing proves who set it, and a
 /// modified or misconfigured gateway can write anyone's name. Empty owner = field omitted, so
@@ -111,7 +111,7 @@ fn strip_v1(base : String) -> String {
 
 ///|
 async fn load_config() -> Result[Cfg, String] {
-  let style = match @env.get_env_var("ORBIT_API_STYLE") {
+  let style = match @env.get_env_var("LIMES_API_STYLE") {
     Some(s) => if s == "anthropic" { "anthropic" } else { "openai" }
     None => "openai"
   }
@@ -120,22 +120,22 @@ async fn load_config() -> Result[Cfg, String] {
   } else {
     "https://api.openai.com/v1"
   }
-  let base = strip_v1(env_or("ORBIT_API_BASE", base_default))
-  let key = match @env.get_env_var("ORBIT_API_KEY") {
+  let base = strip_v1(env_or("LIMES_API_BASE", base_default))
+  let key = match @env.get_env_var("LIMES_API_KEY") {
     Some(k) => k.trim().to_owned()
     None =>
-      match @env.get_env_var("ORBIT_GATEWAY_KEY_FILE") {
+      match @env.get_env_var("LIMES_GATEWAY_KEY_FILE") {
         Some(p) => {
           let read = try {
             @fs.read_text(p)
           } catch {
-            _ => return Err("reading ORBIT_GATEWAY_KEY_FILE \{p} failed")
+            _ => return Err("reading LIMES_GATEWAY_KEY_FILE \{p} failed")
           }
           read.trim().to_owned()
         }
         None =>
           return Err(
-            "no credential: set ORBIT_API_KEY (or ORBIT_GATEWAY_KEY_FILE) for the gateway",
+            "no credential: set LIMES_API_KEY (or LIMES_GATEWAY_KEY_FILE) for the gateway",
           )
       }
   }
@@ -143,7 +143,7 @@ async fn load_config() -> Result[Cfg, String] {
     return Err("the credential is empty")
   }
   let tags : Array[String] = []
-  match @env.get_env_var("ORBIT_API_TAGS") {
+  match @env.get_env_var("LIMES_API_TAGS") {
     Some(t) =>
       for part in t.split(",") {
         let item = part.to_owned().trim().to_owned()
@@ -155,20 +155,20 @@ async fn load_config() -> Result[Cfg, String] {
   }
   // Unset means the documented default. Set to the empty string means "no ledger at all",
   // which is what a test or an operator who does not want one writes.
-  let audit = match @env.get_env_var("ORBIT_AUDIT_FILE") {
+  let audit = match @env.get_env_var("LIMES_AUDIT_FILE") {
     Some(p) => if p.trim().length() == 0 { "" } else { p }
     None => "/audit/usage.jsonl"
   }
-  // `ORBIT_AUDIT_STRICT=1` turns a ledger write failure into a failed request. Without it the
+  // `LIMES_AUDIT_STRICT=1` turns a ledger write failure into a failed request. Without it the
   // gateway keeps serving and the only trace is a stderr line: a call is paid for and never
   // recorded, and the chain still verifies because the line simply does not exist.
-  let audit_strict = match @env.get_env_var("ORBIT_AUDIT_STRICT") {
+  let audit_strict = match @env.get_env_var("LIMES_AUDIT_STRICT") {
     Some(v) => v.trim() == "1" || v.trim() == "true" || v.trim() == "yes"
     None => false
   }
   // Attribution, not authentication: the label is copied from the environment as-is, so
   // whoever configures this process decides what every line says. Empty means omit the field.
-  let owner = match @env.get_env_var("ORBIT_LEDGER_OWNER") {
+  let owner = match @env.get_env_var("LIMES_LEDGER_OWNER") {
     Some(v) => if v.trim().length() == 0 { "" } else { v }
     None => ""
   }
@@ -177,7 +177,7 @@ async fn load_config() -> Result[Cfg, String] {
     base,
     style,
     tags,
-    version: env_or("ORBIT_ANTHROPIC_VERSION", "2023-06-01"),
+    version: env_or("LIMES_ANTHROPIC_VERSION", "2023-06-01"),
     audit,
     audit_strict,
     owner,
@@ -585,11 +585,11 @@ async fn load_ledger_head(cfg : Cfg) -> Unit {
   match found {
     Some(h) => {
       ledger_chain.prev = h
-      eprintln("orbit-llm-gateway: ledger chain continues from \{h}")
+      eprintln("limes-llm-gateway: ledger chain continues from \{h}")
     }
     None =>
       eprintln(
-        "orbit-llm-gateway: warning: \{cfg.audit} does not end in a chained line; starting a new chain from genesis (archive or rotate the file if that was not intended)",
+        "limes-llm-gateway: warning: \{cfg.audit} does not end in a chained line; starting a new chain from genesis (archive or rotate the file if that was not intended)",
       )
   }
 }
@@ -599,7 +599,7 @@ async fn load_ledger_head(cfg : Cfg) -> Unit {
 /// turn the line into a link, and `append_ledger` adds them under the chain lock. Field order
 /// is part of the format because the hash covers the bytes of this object, not a reparse of it.
 /// `owner` sits between `model` and `input_tokens`, and is omitted entirely when empty (older
-/// lines, and lines written with no ORBIT_LEDGER_OWNER, have no such field and still verify).
+/// lines, and lines written with no LIMES_LEDGER_OWNER, have no such field and still verify).
 fn ledger_body(
   ts : UInt64,
   model : String,
@@ -655,7 +655,7 @@ fn ledger_line(body : String, prev : String) -> (String, String) {
 /// what is actually on disk.
 /// Append one chained line. `true` when the line is on disk.
 ///
-/// The return value is what `ORBIT_AUDIT_STRICT` acts on: a call whose record could not be
+/// The return value is what `LIMES_AUDIT_STRICT` acts on: a call whose record could not be
 /// written is a call nobody can account for, and the caller decides whether to fail it.
 async fn append_ledger(cfg : Cfg, body : String) -> Bool {
   if cfg.audit.length() == 0 {
@@ -671,7 +671,7 @@ async fn append_ledger(cfg : Cfg, body : String) -> Bool {
   } catch {
     e => {
       eprintln(
-        "orbit-llm-gateway: could not append to the usage ledger \{cfg.audit}: \{@debug.to_string(e)}",
+        "limes-llm-gateway: could not append to the usage ledger \{cfg.audit}: \{@debug.to_string(e)}",
       )
       false
     }
@@ -740,14 +740,14 @@ async fn record_usage(
 /// ---------------------------------------------------------------------------------------
 /// MCP tool calls (Phase 1: HTTP transport through this gateway)
 ///
-/// The model runs `orbit-mcp call <server> <tool>` inside the sandbox; that command posts
+/// The model runs `limes-mcp call <server> <tool>` inside the sandbox; that command posts
 /// here on loopback with no credential. This process reads the server's URL and key from
 /// ITS OWN environment, wraps the call in one JSON-RPC `tools/call`, forwards it, and
 /// returns the upstream body. The key is therefore never in the sandbox's environment, its
 /// filesystem or the model's response -- the same arrangement as the provider key.
 ///
 /// <SERVER> is the catalog name uppercased with every non-alphanumeric character folded to
-/// "_": `github` -> ORBIT_MCP_GITHUB_URL, `my-server.v2` -> ORBIT_MCP_MY_SERVER_V2_URL.
+/// "_": `github` -> LIMES_MCP_GITHUB_URL, `my-server.v2` -> LIMES_MCP_MY_SERVER_V2_URL.
 /// A server is "configured" when its URL is set; with no key it is called unauthenticated
 /// (a public MCP endpoint), which is why the absence of a key is not an error here.
 /// ---------------------------------------------------------------------------------------
@@ -767,11 +767,11 @@ enum McpLookup {
 }
 
 ///|
-/// `ORBIT_MCP_` plus the normalized server name. The same function exists in `mcp/`; the
+/// `LIMES_MCP_` plus the normalized server name. The same function exists in `mcp/`; the
 /// two are the contract between the catalog's names and the deployment's variables.
 fn mcp_env_stem(server : String) -> String {
   let buf = StringBuilder()
-  buf.write_string("ORBIT_MCP_")
+  buf.write_string("LIMES_MCP_")
   for c in server {
     if c.is_ascii_alphabetic() || c.is_ascii_digit() {
       buf.write_char(c.to_ascii_uppercase())
@@ -843,7 +843,7 @@ fn mcp_call_body(id : Double, tool : String, arguments : @json.Json) -> String {
 ///|
 /// The arguments out of the caller's body. Two shapes are accepted, and the envelope is
 /// always rebuilt here so this process is the one place that speaks JSON-RPC:
-///   {"arguments": {...}}                     the documented shim from `orbit-mcp`
+///   {"arguments": {...}}                     the documented shim from `limes-mcp`
 ///   {"jsonrpc":"2.0","method":"tools/call",...}  a full envelope, checked for agreement
 /// A body that is not an object, or that has no arguments, is a caller error (400).
 fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
@@ -945,7 +945,7 @@ async fn record_mcp(
     ledger_body(started, "mcp:\{server}/\{tool}", cfg.owner, zero, status, duration_ms, error),
   )
   if cfg.audit_strict && !called {
-    eprintln("orbit-llm-gateway: refusing the MCP call because its ledger line was not written")
+    eprintln("limes-llm-gateway: refusing the MCP call because its ledger line was not written")
   }
   ignore(called)
 }
@@ -1097,7 +1097,7 @@ async fn forward(
           500,
           "application/json",
           json_error(
-            "gateway: the usage ledger could not be written (ORBIT_AUDIT_STRICT=1), so this call is refused rather than left unrecorded",
+            "gateway: the usage ledger could not be written (LIMES_AUDIT_STRICT=1), so this call is refused rather than left unrecorded",
           ),
         )
       } else {
@@ -1214,31 +1214,31 @@ async fn main {
   let cfg = match load_config() {
     Ok(c) => c
     Err(e) => {
-      eprintln("orbit-llm-gateway: \{e}")
+      eprintln("limes-llm-gateway: \{e}")
       @env.exit(2)
     }
   }
-  let listen = env_or("ORBIT_GATEWAY_LISTEN", "127.0.0.1:18990")
+  let listen = env_or("LIMES_GATEWAY_LISTEN", "127.0.0.1:18990")
   let addr = try {
     @socket.Addr::parse(listen)
   } catch {
     _ => {
-      eprintln("orbit-llm-gateway: cannot parse ORBIT_GATEWAY_LISTEN \{listen}")
+      eprintln("limes-llm-gateway: cannot parse LIMES_GATEWAY_LISTEN \{listen}")
       @env.exit(1)
     }
   }
   let server = @http.Server(addr)
   // The key is never printed, at any verbosity.
   // stderr is unbuffered, so this is visible in `podman logs` even when detached.
-  eprintln("orbit-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
+  eprintln("limes-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
   if cfg.audit.length() > 0 {
-    eprintln("orbit-llm-gateway: usage ledger -> \{cfg.audit}")
+    eprintln("limes-llm-gateway: usage ledger -> \{cfg.audit}")
     // Before the first append, so the chain continues where the last process left it.
     load_ledger_head(cfg)
   }
   // A one-shot deployment must be able to finish: the agent writes its done file when the
   // session ends, and the gateway leaves right after it.
-  let exit_file = @env.get_env_var("ORBIT_GATEWAY_EXIT_FILE")
+  let exit_file = @env.get_env_var("LIMES_GATEWAY_EXIT_FILE")
   @async.with_task_group(fn(group) {
     match exit_file {
       Some(path) =>
@@ -1252,7 +1252,7 @@ async fn main {
                 _ => false
               }
               if done {
-                eprintln("orbit-llm-gateway: the session ended, exiting")
+                eprintln("limes-llm-gateway: the session ended, exiting")
                 @env.exit(0)
               }
             }

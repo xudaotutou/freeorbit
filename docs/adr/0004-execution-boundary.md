@@ -5,7 +5,7 @@ Date: 2026-12-10
 
 ## Context
 
-FreeOrbit runs the model's commands with `bash -lc` **inside the same container as
+Limes runs the model's commands with `bash -lc` **inside the same container as
 `orbitd`**. That is the design that was shipped, and it looked wrong the moment the
 credential question came up: a container that holds both the agent's loop and the model's
 commands cannot hide anything from those commands.

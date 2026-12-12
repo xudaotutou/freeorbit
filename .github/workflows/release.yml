@@ -104,28 +104,28 @@ jobs:
           context: .
           file: container/Containerfile
           load: true
-          tags: freeorbit:release
+          tags: limes:release
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Smoke-test the image before publishing anything
         run: |
-          docker run --rm freeorbit:release version
-          docker run --rm freeorbit:release doctor
+          docker run --rm limes:release version
+          docker run --rm limes:release doctor
           # The two binaries the image grew in 0.11: if a COPY silently stops matching a
           # build target, the image still builds and the tool is missing at run time.
-          docker run --rm --entrypoint /usr/local/bin/orbit-mcp freeorbit:release --version
-          docker run --rm --entrypoint /usr/local/bin/orbitd-audit freeorbit:release --help
+          docker run --rm --entrypoint /usr/local/bin/limes-mcp limes:release --version
+          docker run --rm --entrypoint /usr/local/bin/limes-audit limes:release --help
           docker run --rm -v "$PWD/tests:/tests:ro" \
-            -e ORBIT_MOCK=/tests/orbit-image-mock.txt \
-            freeorbit:release run "write a file in the container"
+            -e LIMES_MOCK=/tests/limes-image-mock.txt \
+            limes:release run "write a file in the container"
           # the credential sidecar refuses to start without a credential, loudly
-          if docker run --rm --entrypoint /usr/local/bin/orbit-llm-gateway freeorbit:release; then
+          if docker run --rm --entrypoint /usr/local/bin/limes-llm-gateway limes:release; then
             echo "the gateway started with no credential" >&2; exit 1
           fi
           # the source label is what links the package to this repository on GHCR
-          label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' freeorbit:release)
+          label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' limes:release)
           echo "org.opencontainers.image.source=$label"
           case "$label" in
             "https://github.com/${GITHUB_REPOSITORY}"|"https://github.com/${GITHUB_REPOSITORY}/") ;;

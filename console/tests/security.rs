@@ -86,7 +86,7 @@ fn only_the_launcher_may_name_the_gateway_key() {
     // The string is assembled so this test file itself is not a false positive if it is ever
     // scanned; only `src/` is scanned, but the habit keeps the intent obvious.
     let forbidden = [
-        concat!("ORBIT_", "API_KEY"),
+        concat!("LIMES_", "API_KEY"),
         concat!("OPENAI_", "API_KEY"),
         concat!("ANTHROPIC_", "API_KEY"),
         concat!("api", "_key"),
@@ -123,7 +123,7 @@ fn only_the_launcher_may_name_the_gateway_key() {
         );
     }
     assert!(
-        launcher.contains(concat!("ORBIT_", "API_KEY")),
+        launcher.contains(concat!("LIMES_", "API_KEY")),
         "the launcher must be the module that hands the gateway its key variable"
     );
     assert!(

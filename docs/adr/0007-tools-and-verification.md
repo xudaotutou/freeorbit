@@ -5,7 +5,7 @@ Date: 2026-12-11
 
 ## Context
 
-A proposal arrived for FreeOrbit as a single pipeline:
+A proposal arrived for Limes as a single pipeline:
 
 > explore in `jj` → solidify into a commit → prove the MoonBit package with `moon prove` →
 > distribute the tool and its proof as an OCI image from Harbor → load tools dynamically in

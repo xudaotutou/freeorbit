@@ -9,9 +9,9 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 # The mock provider records what it received next to where it runs; keep that in TMP.
 RECORDS=$TMP
@@ -39,7 +39,7 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock provider; skipping"; exit 0; }
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run make gateway)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
 
@@ -66,8 +66,8 @@ start_upstream() { # port
 
 start_gateway() { # listen-port, upstream-base, extra env...
   listen=$1; upstream=$2; shift 2
-  (cd "$RECORDS" && env ORBIT_GATEWAY_LISTEN="127.0.0.1:$listen" ORBIT_API_BASE="$upstream" \
-    ORBIT_API_KEY=sk-test-secret "$@" "$GATEWAY" > "$TMP/gw.out" 2> "$TMP/gw.err") &
+  (cd "$RECORDS" && env LIMES_GATEWAY_LISTEN="127.0.0.1:$listen" LIMES_API_BASE="$upstream" \
+    LIMES_API_KEY=sk-test-secret "$@" "$GATEWAY" > "$TMP/gw.out" 2> "$TMP/gw.err") &
   GATEWAY_PID=$!
   wait_port "$listen"
 }
@@ -146,13 +146,13 @@ check "the body arrives unchanged when no tags are configured" "$body" "$(record
 stop_gateway
 
 # ---- tags are added once, for the style that carries them in the body -----------------
-start_gateway $(($BASE + 3)) "http://127.0.0.1:$(($BASE + 1))/v1" ORBIT_API_TAGS="user=abc,team=orbit"
+start_gateway $(($BASE + 3)) "http://127.0.0.1:$(($BASE + 1))/v1" LIMES_API_TAGS="user=abc,team=limes"
 request POST $(($BASE + 3)) /v1/chat/completions "$body" > /dev/null
-check "tags are injected into the body" "user=abc,team=orbit" "$(record_tags)"
+check "tags are injected into the body" "user=abc,team=limes" "$(record_tags)"
 stop_gateway
 
 # ---- the Anthropic shape gets its own headers, and its body untouched ----------------
-start_gateway $(($BASE + 4)) "http://127.0.0.1:$(($BASE + 1))/v1" ORBIT_API_STYLE=anthropic
+start_gateway $(($BASE + 4)) "http://127.0.0.1:$(($BASE + 1))/v1" LIMES_API_STYLE=anthropic
 anthropic_body='{"model":"claude","max_tokens":10,"messages":[]}'
 request POST $(($BASE + 4)) /v1/messages "$anthropic_body" > /dev/null
 check "the Anthropic style sends x-api-key" "sk-test-secret" "$(record x_api_key)"
@@ -199,7 +199,7 @@ stop_gateway
 
 # ---- no key at all: the gateway refuses to start, and says nothing secret -------------
 rc=0
-env -u ORBIT_API_KEY -u ORBIT_GATEWAY_KEY_FILE ORBIT_GATEWAY_LISTEN=127.0.0.1:$(($BASE + 9)) \
+env -u LIMES_API_KEY -u LIMES_GATEWAY_KEY_FILE LIMES_GATEWAY_LISTEN=127.0.0.1:$(($BASE + 9)) \
   "$GATEWAY" > "$TMP/nokey.out" 2> "$TMP/nokey.err" || rc=$?
 check "a gateway with no credential exits non-zero" "2" "$rc"
 case "$(cat "$TMP/nokey.err")" in
@@ -211,7 +211,7 @@ esac
 # A sidecar that serves forever turns every Job/Pod into one that never completes. The agent
 # writes a done file when the session ends; the gateway must leave when it appears.
 start_gateway $(($BASE + 12)) "http://127.0.0.1:$(($BASE + 1))/v1" \
-  ORBIT_GATEWAY_EXIT_FILE="$TMP/session.done"
+  LIMES_GATEWAY_EXIT_FILE="$TMP/session.done"
 if kill -0 "$GATEWAY_PID" 2>/dev/null; then
   ok "the gateway keeps serving while the session is running"
 else
@@ -241,22 +241,22 @@ LLM_PID=$!
 wait_port $(($BASE + 10))
 
 rc=0
-(cd "$work" && env -u ORBIT_API_KEY -u ORBIT_LLM_PROXY ORBIT_AGENT_COMPONENT="$AGENT" \
-  ORBIT_HOME="$work/.orbit" "$ORBITD" run --session nokey "no credential" \
+(cd "$work" && env -u LIMES_API_KEY -u LIMES_LLM_PROXY LIMES_AGENT_COMPONENT="$AGENT" \
+  LIMES_HOME="$work/.limes" "$LIMES_BIN" run --session nokey "no credential" \
   > "$work/out" 2> "$work/err") || rc=$?
 check "a run with no credential fails" "1" "$rc"
 case "$(cat "$work/err")" in
-  *ORBIT_LLM_PROXY*) ok "the failure names the gateway as the alternative" ;;
+  *LIMES_LLM_PROXY*) ok "the failure names the gateway as the alternative" ;;
   *) bad "unhelpful failure: $(tail -2 "$work/err")" ;;
 esac
 
 # And with the gateway in front of the same provider, the same run goes through.
 start_gateway $(($BASE + 11)) "http://127.0.0.1:$(($BASE + 10))/v1"
 rc=0
-(cd "$work" && env -u ORBIT_API_KEY ORBIT_LLM_PROXY=1 \
-  ORBIT_API_BASE="http://127.0.0.1:$(($BASE + 11))/v1" ORBIT_MODEL=mock \
-  ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_HOME="$work/.orbit" \
-  "$ORBITD" run --session via-gateway "use the gateway" > "$work/out2" 2> "$work/err2") || rc=$?
+(cd "$work" && env -u LIMES_API_KEY LIMES_LLM_PROXY=1 \
+  LIMES_API_BASE="http://127.0.0.1:$(($BASE + 11))/v1" LIMES_MODEL=mock \
+  LIMES_AGENT_COMPONENT="$AGENT" LIMES_HOME="$work/.limes" \
+  "$LIMES_BIN" run --session via-gateway "use the gateway" > "$work/out2" 2> "$work/err2") || rc=$?
 check "a keyless run completes through the gateway" "0" "$rc"
 check "the model's answer came back" "through the gateway" "$(cat "$work/out2" 2>/dev/null || echo missing)"
 
@@ -267,10 +267,10 @@ case "$(cat "$work/err2" 2>/dev/null)" in
 esac
 
 # doctor says where the credential lives, without printing it.
-doctor=$(cd "$work" && env -u ORBIT_API_KEY ORBIT_LLM_PROXY=1 \
-  ORBIT_API_BASE="http://127.0.0.1:$(($BASE + 11))/v1" ORBIT_MODEL=mock \
-  ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_HOME="$work/.orbit" \
-  "$ORBITD" doctor 2>&1 || true)
+doctor=$(cd "$work" && env -u LIMES_API_KEY LIMES_LLM_PROXY=1 \
+  LIMES_API_BASE="http://127.0.0.1:$(($BASE + 11))/v1" LIMES_MODEL=mock \
+  LIMES_AGENT_COMPONENT="$AGENT" LIMES_HOME="$work/.limes" \
+  "$LIMES_BIN" doctor 2>&1 || true)
 case $doctor in
   *'credential gateway'*) ok "doctor reports that the key is not in this process" ;;
   *) bad "doctor did not report the gateway" ;;

@@ -1,11 +1,11 @@
 //! The `/api` surface: a JSON view of the sessions directory, plus the two control actions.
 //!
-//! Reads go through the shared `orbit-session` crate, so the console and the CLI parse a
+//! Reads go through the shared `limes-session` crate, so the console and the CLI parse a
 //! session the same way. The writes here are small and each has one owner:
 //! [`Session::send_human`] (append one line to `human/inbox.jsonl`), [`Session::request_stop`]
 //! (touch `stop`), and — when a launcher is configured — [`crate::launcher::Launcher::start`]
 //! / [`crate::launcher::Launcher::stop`], which write the console's own
-//! `$ORBIT_HOME/launches.jsonl` record. Nothing here writes `meta.json` or `transcript.json`;
+//! `$LIMES_HOME/launches.jsonl` record. Nothing here writes `meta.json` or `transcript.json`;
 //! those are the runtime's and the model's surfaces respectively (ADR 0006).
 //!
 //! Everything read here is untrusted content: `meta.json` is model-influenced and the
@@ -30,15 +30,15 @@
 //!
 //! ## Quotas and auditing
 //!
-//! A start is refused with 409 when the owner already has `ORBIT_MAX_SESSIONS_PER_OWNER`
+//! A start is refused with 409 when the owner already has `LIMES_MAX_SESSIONS_PER_OWNER`
 //! active sessions, and with 403 when the gateway's ledger attributes more than
-//! `ORBIT_MAX_SPEND_USD_PER_OWNER` to them (see [`crate::quota`] for exactly what that count
-//! trusts). Every control action appends one line to `$ORBIT_HOME/console-audit.jsonl`
+//! `LIMES_MAX_SPEND_USD_PER_OWNER` to them (see [`crate::quota`] for exactly what that count
+//! trusts). Every control action appends one line to `$LIMES_HOME/console-audit.jsonl`
 //! ([`crate::console_audit`]) — the console's own trail, complementary to the gateway's
 //! hash-chained usage ledger.
 //!
 //! Starting a session is behind the [`crate::launcher::Launcher`] seam and is a 501 unless the
-//! deployment opted in (`ORBIT_LAUNCHER=local` or `k8s`). Stopping is allowed only for a
+//! deployment opted in (`LIMES_LAUNCHER=local` or `k8s`). Stopping is allowed only for a
 //! session this console started, proved by its own append-only launch record; the object
 //! names (containers or a Pod) are rebuilt from the validated id and the recorded backend,
 //! never read out of that file.
@@ -51,7 +51,7 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use orbit_session::{Event, Session};
+use limes_session::{Event, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -136,7 +136,7 @@ pub struct SessionDetail {
     pub started: String,
     pub finished: Option<String>,
     pub summary: Option<String>,
-    /// True while the host holds the session's `.lock` (the same signal `orbitd watch` uses).
+    /// True while the host holds the session's `.lock` (the same signal `limes watch` uses).
     pub running: bool,
     /// The authenticated owner from the launch record; `null` when there is none.
     pub owner: Option<String>,
@@ -221,13 +221,13 @@ pub struct CreateSessionBody {
 /// `POST /api/sessions` — start a session through the configured launcher.
 ///
 /// 201 with the [`SessionHandle`] when the backend accepted it. 501 when the deployment has
-/// no launcher (`ORBIT_LAUNCHER=none`, the default): a read-only console says so instead of
+/// no launcher (`LIMES_LAUNCHER=none`, the default): a read-only console says so instead of
 /// pretending. A launcher failure is a 500 with the runtime's reason; a bad task or id is a
 /// 400 and starts nothing. The 409 and 403 quota refusals are documented in the module docs.
 ///
 /// The authenticated caller becomes the session's owner: it is recorded in `launches.jsonl`
 /// (authoritative), in `<session>/owner` (convenience), and passed to the gateway as
-/// `ORBIT_LEDGER_OWNER` so the spending ledger can attribute the session's cost.
+/// `LIMES_LEDGER_OWNER` so the spending ledger can attribute the session's cost.
 pub async fn create_session(
     State(state): State<Arc<AppState>>,
     Extension(identity): Extension<Identity>,
@@ -366,8 +366,8 @@ pub async fn delete_session(
 fn no_launcher_message() -> String {
     format!(
         "{NOOP_REFUSAL}: {LAUNCHER_VAR}=none is the read-only default. Restart the console \
-         with ORBIT_LAUNCHER=local (and a container runtime it may call) or \
-         ORBIT_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. \
+         with LIMES_LAUNCHER=local (and a container runtime it may call) or \
+         LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. \
          Everything else on this API keeps working."
     )
 }
@@ -380,7 +380,7 @@ fn launch_records(state: &AppState) -> HashMap<String, launcher::LaunchRecord> {
         Ok(records) => records,
         Err(error) => {
             eprintln!(
-                "orbitd-console: warning: could not read the launch record ({}); treating every \
+                "limes-console: warning: could not read the launch record ({}); treating every \
                  session as unowned: {error:#}",
                 state.config.home.join(launcher::LAUNCHES_FILE).display()
             );
@@ -552,8 +552,8 @@ async fn enforce_session_quota(state: &AppState, owner: &str) -> Result<(), ApiE
     if active as u64 >= limit {
         return Err(ApiError::conflict(format!(
             "session quota reached for {owner:?}: {active} active session(s), limit {limit} \
-             (ORBIT_MAX_SESSIONS_PER_OWNER). Stop or delete one, or set \
-             ORBIT_MAX_SESSIONS_PER_OWNER=0 for no limit."
+             (LIMES_MAX_SESSIONS_PER_OWNER). Stop or delete one, or set \
+             LIMES_MAX_SESSIONS_PER_OWNER=0 for no limit."
         )));
     }
     Ok(())
@@ -614,8 +614,8 @@ fn enforce_spend_quota(state: &AppState, owner: &str) -> Result<(), ApiError> {
             StatusCode::FORBIDDEN,
             format!(
                 "spend quota reached for {owner:?}: ${spent:.2} attributed in {} against a \
-                 limit of ${limit:.2} (ORBIT_MAX_SPEND_USD_PER_OWNER). Lines without an owner \
-                 field are not counted; set ORBIT_MAX_SPEND_USD_PER_OWNER=0 for no limit.",
+                 limit of ${limit:.2} (LIMES_MAX_SPEND_USD_PER_OWNER). Lines without an owner \
+                 field are not counted; set LIMES_MAX_SPEND_USD_PER_OWNER=0 for no limit.",
                 state.config.audit_file.display()
             ),
         ));
@@ -646,7 +646,7 @@ pub async fn retention_report(
 /// `POST /api/retention/prune` — run the sweep now (administrators only).
 ///
 /// The sweep only removes disposable `ephemeral/<session>` entries; `sessions/` is not in
-/// scope. With `ORBIT_RETENTION_DAYS=0` it removes nothing and says so.
+/// scope. With `LIMES_RETENTION_DAYS=0` it removes nothing and says so.
 pub async fn retention_prune(
     State(state): State<Arc<AppState>>,
     Extension(identity): Extension<Identity>,
@@ -792,7 +792,7 @@ pub async fn send_message(
         // The Pod's human channel is a volume only the Pod sees. Writing a file on this host
         // would look like it worked and reach nobody, so refuse and say where the door is.
         return Err(ApiError::not_implemented(format!(
-            "session {id:?} runs as a Kubernetes Pod: its human channel is inside the Pod and              is not reachable from the console. Mount a claim the console and the Pod share              (ORBIT_LAUNCHER_HUMAN_PVC) — until then this session can be stopped, not talked to."
+            "session {id:?} runs as a Kubernetes Pod: its human channel is inside the Pod and              is not reachable from the console. Mount a claim the console and the Pod share              (LIMES_LAUNCHER_HUMAN_PVC) — until then this session can be stopped, not talked to."
         )));
     }
 
@@ -801,11 +801,11 @@ pub async fn send_message(
     if backend.is_none() {
         open_session_for(&state, &identity, &id)?;
     }
-    // One resolution for every door: the console and `orbitd say` both write where the host
+    // One resolution for every door: the console and `limes say` both write where the host
     // reads. It used to be decided here (launched vs by hand), and the terminal wrote
     // somewhere else, so a person's message to a launched session vanished while the terminal
     // said it had been sent.
-    let outcome = orbit_session::send_human(&state.config.home, &id, &body.text);
+    let outcome = limes_session::send_human(&state.config.home, &id, &body.text);
     console_audit::record(
         &state.config.home,
         &identity.user,

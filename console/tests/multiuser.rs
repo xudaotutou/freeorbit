@@ -12,10 +12,10 @@
 //!   expired or mis-signed JWT, a wrong proxy secret);
 //! - ownership: another user's session answers **404**, not 403, and a session with no owner
 //!   (the CLI's) is administrator-only and listed with `owner: null`;
-//! - quotas: `ORBIT_MAX_SESSIONS_PER_OWNER` (409, with the limit and the count in the message)
-//!   and `ORBIT_MAX_SPEND_USD_PER_OWNER` (403, read from the gateway's ledger, and only from
+//! - quotas: `LIMES_MAX_SESSIONS_PER_OWNER` (409, with the limit and the count in the message)
+//!   and `LIMES_MAX_SPEND_USD_PER_OWNER` (403, read from the gateway's ledger, and only from
 //!   lines that carry the optional `owner` field);
-//! - attribution: `owner` in `launches.jsonl`, `<session>/owner`, and `ORBIT_LEDGER_OWNER` in
+//! - attribution: `owner` in `launches.jsonl`, `<session>/owner`, and `LIMES_LEDGER_OWNER` in
 //!   the gateway's container args / Pod environment — never in the agent's;
 //! - the console's own audit trail and the retention sweep (old `ephemeral/` copies go,
 //!   `sessions/` stays).
@@ -26,23 +26,23 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use common::{base_config, get, post, request_with_headers, Fixture, TestServer, TOKEN};
-use orbit_console::config::{AuthSettings, LauncherBackend, LauncherSettings};
-use orbit_console::jwt::{base64url_encode, hmac_sha256};
-use orbit_console::launcher::{read_launch, LAUNCHES_FILE, LEDGER_OWNER_VAR, OWNER_FILE};
+use limes_console::config::{AuthSettings, LauncherBackend, LauncherSettings};
+use limes_console::jwt::{base64url_encode, hmac_sha256};
+use limes_console::launcher::{read_launch, LAUNCHES_FILE, LEDGER_OWNER_VAR, OWNER_FILE};
 use serde_json::json;
 
 /// The HS256 secret the tests' "issuer" signs with. Long enough for the startup rule.
 const JWT_SECRET: &str = "test-jwt-secret-0123456789abcdef0123456789";
 
 /// A `Config` with this fixture's home and the given identity mode.
-fn config_with_auth(fixture: &Fixture, auth: AuthSettings) -> orbit_console::Config {
+fn config_with_auth(fixture: &Fixture, auth: AuthSettings) -> limes_console::Config {
     let mut config = base_config(fixture);
     config.auth = auth;
     config
 }
 
 /// A socket address for a header/JWT server: the harness always binds loopback.
-fn serve(fixture: &Fixture, config: orbit_console::Config) -> TestServer {
+fn serve(fixture: &Fixture, config: limes_console::Config) -> TestServer {
     TestServer::start_with_config(fixture, config)
 }
 
@@ -205,7 +205,7 @@ esac
         LauncherSettings {
             backend: LauncherBackend::Local,
             command: self.command.display().to_string(),
-            image: "freeorbit:test".to_string(),
+            image: "limes:test".to_string(),
             provider_key_file: Some(self.key_file.clone()),
             ..LauncherSettings::default()
         }
@@ -280,7 +280,7 @@ for arg in "$@"; do
   case "$arg" in create|get|delete) sub=$arg; break ;; esac
 done
 case "$sub" in
-  create) printf 'pod/freeorbit-created\n'; exit 0 ;;
+  create) printf 'pod/limes-created\n'; exit 0 ;;
   get)
     if [ -f "$state/pod.json" ]; then cat "$state/pod.json"; exit 0; fi
     printf 'Error from server (NotFound): pods "x" not found\n' >&2; exit 1 ;;
@@ -299,9 +299,9 @@ esac
         LauncherSettings {
             backend: LauncherBackend::K8s,
             command: self.command.display().to_string(),
-            image: "freeorbit:test".to_string(),
-            key_secret: Some("freeorbit-credentials".to_string()),
-            namespace: Some("freeorbit".to_string()),
+            image: "limes:test".to_string(),
+            key_secret: Some("limes-credentials".to_string()),
+            namespace: Some("limes".to_string()),
             ..LauncherSettings::default()
         }
     }
@@ -353,7 +353,7 @@ fn launcher_config(
     fixture: &Fixture,
     fake: &FakePodman,
     auth: AuthSettings,
-) -> orbit_console::Config {
+) -> limes_console::Config {
     fake.write_key();
     let mut config = config_with_auth(fixture, auth);
     config.launcher = fake.settings();
@@ -362,24 +362,24 @@ fn launcher_config(
 
 /// Run the console binary with an environment that makes one configuration point.
 fn run_binary(fixture: &Fixture, env: &[(&str, &str)]) -> std::process::Output {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_orbitd-console"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_limes-console"));
     // Hermetic: a developer's shell must not change what this test configures.
     for name in [
-        "ORBIT_CONSOLE_AUTH",
-        "ORBIT_CONSOLE_TOKEN",
-        "ORBIT_CONSOLE_LISTEN",
-        "ORBIT_CONSOLE_TOKEN_USER",
-        "ORBIT_CONSOLE_USER_HEADER",
-        "ORBIT_CONSOLE_PROXY_SECRET",
-        "ORBIT_CONSOLE_JWT_SECRET",
-        "ORBIT_CONSOLE_JWT_JWKS_FILE",
-        "ORBIT_RETENTION_DAYS",
-        "ORBIT_AUDIT_FILE",
-        "ORBIT_LAUNCHER",
+        "LIMES_CONSOLE_AUTH",
+        "LIMES_CONSOLE_TOKEN",
+        "LIMES_CONSOLE_LISTEN",
+        "LIMES_CONSOLE_TOKEN_USER",
+        "LIMES_CONSOLE_USER_HEADER",
+        "LIMES_CONSOLE_PROXY_SECRET",
+        "LIMES_CONSOLE_JWT_SECRET",
+        "LIMES_CONSOLE_JWT_JWKS_FILE",
+        "LIMES_RETENTION_DAYS",
+        "LIMES_AUDIT_FILE",
+        "LIMES_LAUNCHER",
     ] {
         command.env_remove(name);
     }
-    command.env("ORBIT_HOME", fixture.home());
+    command.env("LIMES_HOME", fixture.home());
     for (name, value) in env {
         command.env(name, value);
     }
@@ -456,10 +456,10 @@ fn header_mode_takes_the_user_from_the_forwarded_header() {
 #[test]
 fn header_mode_refuses_a_non_loopback_listener() {
     // The rule is enforced at configuration time, so both the library and the binary refuse.
-    let error = orbit_console::Config::from_source(
+    let error = limes_console::Config::from_source(
         |name| match name {
-            "ORBIT_CONSOLE_AUTH" => Some("header".to_string()),
-            "ORBIT_CONSOLE_LISTEN" => Some("0.0.0.0:18991".to_string()),
+            "LIMES_CONSOLE_AUTH" => Some("header".to_string()),
+            "LIMES_CONSOLE_LISTEN" => Some("0.0.0.0:18991".to_string()),
             _ => None,
         },
         None,
@@ -475,8 +475,8 @@ fn header_mode_refuses_a_non_loopback_listener() {
     let output = run_binary(
         &fixture,
         &[
-            ("ORBIT_CONSOLE_AUTH", "header"),
-            ("ORBIT_CONSOLE_LISTEN", "0.0.0.0:0"),
+            ("LIMES_CONSOLE_AUTH", "header"),
+            ("LIMES_CONSOLE_LISTEN", "0.0.0.0:0"),
         ],
     );
     assert!(!output.status.success(), "it must not start");
@@ -724,7 +724,7 @@ fn the_session_quota_returns_409_with_the_limit_and_the_current_count() {
         "the message states the current count: {error}"
     );
     assert!(
-        error.contains("ORBIT_MAX_SESSIONS_PER_OWNER"),
+        error.contains("LIMES_MAX_SESSIONS_PER_OWNER"),
         "the message names the variable: {error}"
     );
     assert_eq!(fake.runs().len(), 2, "the refused start ran nothing");
@@ -803,7 +803,7 @@ fn the_spend_quota_reads_only_attributed_ledger_lines() {
 }
 
 // =========================================================================================
-// 6. attribution: launches.jsonl, owner file, ORBIT_LEDGER_OWNER
+// 6. attribution: launches.jsonl, owner file, LIMES_LEDGER_OWNER
 // =========================================================================================
 
 #[test]

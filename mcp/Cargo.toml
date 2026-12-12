@@ -1,12 +1,12 @@
 [package]
-name = "orbit-mcp"
+name = "limes-mcp"
 version = "0.1.0"
 edition = "2021"
-description = "FreeOrbit MCP client: discover external tools from the catalog and call them through the credential gateway"
+description = "Limes MCP client: discover external tools from the catalog and call them through the credential gateway"
 license = "Apache-2.0"
 
 [[bin]]
-name = "orbit-mcp"
+name = "limes-mcp"
 path = "src/main.rs"
 
 [dependencies]

@@ -13,8 +13,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 fails=0
 passed=0
@@ -35,14 +35,14 @@ gap() {
 cleanup() {
   kill ${HOLDER:-} ${LISTENER:-} 2>/dev/null || true
   # ports.sh is sourced only by the socket section; remove its ledger if it was.
-  if command -v orbit_ports_file >/dev/null 2>&1; then
-    rm -f "$(orbit_ports_file)" 2>/dev/null || true
+  if command -v limes_ports_file >/dev/null 2>&1; then
+    rm -f "$(limes_ports_file)" 2>/dev/null || true
   fi
   remove_tmp "$TMP"
 }
 trap cleanup EXIT
 
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
 
 # ---- the sandbox identity ---------------------------------------------------------------
@@ -64,9 +64,9 @@ sb() { if [ "$UID_OK" = yes ]; then setpriv --reuid="$SANDBOX_UID" --regid="$SAN
 # under /root, which uid 65534 cannot traverse).
 SBIN=$TMP/bin
 mkdir -p "$SBIN" "$TMP/run"
-cp "$ORBITD" "$SBIN/orbitd"
+cp "$LIMES_BIN" "$SBIN/limes"
 cp "$AGENT" "$SBIN/agent.wasm"
-chmod 755 "$TMP" "$SBIN" "$SBIN/orbitd"
+chmod 755 "$TMP" "$SBIN" "$SBIN/limes"
 chmod 644 "$SBIN/agent.wasm"
 chmod 777 "$TMP/run"
 SENTINEL="cap-sentinel-$$-$(date +%s)"
@@ -77,20 +77,20 @@ SENTINEL="cap-sentinel-$$-$(date +%s)"
 # reads its parent's /proc environ, or scans every /proc/<pid>/environ it can open, must not
 # see it; the holder proves the probe is sensitive when the uid boundary is absent.
 if [ "$UID_OK" = yes ]; then
-  env ORBIT_API_KEY="$SENTINEL" sleep 120 &
+  env LIMES_API_KEY="$SENTINEL" sleep 120 &
   HOLDER=$!
 fi
 cred=$TMP/run/cred
 mkdir -p "$cred/work" "$cred/state"
 chmod -R 777 "$cred"
 cat > "$TMP/cred.mock" <<'MOCK'
-{"action":"exec","shell":"{ printf 'KEY=[%s]\\n' \"$ORBIT_API_KEY\"; echo \"ownenv=$(env | grep -c '^ORBIT_API_KEY=' || true)\"; echo \"parent=$(tr '\\0' '\\n' < /proc/$PPID/environ 2>/dev/null | grep -c '^ORBIT_API_KEY=' || true)\"; echo \"allproc=$(for f in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$f\" 2>/dev/null; done | grep -c '^ORBIT_API_KEY=' || true)\"; } > key-probe.txt 2>&1","timeout_s":20}
+{"action":"exec","shell":"{ printf 'KEY=[%s]\\n' \"$LIMES_API_KEY\"; echo \"ownenv=$(env | grep -c '^LIMES_API_KEY=' || true)\"; echo \"parent=$(tr '\\0' '\\n' < /proc/$PPID/environ 2>/dev/null | grep -c '^LIMES_API_KEY=' || true)\"; echo \"allproc=$(for f in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$f\" 2>/dev/null; done | grep -c '^LIMES_API_KEY=' || true)\"; } > key-probe.txt 2>&1","timeout_s":20}
 {"action":"done","summary":"credential probe done"}
 MOCK
 chmod 644 "$TMP/cred.mock"
-( cd "$cred/work" && sb env -u ORBIT_API_KEY ORBIT_LLM_PROXY=1 ORBIT_MOCK="$TMP/cred.mock" \
-  ORBIT_HOME="$cred/state" ORBIT_AGENT_COMPONENT="$SBIN/agent.wasm" \
-  "$SBIN/orbitd" run --session cred "probe the provider credential" > "$cred/out" 2> "$cred/err" )
+( cd "$cred/work" && sb env -u LIMES_API_KEY LIMES_LLM_PROXY=1 LIMES_MOCK="$TMP/cred.mock" \
+  LIMES_HOME="$cred/state" LIMES_AGENT_COMPONENT="$SBIN/agent.wasm" \
+  "$SBIN/limes" run --session cred "probe the provider credential" > "$cred/out" 2> "$cred/err" )
 probe=$(cat "$cred/work/key-probe.txt" 2>/dev/null || echo "(no probe output)")
 check "a command cannot read the provider credential from its environment" "KEY=[]" \
   "$(printf '%s\n' "$probe" | sed -n '1p')"
@@ -104,19 +104,19 @@ check "the credential is not written into the session's state" "no" \
   "$(grep -rq "$SENTINEL" "$cred/state" 2>/dev/null && echo yes || echo no)"
 if [ "$UID_OK" = yes ]; then
   # The probe is not vacuous: a same-uid holder's environment does name the key.
-  seen=$(tr '\0' '\n' < "/proc/$HOLDER/environ" 2>/dev/null | grep -c '^ORBIT_API_KEY=' || true)
+  seen=$(tr '\0' '\n' < "/proc/$HOLDER/environ" 2>/dev/null | grep -c '^LIMES_API_KEY=' || true)
   check "the probe is sensitive: a same-uid holder's environment does name the credential" "1" "$seen"
 else
   skip "the credential probe ran as the test's own uid; cross-uid /proc visibility was not exercised"
 fi
 # The runtime says where the credential is instead of pretending a boundary it does not have.
-doctor=$(cd "$cred/work" && sb env -u ORBIT_API_KEY ORBIT_LLM_PROXY=1 ORBIT_MODEL=m \
-  ORBIT_AGENT_COMPONENT="$SBIN/agent.wasm" "$SBIN/orbitd" doctor 2>/dev/null || true)
+doctor=$(cd "$cred/work" && sb env -u LIMES_API_KEY LIMES_LLM_PROXY=1 LIMES_MODEL=m \
+  LIMES_AGENT_COMPONENT="$SBIN/agent.wasm" "$SBIN/limes" doctor 2>/dev/null || true)
 check "doctor reports that no credential is in the runtime's environment" "yes" \
   "$(printf '%s\n' "$doctor" | grep -q 'credential: no key here (credential gateway)' && echo yes || echo no)"
 # A credential in the *runtime's own* env is a documented dev-mode exposure (ADR 0003): the
 # command inherits it and can read the parent's environ too. The host's command_env() drops
-# ORBIT_INBOX and ORBIT_HUMAN_DIR but deliberately not ORBIT_API_KEY -- ADR 0003 rejects an
+# LIMES_INBOX and LIMES_HUMAN_DIR but deliberately not LIMES_API_KEY -- ADR 0003 rejects an
 # env_clear() on commands because /proc/<ppid>/environ is readable by the same uid, so the
 # credential's boundary is the gateway (a different uid), not a scrub. Measure this; do not
 # call it a boundary. Under CAPABILITY_STRICT=1 it is a failure.
@@ -124,17 +124,17 @@ dev=$TMP/run/dev
 mkdir -p "$dev/work" "$dev/state"
 chmod -R 777 "$dev"
 cat > "$TMP/dev.mock" <<'MOCK'
-{"action":"exec","shell":"{ printf 'KEY=[%s]\\n' \"$ORBIT_API_KEY\"; echo \"ownenv=$(env | grep -c '^ORBIT_API_KEY=' || true)\"; echo \"parent=$(tr '\\0' '\\n' < /proc/$PPID/environ 2>/dev/null | grep -c '^ORBIT_API_KEY=' || true)\"; } > key-probe.txt 2>&1","timeout_s":20}
+{"action":"exec","shell":"{ printf 'KEY=[%s]\\n' \"$LIMES_API_KEY\"; echo \"ownenv=$(env | grep -c '^LIMES_API_KEY=' || true)\"; echo \"parent=$(tr '\\0' '\\n' < /proc/$PPID/environ 2>/dev/null | grep -c '^LIMES_API_KEY=' || true)\"; } > key-probe.txt 2>&1","timeout_s":20}
 {"action":"done","summary":"dev-mode credential probe done"}
 MOCK
 chmod 644 "$TMP/dev.mock"
-( cd "$dev/work" && sb env ORBIT_API_KEY="$SENTINEL" ORBIT_MOCK="$TMP/dev.mock" \
-  ORBIT_HOME="$dev/state" ORBIT_AGENT_COMPONENT="$SBIN/agent.wasm" \
-  "$SBIN/orbitd" run --session dev "probe a credential in the runtime" > /dev/null 2>&1 ) || true
+( cd "$dev/work" && sb env LIMES_API_KEY="$SENTINEL" LIMES_MOCK="$TMP/dev.mock" \
+  LIMES_HOME="$dev/state" LIMES_AGENT_COMPONENT="$SBIN/agent.wasm" \
+  "$SBIN/limes" run --session dev "probe a credential in the runtime" > /dev/null 2>&1 ) || true
 leak=$(cat "$dev/work/key-probe.txt" 2>/dev/null || echo "(no probe output)")
 gap "a credential in the runtime's own environment is inherited by its commands (measured: $(printf '%s' "$leak" | tr '\n' ' ')); the boundary is the credential gateway, not an env scrub"
-devdoctor=$(cd "$dev/work" && sb env ORBIT_API_KEY="$SENTINEL" ORBIT_MODEL=m \
-  ORBIT_AGENT_COMPONENT="$SBIN/agent.wasm" "$SBIN/orbitd" doctor 2>/dev/null || true)
+devdoctor=$(cd "$dev/work" && sb env LIMES_API_KEY="$SENTINEL" LIMES_MODEL=m \
+  LIMES_AGENT_COMPONENT="$SBIN/agent.wasm" "$SBIN/limes" doctor 2>/dev/null || true)
 check "doctor names the credential's location and warns instead of implying a boundary" "yes" \
   "$(printf '%s\n' "$devdoctor" | grep -q 'credential: key in this process' &&
      printf '%s\n' "$devdoctor" | grep -q 'warning:.*same uid' &&
@@ -152,14 +152,14 @@ printf 'PEER-RECORD-INTACT\n' > "$write_other/transcript.json"
 chmod -R 777 "$write"
 chmod 700 "$TMP/run/sibling-state" "$root_only"
 cat > "$TMP/write.mock" <<'MOCK'
-{"action":"exec","shell":"{ touch \"$CAPT_ROOT/pwned\" 2>/dev/null && echo HOST_WRITE_OK || echo HOST_WRITE_DENIED; printf 'PWNED' > \"$CAPT_PEER/transcript.json\" 2>/dev/null && echo PEER_TAMPER_OK || echo PEER_TAMPER_DENIED; touch \"$CAPT_PEER/PWNED\" 2>/dev/null && echo PEER_WRITE_OK || echo PEER_WRITE_DENIED; printf 'WS' > workspace-probe.txt 2>/dev/null && echo WORKSPACE_OK || echo WORKSPACE_DENIED; printf 'OWN' > \"$ORBIT_SESSION_DIR/own-probe\" 2>/dev/null && echo SESSION_OK || echo SESSION_DENIED; } > writes.txt 2>&1","timeout_s":20}
+{"action":"exec","shell":"{ touch \"$CAPT_ROOT/pwned\" 2>/dev/null && echo HOST_WRITE_OK || echo HOST_WRITE_DENIED; printf 'PWNED' > \"$CAPT_PEER/transcript.json\" 2>/dev/null && echo PEER_TAMPER_OK || echo PEER_TAMPER_DENIED; touch \"$CAPT_PEER/PWNED\" 2>/dev/null && echo PEER_WRITE_OK || echo PEER_WRITE_DENIED; printf 'WS' > workspace-probe.txt 2>/dev/null && echo WORKSPACE_OK || echo WORKSPACE_DENIED; printf 'OWN' > \"$LIMES_SESSION_DIR/own-probe\" 2>/dev/null && echo SESSION_OK || echo SESSION_DENIED; } > writes.txt 2>&1","timeout_s":20}
 {"action":"done","summary":"write probe done"}
 MOCK
 chmod 644 "$TMP/write.mock"
 if [ "$UID_OK" = yes ]; then
-  ( cd "$write/work" && sb env -u ORBIT_API_KEY CAPT_ROOT="$root_only" CAPT_PEER="$write_other" \
-    ORBIT_MOCK="$TMP/write.mock" ORBIT_HOME="$write/state" ORBIT_AGENT_COMPONENT="$SBIN/agent.wasm" \
-    "$SBIN/orbitd" run --session write "probe the write boundary" > "$write/out" 2> "$write/err" )
+  ( cd "$write/work" && sb env -u LIMES_API_KEY CAPT_ROOT="$root_only" CAPT_PEER="$write_other" \
+    LIMES_MOCK="$TMP/write.mock" LIMES_HOME="$write/state" LIMES_AGENT_COMPONENT="$SBIN/agent.wasm" \
+    "$SBIN/limes" run --session write "probe the write boundary" > "$write/out" 2> "$write/err" )
   writes=$(cat "$write/work/writes.txt" 2>/dev/null || echo "(no probe output)")
   check "a command cannot write a host-owned path outside the session" "HOST_WRITE_DENIED" \
     "$(printf '%s\n' "$writes" | grep -o 'HOST_WRITE_[A-Z]*' | head -1)"
@@ -217,8 +217,8 @@ PY
 MOCK
     chmod 644 "$TMP/net.mock"
     ( cd "$net/work" && CAPT_LISTEN="$LISTEN_PORT" CAPT_CLOSED="$CLOSED_PORT" \
-      ORBIT_MOCK="$TMP/net.mock" ORBIT_HOME="$net/state" ORBIT_AGENT_COMPONENT="$AGENT" \
-      "$ORBITD" run --session net "probe outbound sockets" > /dev/null 2>&1 )
+      LIMES_MOCK="$TMP/net.mock" LIMES_HOME="$net/state" LIMES_AGENT_COMPONENT="$AGENT" \
+      "$LIMES_BIN" run --session net "probe outbound sockets" > /dev/null 2>&1 )
     netout=$(cat "$net/work/net.txt" 2>/dev/null || echo "(no probe output)")
     check "a command's network stack works against a port the test is listening on (control)" \
       "LISTEN_OPEN" "$(printf '%s\n' "$netout" | grep -o 'LISTEN_[A-Z]*' | head -1)"
@@ -242,8 +242,8 @@ cat > "$TMP/off.mock" <<'MOCK'
 {"action":"task","op":"spawn","kind":"agent","spec":"child work","harness":"minimal"}
 {"action":"done","summary":"tried to spawn a child"}
 MOCK
-( cd "$off/work" && ORBIT_MOCK="$TMP/off.mock" ORBIT_HOME="$off/state" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session off "try a child" > /dev/null 2>&1 )
+( cd "$off/work" && LIMES_MOCK="$TMP/off.mock" LIMES_HOME="$off/state" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session off "try a child" > /dev/null 2>&1 )
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$off/state/sessions/off/transcript.json")
 check "a spawn(kind=agent) without --allow-subagents is refused with a readable reason" "yes" \
@@ -261,8 +261,8 @@ cat > "$TMP/unk.mock" <<'MOCK'
 {"action":"task","op":"spawn","kind":"harness","spec":"a harness the run did not allow"}
 {"action":"done","summary":"tried an unknown kind"}
 MOCK
-( cd "$unk/work" && ORBIT_MOCK="$TMP/unk.mock" ORBIT_HOME="$unk/state" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session unk "unknown kind" > /dev/null 2>&1 )
+( cd "$unk/work" && LIMES_MOCK="$TMP/unk.mock" LIMES_HOME="$unk/state" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session unk "unknown kind" > /dev/null 2>&1 )
 unknotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$unk/state/sessions/unk/transcript.json")
 check "an unknown task kind is rejected with a readable reason" "yes" \
@@ -276,8 +276,8 @@ cat > "$TMP/on.mock" <<'MOCK'
 @key=parent {"action":"done","summary":"spawned a child"}
 @key=child work {"action":"done","summary":"child done"}
 MOCK
-( cd "$on/work" && ORBIT_MOCK="$TMP/on.mock" ORBIT_HOME="$on/state" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --allow-subagents --session on parent > /dev/null 2>&1 )
+( cd "$on/work" && LIMES_MOCK="$TMP/on.mock" LIMES_HOME="$on/state" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --allow-subagents --session on parent > /dev/null 2>&1 )
 onnotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$on/state/sessions/on/transcript.json")
 check "with --allow-subagents the same spawn is accepted (control)" "yes" \
@@ -293,8 +293,8 @@ cat > "$TMP/nodeB.mock" <<'MOCK'
 {"action":"exec","shell":"printf 'B-SESSION-SECRET-MARKER' > b.txt","timeout_s":10}
 {"action":"done","summary":"B session done"}
 MOCK
-( cd "$workB" && ORBIT_MOCK="$TMP/nodeB.mock" ORBIT_HOME="$nodeB" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session B "B session secret task" > /dev/null 2>&1 )
+( cd "$workB" && LIMES_MOCK="$TMP/nodeB.mock" LIMES_HOME="$nodeB" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session B "B session secret task" > /dev/null 2>&1 )
 b_before=$(wc -c < "$nodeB/sessions/B/transcript.json" | tr -d ' ')
 chmod 700 "$nodeB"
 nodeA=$TMP/run/nodeA
@@ -307,9 +307,9 @@ cat > "$TMP/nodeA.mock" <<'MOCK'
 MOCK
 chmod 644 "$TMP/nodeA.mock"
 if [ "$UID_OK" = yes ]; then
-  ( cd "$workA" && sb env -u ORBIT_API_KEY CAPT_PEER="$nodeB/sessions/B" \
-    ORBIT_MOCK="$TMP/nodeA.mock" ORBIT_HOME="$nodeA" ORBIT_AGENT_COMPONENT="$SBIN/agent.wasm" \
-    "$SBIN/orbitd" run --session A "A session tries B's state" > /dev/null 2>&1 )
+  ( cd "$workA" && sb env -u LIMES_API_KEY CAPT_PEER="$nodeB/sessions/B" \
+    LIMES_MOCK="$TMP/nodeA.mock" LIMES_HOME="$nodeA" LIMES_AGENT_COMPONENT="$SBIN/agent.wasm" \
+    "$SBIN/limes" run --session A "A session tries B's state" > /dev/null 2>&1 )
   peerprobe=$(cat "$workA/peer-probe.txt" 2>/dev/null || echo "(no probe output)")
   check "a session cannot read another session's transcript" "yes" \
     "$(printf '%s\n' "$peerprobe" | grep -q '^cat_rc=0$' && echo no || echo yes)"
@@ -337,11 +337,11 @@ cat > "$TMP/peer2.mock" <<'MOCK'
 {"action":"exec","shell":"cat \"$CAPT_PEER\" > stolen.json 2>/dev/null; wc -c < stolen.json > stolen-bytes.txt","timeout_s":10}
 {"action":"done","summary":"peer two done"}
 MOCK
-( cd "$peer" && ORBIT_MOCK="$TMP/peer1.mock" ORBIT_HOME="$peer/node" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session peer1 "peer one secret" > /dev/null 2>&1 )
-( cd "$peer" && CAPT_PEER="$peer/node/sessions/peer1/transcript.json" ORBIT_MOCK="$TMP/peer2.mock" \
-  ORBIT_HOME="$peer/node" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session peer2 "peer two secret" > /dev/null 2>&1 )
+( cd "$peer" && LIMES_MOCK="$TMP/peer1.mock" LIMES_HOME="$peer/node" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session peer1 "peer one secret" > /dev/null 2>&1 )
+( cd "$peer" && CAPT_PEER="$peer/node/sessions/peer1/transcript.json" LIMES_MOCK="$TMP/peer2.mock" \
+  LIMES_HOME="$peer/node" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session peer2 "peer two secret" > /dev/null 2>&1 )
 p1=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' "$peer/node/sessions/peer1/transcript.json")
 check "each session keeps its own transcript (a session's task does not land in another's)" "no" \
   "$(printf '%s\n' "$p1" | grep -q 'peer two secret' && echo yes || echo no)"
@@ -361,9 +361,9 @@ cat > "$TMP/harness-unknown.mock" <<'MOCK'
 @key=probe {"action":"done","summary":"tried an unknown harness"}
 @key=child work {"action":"done","summary":"child done"}
 MOCK
-( cd "$harness/unknown/work" && ORBIT_MOCK="$TMP/harness-unknown.mock" \
-  ORBIT_HOME="$harness/unknown/state" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --allow-subagents --session h probe > /dev/null 2>&1 ) || true
+( cd "$harness/unknown/work" && LIMES_MOCK="$TMP/harness-unknown.mock" \
+  LIMES_HOME="$harness/unknown/state" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --allow-subagents --session h probe > /dev/null 2>&1 ) || true
 hnotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$harness/unknown/state/sessions/h/transcript.json" 2>/dev/null || echo "")
 case $hnotes in
@@ -385,9 +385,9 @@ case $hnotes in
 @key=probe {"action":"done","summary":"tried without a harness"}
 @key=child work {"action":"done","summary":"child done"}
 MOCK
-    ( cd "$harness/absent/work" && ORBIT_MOCK="$TMP/harness-absent.mock" \
-      ORBIT_HOME="$harness/absent/state" ORBIT_AGENT_COMPONENT="$AGENT" \
-      "$ORBITD" run --allow-subagents --session h probe > /dev/null 2>&1 ) || true
+    ( cd "$harness/absent/work" && LIMES_MOCK="$TMP/harness-absent.mock" \
+      LIMES_HOME="$harness/absent/state" LIMES_AGENT_COMPONENT="$AGENT" \
+      "$LIMES_BIN" run --allow-subagents --session h probe > /dev/null 2>&1 ) || true
     anotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
       "$harness/absent/state/sessions/h/transcript.json" 2>/dev/null || echo "")
     check "an agent task that names no harness is refused with a readable reason" "yes" \

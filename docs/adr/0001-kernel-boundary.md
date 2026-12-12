@@ -7,7 +7,7 @@ target the component model. See "Revision" at the end.
 
 ## Context
 
-FreeOrbit has to answer one question before any code: **where is the line between the
+Limes has to answer one question before any code: **where is the line between the
 agent brain and the machine it runs on?** The first sketch drew it inside Wasmtime with a
 Rust host (`local:runtime/executor`, `local:runtime/memory`) and a MoonBit component that
 called `wasi:http` and `async func`. We measured every part of that against the toolchain

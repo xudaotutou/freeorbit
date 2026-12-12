@@ -7,7 +7,7 @@ they settled. Then what is actually next, then what is refused on purpose.
 
 ## v0.6.0 — one runtime, and async imports
 
-The POSIX shell driver was removed: `orbitd` is the only runtime, one session per process, and
+The POSIX shell driver was removed: `limes` is the only runtime, one session per process, and
 `sessions`/`show`/`ship`/`adopt`/`kernel`/`doctor` moved into it, including moving a session
 between nodes with per-file hashes. The agent's WIT imports became `async func` served by one
 tokio runtime, so a turn no longer blocks the host (two 1 s commands: 2.02 s → 1.01 s —
@@ -56,7 +56,7 @@ per-file headers ship beside it rather than being absorbed.
 
 ## v0.10.0 — one reader, and the forgery hole closed
 
-`orbit-session` became the one crate that reads a session layout, for the terminal and the
+`limes-session` became the one crate that reads a session layout, for the terminal and the
 console that was coming. The security work is the important part: a model could speak in a
 person's voice (`echo '{"pwned":1}' >> "$ORBIT_INBOX"`), so the inbox variables were stripped from
 the command environment, the human directory became a read-only mount with one owner, and session
@@ -98,7 +98,7 @@ directory the model can write, and the limitation is written down rather than pa
 
 ## v0.13.0 — the terminal door
 
-`orbitd watch` / `say` / `stop`: what the full-screen TUI did, without the full-screen
+`limes watch` / `say` / `stop`: what the full-screen TUI did, without the full-screen
 application, so a machine with no service still has a way in and the same three actions compose
 in a pipeline. One function now decides where a person's message goes — the console and the
 terminal used to write different files, so a message sent to a console-launched session landed
@@ -116,8 +116,8 @@ wire test (98 assertions in jsdom) runs in CI.
 ## v0.15.0 — the command gets its own namespace, and a toolbox
 
 Each command now runs in its own user+PID namespace (`busybox unshare`, +1.38 ms measured), so a
-broad `pkill -f` cannot signal `orbitd` and `ps` shows only that command. A host that forbids
-nested namespaces degrades to the shared namespace rather than failing, and `orbitd doctor` says
+broad `pkill -f` cannot signal `limes` and `ps` shows only that command. A host that forbids
+nested namespaces degrades to the shared namespace rather than failing, and `limes doctor` says
 which mode is active ([ADR 0004](adr/0004-execution-boundary.md), revision). A separate toolbox
 image — the shipped runtime plus jj 0.48.0, deliberately without git or a remote — gives a session
 local history without adding tools to the image that ships
@@ -127,13 +127,13 @@ local history without adding tools to the image that ships
 ## v0.16.0 — the harness is a choice, and the budget is the tree's
 
 The loop became a library and a harness became a policy component over it (`kernel/loop/`,
-with `minimal` and `plan` shipping), so the operator loads a named set (`ORBIT_HARNESSES`) and
+with `minimal` and `plan` shipping), so the operator loads a named set (`LIMES_HARNESSES`) and
 the **model** picks one when it delegates: `tasks.spawn(kind=agent)` must name a harness, an
 unknown or missing name is a refused turn, and a shell task may not name one. Choosing a loop
 cannot buy a capability — every harness is loaded with the same linker and the same seven
 imports ([ADR 0008](adr/0008-harness-selection.md)). The choice is evidence, not a claim: the
 session record carries `harness` plus the component digest, the task ledger names the harness of
-every delegated task, `orbitd doctor` lists the set, and the console shows the loop on the
+every delegated task, `limes doctor` lists the set, and the console shows the loop on the
 session and on each subtask.
 
 The ceiling moved from the process to the tree: every agent under a session charges one counter

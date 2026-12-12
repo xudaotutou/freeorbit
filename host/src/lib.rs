@@ -1,4 +1,4 @@
-//! FreeOrbit host library.
+//! Limes host library.
 //!
 //! The binary is a thin CLI over this crate; tests drive the same functions the CLI does.
 

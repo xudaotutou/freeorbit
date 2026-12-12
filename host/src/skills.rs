@@ -1,7 +1,7 @@
 //! Skills are files on disk, not a protocol.
 //!
 //! A skill is a directory holding a `SKILL.md` whose frontmatter names it and says when to
-//! use it. The host does not inject them: it scans `$ORBIT_SKILLS` (default `/skills`) once
+//! use it. The host does not inject them: it scans `$LIMES_SKILLS` (default `/skills`) once
 //! per session and writes one index into that session's directory. The model-facing prompt
 //! carries a single line pointing at that file — a large static prefix is a measured
 //! disadvantage (bench/COMPARE.md), and what to read is the model's decision.
@@ -21,15 +21,15 @@ pub struct Skill {
     pub path: PathBuf,
 }
 
-/// The directory skills are read from: `$ORBIT_SKILLS`, else [`DEFAULT_SKILLS_DIR`].
+/// The directory skills are read from: `$LIMES_SKILLS`, else [`DEFAULT_SKILLS_DIR`].
 pub fn skills_dir() -> PathBuf {
-    std::env::var_os("ORBIT_SKILLS")
+    std::env::var_os("LIMES_SKILLS")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_SKILLS_DIR))
 }
 
-/// Where the index lives inside a session directory (the same `$ORBIT_SESSION_DIR` the
+/// Where the index lives inside a session directory (the same `$LIMES_SESSION_DIR` the
 /// model's commands inherit).
 pub fn index_path(session_dir: &Path) -> PathBuf {
     session_dir.join("skills").join("index.json")
@@ -58,7 +58,7 @@ pub fn discover(dir: &Path) -> Result<Vec<Skill>, String> {
         }
         match read_skill(&skill_dir, &file) {
             Ok(skill) => skills.push(skill),
-            Err(e) => eprintln!("orbitd: skills: skipping {}: {e}", file.display()),
+            Err(e) => eprintln!("limes: skills: skipping {}: {e}", file.display()),
         }
     }
     skills.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
@@ -82,7 +82,7 @@ pub fn generate_index(session_dir: &Path) -> Result<usize, String> {
     let skills = match discover(&dir) {
         Ok(skills) => skills,
         Err(e) => {
-            eprintln!("orbitd: skills: {e} (continuing without a skill index)");
+            eprintln!("limes: skills: {e} (continuing without a skill index)");
             return Ok(0);
         }
     };

@@ -1,12 +1,12 @@
 //! Print a session's timeline as plain text — the same events the console API serves and
-//! `orbitd watch` prints, with no terminal involved.
+//! `limes watch` prints, with no terminal involved.
 //!
 //! ```text
-//! cargo run --example timeline -- /path/to/.orbit/sessions/<id>
-//! cargo run --example timeline -- /path/to/.orbit/sessions/<id> 42   # only after seq 42
+//! cargo run --example timeline -- /path/to/.limes/sessions/<id>
+//! cargo run --example timeline -- /path/to/.limes/sessions/<id> 42   # only after seq 42
 //! ```
 
-use orbit_session::Session;
+use limes_session::Session;
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);

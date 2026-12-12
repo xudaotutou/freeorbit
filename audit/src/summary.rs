@@ -5,7 +5,7 @@
 //! call are different facts, and a total that hides the difference is a total someone will
 //! quote as if it were complete.
 //!
-//! The owner grouping is attribution as recorded by the gateway (`ORBIT_LEDGER_OWNER`), not an
+//! The owner grouping is attribution as recorded by the gateway (`LIMES_LEDGER_OWNER`), not an
 //! identity check: the label was copied from an environment variable nobody here can verify.
 //! Lines written without an owner — an older ledger, or a gateway started without the
 //! variable — are grouped under [`UNOWNED`], kept visibly apart from a real owner.
@@ -181,7 +181,7 @@ fn render_cost(totals: &Totals) -> String {
     }
 }
 
-/// One owner's spend, as `orbitd-audit spend --owner <name>` reports it.
+/// One owner's spend, as `limes-audit spend --owner <name>` reports it.
 ///
 /// This is the per-person view of the same ledger the summary totals: the cost the provider
 /// reported for that owner's calls, how many of them reported no cost at all (so a `$0` total

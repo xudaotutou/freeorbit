@@ -1,11 +1,11 @@
-//! `orbit-mcp` — discover and call the external tools in the machine's MCP catalog.
+//! `limes-mcp` — discover and call the external tools in the machine's MCP catalog.
 //!
 //! Phase 1: HTTP transport through the credential gateway. The model runs this inside the
 //! sandbox; the credentials live in the gateway's environment (ADR 0003), so nothing here
 //! reads, holds or prints a key.
 //!
-//!   orbit-mcp list [--json]
-//!   orbit-mcp call <server> <tool> ['<json arguments>']
+//!   limes-mcp list [--json]
+//!   limes-mcp call <server> <tool> ['<json arguments>']
 
 mod catalog;
 mod client;
@@ -18,24 +18,24 @@ use std::process::exit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
-orbit-mcp — discover and call the external tools in this machine's MCP catalog
+limes-mcp — discover and call the external tools in this machine's MCP catalog
 
 usage:
-  orbit-mcp list [--json]
-  orbit-mcp call <server> <tool> ['<json arguments>']
+  limes-mcp list [--json]
+  limes-mcp call <server> <tool> ['<json arguments>']
 
-  list            print the servers and tools in $ORBIT_MCP_CATALOG
+  list            print the servers and tools in $LIMES_MCP_CATALOG
   call            POST one JSON-RPC tools/call through the credential gateway
 
   No credential is needed here: each server's key lives in the gateway, which forwards the
-  call. The gateway is reached on loopback at ORBIT_GATEWAY_PORT (default 18990), or at the
-  host:port of ORBIT_API_BASE.
+  call. The gateway is reached on loopback at LIMES_GATEWAY_PORT (default 18990), or at the
+  host:port of LIMES_API_BASE.
 
 environment:
-  ORBIT_MCP_CATALOG      catalog path (default /mcp/catalog.json)
-  ORBIT_GATEWAY_PORT     gateway port on 127.0.0.1 (default 18990)
-  ORBIT_API_BASE         gateway base URL, used when ORBIT_GATEWAY_PORT is unset
-  ORBIT_MCP_TIMEOUT_MS   call timeout in milliseconds (default 60000)";
+  LIMES_MCP_CATALOG      catalog path (default /mcp/catalog.json)
+  LIMES_GATEWAY_PORT     gateway port on 127.0.0.1 (default 18990)
+  LIMES_API_BASE         gateway base URL, used when LIMES_GATEWAY_PORT is unset
+  LIMES_MCP_TIMEOUT_MS   call timeout in milliseconds (default 60000)";
 
 /// One printable failure: a message for stderr and the exit status.
 struct Failure {
@@ -62,7 +62,7 @@ impl Failure {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if let Err(failure) = run(&args) {
-        eprintln!("orbit-mcp: {}", failure.message);
+        eprintln!("limes-mcp: {}", failure.message);
         if failure.code == 2 {
             eprintln!("\n{USAGE}");
         }
@@ -85,7 +85,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
             Ok(())
         }
         Some("--version" | "-V") => {
-            println!("orbit-mcp {}", env!("CARGO_PKG_VERSION"));
+            println!("limes-mcp {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some(other) => Err(Failure::usage(format!("unknown command {other:?}"))),
@@ -200,7 +200,7 @@ fn warn_if_credentials_are_here(server: &str) {
             .unwrap_or(false);
         if present {
             eprintln!(
-                "orbit-mcp: warning: {name} is set in this process's environment; MCP \
+                "limes-mcp: warning: {name} is set in this process's environment; MCP \
                  credentials belong to the gateway, not the sandbox"
             );
         }

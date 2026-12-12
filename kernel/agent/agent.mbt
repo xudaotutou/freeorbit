@@ -1,6 +1,6 @@
 // The `minimal` harness: the loop with no extra policy. This is what a run loads as the
 // component it was started with, and the only harness a deployment without
-// `ORBIT_HARNESSES` offers.
+// `LIMES_HARNESSES` offers.
 //
 // Everything that makes it a harness lives here rather than in the loop, so that adding a
 // second one is a new entry package and not a branch in shared code.

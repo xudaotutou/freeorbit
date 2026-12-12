@@ -15,13 +15,13 @@
 # ports, and each script's own cleanup removes it.
 
 # The file this script's allocations are recorded in.
-orbit_ports_file() {
-  printf '%s/orbit-test-ports.%s' "${TMPDIR:-/tmp}" "$$"
+limes_ports_file() {
+  printf '%s/limes-test-ports.%s' "${TMPDIR:-/tmp}" "$$"
 }
 
 # alloc_ports <count> — print <count> distinct free ports that this script has not used yet.
 alloc_ports() {
-  python3 - "$1" "$(orbit_ports_file)" <<'PY'
+  python3 - "$1" "$(limes_ports_file)" <<'PY'
 import os, socket, sys
 want = int(sys.argv[1])
 path = sys.argv[2]
@@ -58,7 +58,7 @@ PY
 
 # alloc_block <count> — print a base port whose next <count> ports are all free and unused.
 alloc_block() {
-  python3 - "$1" "$(orbit_ports_file)" <<'PY'
+  python3 - "$1" "$(limes_ports_file)" <<'PY'
 import os, socket, sys
 span = int(sys.argv[1])
 path = sys.argv[2]

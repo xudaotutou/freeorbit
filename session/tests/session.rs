@@ -1,19 +1,19 @@
 //! Integration tests for the shared session reader: everything goes through the public API,
-//! the way the console API and `orbitd watch` will use it.
+//! the way the console API and `limes watch` will use it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use orbit_session::{EventKind, Session, TimelineCache};
+use limes_session::{EventKind, Session, TimelineCache};
 
-/// `ORBIT_HUMAN_DIR` is process-global, so the tests that touch the inbox take turns.
+/// `LIMES_HUMAN_DIR` is process-global, so the tests that touch the inbox take turns.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn env_lock() -> MutexGuard<'static, ()> {
     ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A throwaway `$ORBIT_HOME` tree with its own sessions directory.
+/// A throwaway `$LIMES_HOME` tree with its own sessions directory.
 struct Fixture {
     root: PathBuf,
 }
@@ -21,7 +21,7 @@ struct Fixture {
 impl Fixture {
     fn new(tag: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
-            "orbit-session-test-{}-{tag}",
+            "limes-session-test-{}-{tag}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
@@ -225,8 +225,8 @@ fn timeline_tolerates_a_torn_transcript_and_ledger() {
 #[test]
 fn send_human_appends_to_the_human_inbox_and_never_rewrites_the_transcript() {
     let _lock = env_lock();
-    let previous = std::env::var_os("ORBIT_HUMAN_DIR");
-    std::env::remove_var("ORBIT_HUMAN_DIR");
+    let previous = std::env::var_os("LIMES_HUMAN_DIR");
+    std::env::remove_var("LIMES_HUMAN_DIR");
 
     let fixture = Fixture::new("send");
     fixture.write("demo", "meta.json", r#"{"session":"demo"}"#);
@@ -255,25 +255,25 @@ fn send_human_appends_to_the_human_inbox_and_never_rewrites_the_transcript() {
     assert!(session.send_human("  \n").is_err(), "a blank line is refused");
 
     match previous {
-        Some(value) => std::env::set_var("ORBIT_HUMAN_DIR", value),
-        None => std::env::remove_var("ORBIT_HUMAN_DIR"),
+        Some(value) => std::env::set_var("LIMES_HUMAN_DIR", value),
+        None => std::env::remove_var("LIMES_HUMAN_DIR"),
     }
 }
 
 #[test]
-fn send_human_follows_orbit_human_dir_like_the_host_does() {
+fn send_human_follows_limes_human_dir_like_the_host_does() {
     let _lock = env_lock();
-    let previous = std::env::var_os("ORBIT_HUMAN_DIR");
+    let previous = std::env::var_os("LIMES_HUMAN_DIR");
 
     // Absolute: the location is replaced outright.
     let fixture = Fixture::new("human-dir");
     fixture.write("a", "meta.json", r#"{"session":"a"}"#);
     let dir_a = fixture.session_dir("a");
     let moved = fixture.home().join("moved-human");
-    std::env::set_var("ORBIT_HUMAN_DIR", &moved);
+    std::env::set_var("LIMES_HUMAN_DIR", &moved);
     let session = Session::open(&dir_a).unwrap();
     session.send_human("through the moved dir").unwrap();
-    std::env::remove_var("ORBIT_HUMAN_DIR");
+    std::env::remove_var("LIMES_HUMAN_DIR");
     assert_eq!(
         std::fs::read_to_string(moved.join("inbox.jsonl")).unwrap(),
         "through the moved dir\n"
@@ -283,18 +283,18 @@ fn send_human_follows_orbit_human_dir_like_the_host_does() {
     // Relative: joined onto the session directory, like the host.
     fixture.write("b", "meta.json", r#"{"session":"b"}"#);
     let dir_b = fixture.session_dir("b");
-    std::env::set_var("ORBIT_HUMAN_DIR", "outside-human");
+    std::env::set_var("LIMES_HUMAN_DIR", "outside-human");
     let session = Session::open(&dir_b).unwrap();
     session.send_human("relative").unwrap();
-    std::env::remove_var("ORBIT_HUMAN_DIR");
+    std::env::remove_var("LIMES_HUMAN_DIR");
     assert_eq!(
         std::fs::read_to_string(dir_b.join("outside-human").join("inbox.jsonl")).unwrap(),
         "relative\n"
     );
 
     match previous {
-        Some(value) => std::env::set_var("ORBIT_HUMAN_DIR", value),
-        None => std::env::remove_var("ORBIT_HUMAN_DIR"),
+        Some(value) => std::env::set_var("LIMES_HUMAN_DIR", value),
+        None => std::env::remove_var("LIMES_HUMAN_DIR"),
     }
 }
 
@@ -338,7 +338,7 @@ fn list_finds_sessions_newest_first_and_skips_non_sessions() {
 fn list_of_a_missing_home_is_empty_rather_than_an_error() {
     let _lock = env_lock();
     let missing = std::env::temp_dir().join(format!(
-        "orbit-session-test-{}-no-home",
+        "limes-session-test-{}-no-home",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&missing);
@@ -349,7 +349,7 @@ fn list_of_a_missing_home_is_empty_rather_than_an_error() {
 fn open_refuses_a_missing_directory() {
     let _lock = env_lock();
     let missing = std::env::temp_dir().join(format!(
-        "orbit-session-test-{}-missing-session",
+        "limes-session-test-{}-missing-session",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&missing);

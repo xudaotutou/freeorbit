@@ -9,23 +9,23 @@ WITBINDGEN ?= wit-bindgen
 PODMAN ?= podman
 DIST := dist
 FIXTURES := tests/fixtures
-CORE := $(DIST)/orbit-kernel.core.wasm
-COMPONENT := $(FIXTURES)/orbit-kernel.component.wasm
+CORE := $(DIST)/limes-kernel.core.wasm
+COMPONENT := $(FIXTURES)/limes-kernel.component.wasm
 GEN_WASM := kernel/_build/wasm/release/build/gen/gen.wasm
 WIT := kernel/wit
-AGENT_CORE := $(DIST)/orbit-agent.core.wasm
-AGENT_COMPONENT := $(DIST)/orbit-agent.component.wasm
+AGENT_CORE := $(DIST)/limes-agent.core.wasm
+AGENT_COMPONENT := $(DIST)/limes-agent.component.wasm
 AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 # The `plan` harness: same world, different entry package, so a second component.
-PLAN_CORE := $(DIST)/orbit-harness-plan.core.wasm
-PLAN_COMPONENT := $(DIST)/orbit-harness-plan.component.wasm
+PLAN_CORE := $(DIST)/limes-harness-plan.core.wasm
+PLAN_COMPONENT := $(DIST)/limes-harness-plan.component.wasm
 PLAN_WASM := kernel/_build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
 # The console's own target directories, on the persistent disk rather than /tmp: a /tmp
 # target directory is lost when the machine or container restarts, which turns the next
 # build into a cold one (94 s measured). Override to keep several checkouts apart.
-CONSOLE_TARGET ?= $(HOME)/.cache/freeorbit/target-console
-CONSOLE_MUSL_TARGET ?= $(HOME)/.cache/freeorbit/target-console-musl
+CONSOLE_TARGET ?= $(HOME)/.cache/limes/target-console
+CONSOLE_MUSL_TARGET ?= $(HOME)/.cache/limes/target-console-musl
 
 .PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened
 
@@ -50,20 +50,20 @@ kernel:
 # Regenerate the typed bindings after editing kernel/wit/world.wit.
 bindings:
 	cd kernel && $(WITBINDGEN) moonbit wit/world.wit --out-dir . \
-		--ignore-module-file --project-name freeorbit/kernel
+		--ignore-module-file --project-name limes/kernel
 	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
-		--ignore-module-file --project-name freeorbit/kernel --gen-dir gen-agent
+		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent
 	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
-		--ignore-module-file --project-name freeorbit/kernel --gen-dir gen-agent-plan
+		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent-plan
 	@sh scripts/gen-abi-shim.sh
 
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
 # The suites inside `check` verify each other's files with each other's binaries: the exec
-# record with `orbitd-audit`, the MCP bridge through the gateway. So the check target builds
+# record with `limes-audit`, the MCP bridge through the gateway. So the check target builds
 # them, instead of hoping an earlier step did.
 check: kernel gateway audit mcp
-	@if [ ! -x host/target/release/orbitd ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
+	@if [ ! -x host/target/release/limes ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
 	@sh tests/run_tests.sh
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh
@@ -87,6 +87,7 @@ check: kernel gateway audit mcp
 	@$(MAKE) --no-print-directory mcp-test
 	@$(MAKE) --no-print-directory audit-test
 	@sh scripts/check_imports.sh
+	@sh scripts/check-names.sh
 	@sh scripts/check-docs.sh
 	@sh scripts/check-deploy-state.sh
 
@@ -110,11 +111,11 @@ host-musl: kernel
 	rustup target add $(MUSL_TARGET) >/dev/null
 	cd host && CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
 		cargo build --release --target $(MUSL_TARGET)
-	@printf 'built host/target/$(MUSL_TARGET)/release/orbitd (%s bytes, static)\n' \
-		"$$(wc -c < host/target/$(MUSL_TARGET)/release/orbitd | tr -d ' ')"
+	@printf 'built host/target/$(MUSL_TARGET)/release/limes (%s bytes, static)\n' \
+		"$$(wc -c < host/target/$(MUSL_TARGET)/release/limes | tr -d ' ')"
 
 host-run: host
-	cd host && ORBIT_KERNEL=../$(COMPONENT) ./target/release/orbitd kernel version
+	cd host && LIMES_KERNEL=../$(COMPONENT) ./target/release/limes kernel version
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
@@ -132,14 +133,14 @@ ui:
 ui-check:
 	cd ui && $(MOON) check --target js
 
-# The shared session reader, with no UI dependency: the console API and `orbitd watch` parse
+# The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.
 session-test:
 	cd session && cargo test
 
 # The console control plane (ADR 0006): a read-mostly JSON API over the same session reader
 # the host uses, plus the static UI. It holds no provider key and refuses to start without
-# ORBIT_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ build.
+# LIMES_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ build.
 #
 # The release profile carries LTO and `codegen-units = 1`, so a release relink costs ~40 s
 # (measured) even when one line changed: that is the shipping build, not the inner loop.
@@ -148,8 +149,8 @@ session-test:
 
 console:
 	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo build --release
-	@printf 'built $(CONSOLE_TARGET)/release/orbitd-console (%s bytes)\n' \
-		"$$(wc -c < $(CONSOLE_TARGET)/release/orbitd-console | tr -d ' ')"
+	@printf 'built $(CONSOLE_TARGET)/release/limes-console (%s bytes)\n' \
+		"$$(wc -c < $(CONSOLE_TARGET)/release/limes-console | tr -d ' ')"
 
 # The development loop: type-check the API without linking it. Sub-second after the first
 # run, so it is cheap enough to run after every edit.
@@ -159,8 +160,8 @@ console-check:
 # A debug binary for running the service by hand: no LTO, no codegen-units=1.
 console-dev:
 	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo build
-	@printf 'built $(CONSOLE_TARGET)/debug/orbitd-console (%s bytes)\n' \
-		"$$(wc -c < $(CONSOLE_TARGET)/debug/orbitd-console | tr -d ' ')"
+	@printf 'built $(CONSOLE_TARGET)/debug/limes-console (%s bytes)\n' \
+		"$$(wc -c < $(CONSOLE_TARGET)/debug/limes-console | tr -d ' ')"
 
 console-test:
 	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo test
@@ -171,10 +172,10 @@ console-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
 	cd console && CARGO_TARGET_DIR=$(CONSOLE_MUSL_TARGET) \
 		cargo build --release --target $(MUSL_TARGET)
-	@printf 'built $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/orbitd-console (%s bytes, static)\n' \
-		"$$(wc -c < $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/orbitd-console | tr -d ' ')"
+	@printf 'built $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/limes-console (%s bytes, static)\n' \
+		"$$(wc -c < $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/limes-console | tr -d ' ')"
 
-# Real-model smoke test: skipped unless ORBIT_API_KEY (and ORBIT_MODEL) are set, so the
+# Real-model smoke test: skipped unless LIMES_API_KEY (and LIMES_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.
 smoke-model: host
 	@sh tests/model_smoke.sh
@@ -189,7 +190,7 @@ host-test: kernel host
 # Written in MoonBit and built natively with -static, so the image gains one self-contained
 # file (~1.6 MB) and no runtime. It forwards HTTP and decides nothing.
 MOONCC := $(CURDIR)/scripts/mooncc
-GATEWAY := gateway/orbit-llm-gateway
+GATEWAY := gateway/limes-llm-gateway
 
 gateway:
 	cd gateway && MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar \
@@ -216,35 +217,35 @@ gateway-ledger-test: gateway
 .PHONY: audit audit-test audit-musl
 audit:
 	cd audit && cargo build --release
-	@printf 'built audit/target/release/orbitd-audit (%s bytes)\n' \
-		"$$(wc -c < audit/target/release/orbitd-audit | tr -d ' ')"
+	@printf 'built audit/target/release/limes-audit (%s bytes)\n' \
+		"$$(wc -c < audit/target/release/limes-audit | tr -d ' ')"
 
 audit-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
 	cd audit && cargo build --release --target $(MUSL_TARGET)
-	@printf 'built audit/target/$(MUSL_TARGET)/release/orbitd-audit (%s bytes, static)\n' \
-		"$$(wc -c < audit/target/$(MUSL_TARGET)/release/orbitd-audit | tr -d ' ')"
+	@printf 'built audit/target/$(MUSL_TARGET)/release/limes-audit (%s bytes, static)\n' \
+		"$$(wc -c < audit/target/$(MUSL_TARGET)/release/limes-audit | tr -d ' ')"
 
 audit-test: audit gateway
 	cd audit && cargo test
 	@sh tests/audit_tests.sh
 
-# The MCP client (Phase 1): `orbit-mcp list` reads the mounted catalog, `orbit-mcp call`
+# The MCP client (Phase 1): `limes-mcp list` reads the mounted catalog, `limes-mcp call`
 # posts one JSON-RPC tools/call through the credential gateway. The model runs it inside
 # the sandbox, so it holds no credential and speaks only loopback HTTP.
 .PHONY: mcp mcp-musl mcp-test
 mcp:
 	cd mcp && cargo build --release
-	@printf 'built mcp/target/release/orbit-mcp (%s bytes)\n' \
-		"$$(wc -c < mcp/target/release/orbit-mcp | tr -d ' ')"
+	@printf 'built mcp/target/release/limes-mcp (%s bytes)\n' \
+		"$$(wc -c < mcp/target/release/limes-mcp | tr -d ' ')"
 
 # The same static-Linux promise as the host and the console: the binary is COPYd into the
 # image, so it must not need a libc.
 mcp-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
 	cd mcp && cargo build --release --target $(MUSL_TARGET)
-	@printf 'built mcp/target/$(MUSL_TARGET)/release/orbit-mcp (%s bytes, static)\n' \
-		"$$(wc -c < mcp/target/$(MUSL_TARGET)/release/orbit-mcp | tr -d ' ')"
+	@printf 'built mcp/target/$(MUSL_TARGET)/release/limes-mcp (%s bytes, static)\n' \
+		"$$(wc -c < mcp/target/$(MUSL_TARGET)/release/limes-mcp | tr -d ' ')"
 
 # Offline and key-free: a python mock MCP server, a real gateway that holds the fake
 # credential, and the real client on loopback. Also runs the crate's unit tests.
@@ -260,20 +261,20 @@ run-hardened: host-musl gateway
 # Run one task with the embedded runtime. WORKDIR is where the agent's commands run.
 WORKDIR ?= $(CURDIR)
 host-agent: host
-	@ORBIT_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) ORBIT_WORKDIR=$(WORKDIR) \
-		host/target/release/orbitd run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
+	@LIMES_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) LIMES_WORKDIR=$(WORKDIR) \
+		host/target/release/limes run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
 image: kernel host-musl gateway mcp-musl audit-musl
-	$(PODMAN) build -t freeorbit:dev -f container/Containerfile .
+	$(PODMAN) build -t limes:dev -f container/Containerfile .
 
 # The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
-# `freeorbit:dev`, so it depends on `image` and inherits the component, the entrypoint, the
+# `limes:dev`, so it depends on `image` and inherits the component, the entrypoint, the
 # uid and the hardening. Manual only -- not in `all`, `check` or the release path, because a
 # session that wants version control should opt in to it. See container/Containerfile.toolbox
 # and ADR 0007 for what it can and cannot do without git.
 .PHONY: image-toolbox
 image-toolbox: image
-	$(PODMAN) build --build-arg BASE=freeorbit:dev -t freeorbit:toolbox -f container/Containerfile.toolbox .
+	$(PODMAN) build --build-arg BASE=limes:dev -t limes:toolbox -f container/Containerfile.toolbox .
 
 clean:
 	rm -rf $(DIST)

@@ -85,7 +85,7 @@ one-second command finish in ~1.4 s and the thread count does not move.
 
 Two consequences worth being precise about:
 
-- **The CLI does not use it for concurrent root sessions.** `orbitd run` is one root session
+- **The CLI does not use it for concurrent root sessions.** `limes run` is one root session
   per process on purpose: how many independent tasks run at once belongs to the operator
   (more containers), not to the runtime. Sub-agents are the instances that park on the pool:
   a session tree's children share one driver thread, so a sub-agent costs a store and a fiber.
@@ -156,7 +156,7 @@ That fixes the shape of the feature:
 
 Stage A is in the tree: `execute`, `complete` and `run` are `async func`, the host uses
 `component-model-async` + tokio. The library API drives several sessions in one process
-(`orbitd::agent_host::Runtime::run` is `&self`, so callers can `join!` two of them — the
+(`limes::agent_host::Runtime::run` is `&self`, so callers can `join!` two of them — the
 concurrency test does), while the CLI stays one root session per process on purpose. Measured on the shipping shape (static musl binary):
 
 ```
@@ -234,7 +234,7 @@ $ ldd target/x86_64-unknown-linux-musl/release/muxhost
 ```
 
 Same numbers as glibc, with no libc dependency. Size: **25.7 MB** static musl for the async
-spike host versus **11.2 MB** for today's synchronous `orbitd` — the async feature, tokio and
+spike host versus **11.2 MB** for today's synchronous `limes` — the async feature, tokio and
 the fiber/stream code roughly double the host.
 
 A separate deployment detail surfaced while checking: upstream's **musl** `wasmtime` CLI is

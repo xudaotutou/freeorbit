@@ -15,7 +15,7 @@ docs
 host/target/x86_64-unknown-linux-musl/*
 !host/target/x86_64-unknown-linux-musl/release
 host/target/x86_64-unknown-linux-musl/release/*
-!host/target/x86_64-unknown-linux-musl/release/orbitd
+!host/target/x86_64-unknown-linux-musl/release/limes
 # The new binaries follow the same rule as the host: only the final static artifact, not the
 # dependency cache (which is ~135 MB per crate).
 mcp/target/debug
@@ -23,13 +23,13 @@ mcp/target/release
 mcp/target/x86_64-unknown-linux-musl/*
 !mcp/target/x86_64-unknown-linux-musl/release
 mcp/target/x86_64-unknown-linux-musl/release/*
-!mcp/target/x86_64-unknown-linux-musl/release/orbit-mcp
+!mcp/target/x86_64-unknown-linux-musl/release/limes-mcp
 audit/target/debug
 audit/target/release
 audit/target/x86_64-unknown-linux-musl/*
 !audit/target/x86_64-unknown-linux-musl/release
 audit/target/x86_64-unknown-linux-musl/release/*
-!audit/target/x86_64-unknown-linux-musl/release/orbitd-audit
+!audit/target/x86_64-unknown-linux-musl/release/limes-audit
 console/target
 session/target
 ui/_build

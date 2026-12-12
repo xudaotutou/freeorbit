@@ -4,7 +4,7 @@
 #   CMD_API_KEY=... BENCH_BIN=... BENCH_COMPONENT=... sh bench/compare.sh
 #
 # Each harness runs non-interactively in its own fresh workdir:
-#   freeorbit  orbitd run
+#   limes  limes run
 #   opencode   opencode run --auto --format json
 #   pi         pi -p --mode json
 #   cmd        cmd -p --yolo --output-format json      (Command Code)
@@ -17,11 +17,11 @@ ROUNDS=${ROUNDS:-3}
 GAP=${GAP:-2}
 CAP=${CAP:-900}
 MODEL=${MODEL:-deepseek/deepseek-v4-flash}
-WORK=${WORK:-/tmp/freeorbit-compare}
+WORK=${WORK:-/tmp/limes-compare}
 BIN=${BENCH_BIN:?set BENCH_BIN}
 COMPONENT=${BENCH_COMPONENT:?set BENCH_COMPONENT}
 KEY=${CMD_API_KEY:?set CMD_API_KEY}
-HARNESSES=${HARNESSES:-freeorbit opencode pi cmd}
+HARNESSES=${HARNESSES:-limes opencode pi cmd}
 if [ -z "${TASKS:-}" ]; then TASKS=$(ls "$HERE/tasks"); fi
 BASE=https://api.commandcode.ai/provider/v1
 
@@ -42,6 +42,9 @@ for task in $TASKS; do
   round=1
   while [ "$round" -le "$ROUNDS" ]; do
     for harness in $(rotate "$HARNESSES" $((round - 1))); do
+      # `freeorbit` was the harness name before the rename: accept it so a saved v0.7.0
+      # command still runs, but record the current name.
+      case "$harness" in freeorbit) harness=limes ;; esac
       dir="$WORK/$harness/$task/r$round"
       rm -rf "$dir"; mkdir -p "$dir"
       cd "$dir"
@@ -51,10 +54,10 @@ for task in $TASKS; do
       started=$(date +%s%N)
       rc=0
       case "$harness" in
-        freeorbit)
-          timeout "$CAP" env ORBIT_AGENT_COMPONENT="$COMPONENT" ORBIT_HOME="$dir/.orbit" \
-            ORBIT_WORKDIR="$dir" ORBIT_API_BASE="$BASE" ORBIT_API_KEY="$KEY" \
-            ORBIT_MODEL="$MODEL" ORBIT_MAX_TURNS=20 ORBIT_LLM_RETRIES=2 \
+        limes)
+          timeout "$CAP" env LIMES_AGENT_COMPONENT="$COMPONENT" LIMES_HOME="$dir/.limes" \
+            LIMES_WORKDIR="$dir" LIMES_API_BASE="$BASE" LIMES_API_KEY="$KEY" \
+            LIMES_MODEL="$MODEL" LIMES_MAX_TURNS=20 LIMES_LLM_RETRIES=2 \
             "$BIN" run --session bench "$prompt" < /dev/null > agent.stdout 2> agent.stderr || rc=$?
           ;;
         opencode)

@@ -1,6 +1,6 @@
 //! A workspace the model may destroy.
 //!
-//! Today `ORBIT_WORKDIR` is a bind mount of a directory a person cares about, so `rm -rf` in
+//! Today `LIMES_WORKDIR` is a bind mount of a directory a person cares about, so `rm -rf` in
 //! it is irreversible and a model that edits `deploy/*.yaml` changes the next deployment.
 //! That is the one part of "irreversible actions" no approval prompt can fix (the harness
 //! does not decide, by design), so it is answered by the environment instead: **copy the
@@ -147,7 +147,7 @@ impl Diff {
 
 /// Copy `source` into a session-owned directory under the state home and return it.
 ///
-/// The copy lives under `$ORBIT_HOME/ephemeral/<session>/work`, next to the session record —
+/// The copy lives under `$LIMES_HOME/ephemeral/<session>/work`, next to the session record —
 /// not inside the workspace being copied, so a session cannot delete its own diff.
 pub fn prepare(session_id: &str, source: &Path) -> Result<Ephemeral> {
     let source = source
@@ -328,7 +328,7 @@ impl Ephemeral {
 
     /// Copy the changes back into the original tree.
     ///
-    /// Only a person can ask for this (`orbitd run --apply`); the model has no path to it.
+    /// Only a person can ask for this (`limes run --apply`); the model has no path to it.
     /// Deletions are applied too, because a "disposable workspace" whose deletions are
     /// silently ignored would report a diff it did not apply.
     pub fn apply(&self, diff: &Diff) -> Result<()> {
@@ -421,7 +421,7 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("orbit-ws-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("limes-ws-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p

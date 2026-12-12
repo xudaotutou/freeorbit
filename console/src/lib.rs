@@ -1,4 +1,4 @@
-//! FreeOrbit console: the control plane outside the runtime (ADR 0006).
+//! Limes console: the control plane outside the runtime (ADR 0006).
 //!
 //! This crate is the HTTP half of the browser console. It is deliberately small and
 //! deliberately boring:
@@ -14,9 +14,9 @@
 //!   the gateway's ledger — not fields this service is allowed to trust.
 //! - **Read-mostly, with two narrow writes.** The session crate's append to
 //!   `human/inbox.jsonl` and its `stop` touch are the only writes to a session directory. The
-//!   console also appends its own launch record (`$ORBIT_HOME/launches.jsonl`), because "who
+//!   console also appends its own launch record (`$LIMES_HOME/launches.jsonl`), because "who
 //!   started this session" must not be answerable from a model-writable file (ADR 0006), and
-//!   its own action audit (`$ORBIT_HOME/console-audit.jsonl`). Neither is under a path a
+//!   its own action audit (`$LIMES_HOME/console-audit.jsonl`). Neither is under a path a
 //!   launched agent can write.
 //! - **Starting a session is a deliberate, pluggable operation.** A read-only deployment gets
 //!   [`launcher::NoopLauncher`] and answers 501 to a start; a deployment that opted in gets

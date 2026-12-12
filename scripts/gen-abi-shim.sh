@@ -15,40 +15,85 @@ create() { # path, body: a file wit-bindgen does not write, kept reproducible by
   cat > "$1"
 }
 
-write kernel/gen/interface/freeorbit/kernel/api/moon.pkg <<'PKG'
+write kernel/gen/interface/limes/kernel/api/moon.pkg <<'PKG'
 import {
-  "freeorbit/kernel/src" @protocol,
+  "limes/kernel/src" @protocol,
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
 warnings = "-44"
 PKG
 
-write kernel/gen-agent/interface/freeorbit/agent/agent/moon.pkg <<'PKG'
+create kernel/gen/interface/limes/kernel/api/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the agent logic lives in limes/kernel/src
+/// so it stays an ordinary, unit-testable MoonBit library.
+
+///|
+pub fn step(turn : UInt, ctx_tokens : UInt, ctx_limit : UInt, reply : String) -> String {
+  @protocol.step(turn.reinterpret_as_int(), ctx_tokens.reinterpret_as_int(),
+    ctx_limit.reinterpret_as_int(), reply)
+}
+
+///|
+pub fn prompt() -> String {
+  // The fixture always describes the full surface: it exists to exercise the protocol.
+  @protocol.system_prompt(true, [])
+}
+
+///|
+pub fn version() -> String {
+  @protocol.version_line()
+}
+MBT
+
+write kernel/gen-agent/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "freeorbit/kernel/agent" @agent,
-  "freeorbit/kernel/async-core" @async-core,
+  "limes/kernel/agent" @agent,
+  "limes/kernel/async-core" @async-core,
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
 warnings = "-44"
 PKG
+
+create kernel/gen-agent/interface/limes/agent/agent/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the loop lives in limes/kernel/agent
+/// so it stays ordinary, testable MoonBit.
+
+///|
+pub async fn run(
+  task : String,
+  background_group : @async-core.TaskGroup[Unit],
+) -> Result[String, String] {
+  @agent.run(task, background_group)
+}
+
+///|
+pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @agent.system_prompt()
+}
+
+///|
+pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @agent.version_line()
+}
+MBT
 
 # The second harness is the same world, so it gets its own generated tree and its own shim:
 # the ABI is identical, only the package the exports delegate to differs.
-write kernel/gen-agent-plan/interface/freeorbit/agent/agent/moon.pkg <<'PKG'
+write kernel/gen-agent-plan/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "freeorbit/kernel/harnesses/plan" @plan,
-  "freeorbit/kernel/async-core" @async-core,
+  "limes/kernel/harnesses/plan" @plan,
+  "limes/kernel/async-core" @async-core,
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
 warnings = "-44"
 PKG
 
-create kernel/gen-agent-plan/interface/freeorbit/agent/agent/impl.mbt <<'MBT'
-/// The generated package holds the component ABI; the loop lives in freeorbit/kernel/loop and
-/// this harness is the policy freeorbit/kernel/harnesses/plan adds to it.
+create kernel/gen-agent-plan/interface/limes/agent/agent/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the loop lives in limes/kernel/loop and
+/// this harness is the policy limes/kernel/harnesses/plan adds to it.
 
 ///|
 pub async fn run(

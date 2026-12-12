@@ -1,13 +1,13 @@
 //! The launcher contract, exercised over a real socket with a fake container runtime.
 //!
 //! `LocalLauncher` runs the operator's runtime as a child process, so these tests put a shell
-//! script named `podman` in front of it (via `ORBIT_LAUNCHER_CMD`, an absolute path, so no
+//! script named `podman` in front of it (via `LIMES_LAUNCHER_CMD`, an absolute path, so no
 //! test mutates its own process-global `PATH` while other tests run in parallel). The script
 //! records every argv and whether the gateway key was in its environment, and answers `run`,
 //! `rm` and `inspect` in configurable ways. That is enough to prove the things that matter:
 //!
 //! - a start runs the runtime twice (agent, then gateway in the agent's network namespace),
-//!   with the workspace and state mounts and `ORBIT_HOME=/state`;
+//!   with the workspace and state mounts and `LIMES_HOME=/state`;
 //! - the provider key reaches the gateway's *environment* only, never an argv and never the
 //!   agent;
 //! - the generated id is valid, the launch is appended to `launches.jsonl`, and a stop removes
@@ -19,9 +19,9 @@ mod common;
 use std::path::PathBuf;
 
 use common::{delete, post, post_json, Fixture, TestServer, TOKEN};
-use orbit_console::config::{Config, LauncherBackend, LauncherSettings};
-use orbit_console::ids::validate_session_id;
-use orbit_console::launcher::{
+use limes_console::config::{Config, LauncherBackend, LauncherSettings};
+use limes_console::ids::validate_session_id;
+use limes_console::launcher::{
     from_config, handle_for_backend, handle_for_session, pod_name, read_launch,
     session_label_value, K8sLauncher, Launcher, LocalLauncher, SessionStatus, APP_NAME_LABEL,
     BACKEND_K8S, GATEWAY_CONTAINER, KEY_SECRET_FIELD, LAUNCHES_FILE, MANAGED_BY_LABEL,
@@ -38,7 +38,7 @@ const KEY: &str = "sk-launcher-test-do-not-leak-4f2b";
 #[derive(Debug, Clone)]
 struct Invocation {
     args: Vec<String>,
-    /// Whether the fake runtime saw `ORBIT_API_KEY` in its own environment. True only for
+    /// Whether the fake runtime saw `LIMES_API_KEY` in its own environment. True only for
     /// the gateway invocation: the key is inherited by the runtime process for that one
     /// container, never placed on a command line.
     key_in_env: bool,
@@ -87,7 +87,7 @@ state='{state}'
 {{
   printf 'INVOCATION\n'
   for arg in "$@"; do printf 'ARG %s\n' "$arg"; done
-  if [ -n "${{ORBIT_API_KEY+x}}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
+  if [ -n "${{LIMES_API_KEY+x}}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
   printf 'END\n'
 }} >> "$log"
 case "${{1:-}}" in
@@ -132,9 +132,9 @@ esac
         LauncherSettings {
             backend: LauncherBackend::Local,
             command: self.command.display().to_string(),
-            image: "freeorbit:test".to_string(),
+            image: "limes:test".to_string(),
             provider_key_file: Some(self.key_file.clone()),
-            namespace: Some("freeorbit".to_string()),
+            namespace: Some("limes".to_string()),
             ..LauncherSettings::default()
         }
     }
@@ -240,7 +240,7 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
     let handle_containers = containers(&response);
     assert_eq!(
         handle_containers,
-        vec![format!("freeorbit-{id}"), format!("freeorbit-{id}-gateway")]
+        vec![format!("limes-{id}"), format!("limes-{id}-gateway")]
     );
 
     let calls = fake.invocations();
@@ -253,12 +253,12 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
     let (agent, gateway) = (&runs[0], &runs[1]);
     assert_eq!(
         agent.arg_after("--name"),
-        Some(format!("freeorbit-{id}").as_str()),
+        Some(format!("limes-{id}").as_str()),
         "the agent container runs first, as in container/run.sh"
     );
     assert_eq!(
         gateway.arg_after("--name"),
-        Some(format!("freeorbit-{id}-gateway").as_str()),
+        Some(format!("limes-{id}-gateway").as_str()),
         "the gateway is the second container"
     );
 
@@ -296,13 +296,13 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
             agent.args
         );
     }
-    assert!(agent.has_arg("ORBIT_HOME=/state"), "{:?}", agent.args);
-    assert!(agent.has_arg("ORBIT_WORKDIR=/work"), "{:?}", agent.args);
+    assert!(agent.has_arg("LIMES_HOME=/state"), "{:?}", agent.args);
+    assert!(agent.has_arg("LIMES_WORKDIR=/work"), "{:?}", agent.args);
     // The two properties the console path used to lose: a copy instead of the real tree, and
     // a human channel the session cannot write.
-    assert!(agent.has_arg("ORBIT_EPHEMERAL=1"), "{:?}", agent.args);
-    assert!(agent.has_arg("ORBIT_HUMAN_DIR=/human"), "{:?}", agent.args);
-    assert!(agent.has_arg("freeorbit:test"), "{:?}", agent.args);
+    assert!(agent.has_arg("LIMES_EPHEMERAL=1"), "{:?}", agent.args);
+    assert!(agent.has_arg("LIMES_HUMAN_DIR=/human"), "{:?}", agent.args);
+    assert!(agent.has_arg("limes:test"), "{:?}", agent.args);
     // The agent command is `<image> run --session <id> <task>`.
     assert_eq!(
         agent.args[agent.args.len() - 4..].to_vec(),
@@ -322,19 +322,19 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
 
     // The gateway shares the agent's network namespace and gets the key *by name*.
     assert!(
-        gateway.has_arg(&format!("--network=container:freeorbit-{id}")),
+        gateway.has_arg(&format!("--network=container:limes-{id}")),
         "{:?}",
         gateway.args
     );
     assert!(
-        gateway.has_arg("ORBIT_GATEWAY_LISTEN=127.0.0.1:18990"),
+        gateway.has_arg("LIMES_GATEWAY_LISTEN=127.0.0.1:18990"),
         "{:?}",
         gateway.args
     );
     let key_index = gateway
         .args
         .iter()
-        .position(|arg| arg == "ORBIT_API_KEY")
+        .position(|arg| arg == "LIMES_API_KEY")
         .expect("the gateway's argv names the key variable");
     assert_eq!(gateway.args[key_index - 1], "-e", "{:?}", gateway.args);
 
@@ -349,7 +349,7 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
         "the agent invocation must not have the key in its environment: {agent:?}"
     );
     assert!(
-        !agent.args.iter().any(|arg| arg.contains("ORBIT_API_KEY")),
+        !agent.args.iter().any(|arg| arg.contains("LIMES_API_KEY")),
         "the agent argv must not mention the key at all: {:?}",
         agent.args
     );
@@ -425,7 +425,7 @@ fn an_explicit_session_id_and_model_are_used_and_an_invalid_one_is_refused() {
     assert_eq!(session_id(&response), "nightly-abc123");
     let agent = &fake.runs()[0];
     assert!(
-        agent.has_arg("ORBIT_MODEL=test-model"),
+        agent.has_arg("LIMES_MODEL=test-model"),
         "the requested model reaches the agent: {:?}",
         agent.args
     );
@@ -660,7 +660,7 @@ async fn status_parses_running_exited_and_unknown() {
 /// looks" property: `read_launch` must find a record the launcher wrote.
 #[test]
 fn the_launch_record_is_readable_and_shaped_as_documented() {
-    use orbit_console::launcher::read_launch;
+    use limes_console::launcher::read_launch;
 
     let fixture = Fixture::new("launcher-read-record");
     let fake = FakePodman::install(&fixture);
@@ -686,7 +686,7 @@ fn the_launch_record_is_readable_and_shaped_as_documented() {
 // =========================================================================================
 //
 // The backend runs `kubectl` as a child process, so the fake is a shell script on
-// `ORBIT_LAUNCHER_CMD`: it records every argv, every stdin and whether the gateway key was
+// `LIMES_LAUNCHER_CMD`: it records every argv, every stdin and whether the gateway key was
 // in its own environment, then answers `create`, `get` and `delete` from marker files. No
 // cluster is needed to prove the manifest shape, the key's single home, the label rule or the
 // phase mapping.
@@ -745,7 +745,7 @@ printf '%s\n' "$n" > "$state/count"
 {{
   printf 'INVOCATION %s\n' "$n"
   for arg in "$@"; do printf 'ARG %s\n' "$arg"; done
-  if [ -n "${{ORBIT_API_KEY+x}}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
+  if [ -n "${{LIMES_API_KEY+x}}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
   printf 'END\n'
 }} >> "$log"
 cat > "$state/stdin.$n"
@@ -759,7 +759,7 @@ case "$sub" in
       printf 'error: error validating "STDIN": the Pod is invalid\n' >&2
       exit 1
     fi
-    printf 'pod/freeorbit-created\n'
+    printf 'pod/limes-created\n'
     exit 0 ;;
   get)
     if [ -f "$state/get-fails" ]; then
@@ -767,7 +767,7 @@ case "$sub" in
       exit 1
     fi
     if [ -f "$state/pod.json" ]; then cat "$state/pod.json"; exit 0; fi
-    printf 'Error from server (NotFound): pods "freeorbit-x" not found\n' >&2
+    printf 'Error from server (NotFound): pods "limes-x" not found\n' >&2
     exit 1 ;;
   delete)
     if [ -f "$state/delete-fails" ]; then
@@ -807,9 +807,9 @@ esac
         LauncherSettings {
             backend: LauncherBackend::K8s,
             command: self.command.display().to_string(),
-            image: "freeorbit:test".to_string(),
+            image: "limes:test".to_string(),
             provider_key_file: Some(self.key_file.clone()),
-            namespace: Some("freeorbit".to_string()),
+            namespace: Some("limes".to_string()),
             ..LauncherSettings::default()
         }
     }
@@ -893,7 +893,7 @@ esac
         let name = pod_name(session).expect("a valid pod name");
         let labels = if managed {
             json!({
-                APP_NAME_LABEL: "freeorbit",
+                APP_NAME_LABEL: "limes",
                 MANAGED_BY_LABEL: "console",
                 SESSION_LABEL: session_label_value(session).expect("a label value"),
             })
@@ -976,7 +976,7 @@ fn is_dns1123_label(value: &str) -> bool {
 }
 
 /// A `Config` built from a variable table, for the startup tests.
-fn config_from(vars: &[(&str, &str)]) -> orbit_console::config::Config {
+fn config_from(vars: &[(&str, &str)]) -> limes_console::config::Config {
     let owned: Vec<(String, String)> = vars
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
@@ -1036,7 +1036,7 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
 
     let pod = pod_name(&id).expect("a valid Pod name");
     assert_eq!(containers(&response), vec![pod.clone()]);
-    assert!(pod.starts_with("freeorbit-"), "{pod}");
+    assert!(pod.starts_with("limes-"), "{pod}");
     assert!(is_dns1123_label(&pod), "{pod:?} must be a DNS-1123 label");
 
     // One `kubectl create -f -`, with the manifest on stdin only.
@@ -1046,7 +1046,7 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     assert!(creates[0].has_arg("-"), "{:?}", creates[0].args);
     assert_eq!(
         &creates[0].args[..2],
-        &["--namespace".to_string(), "freeorbit".to_string()],
+        &["--namespace".to_string(), "limes".to_string()],
         "the configured namespace prefixes every kubectl call: {:?}",
         creates[0].args
     );
@@ -1057,7 +1057,7 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     assert_eq!(manifest["metadata"]["name"], json!(pod));
     assert_eq!(
         manifest["metadata"]["labels"][APP_NAME_LABEL],
-        json!("freeorbit")
+        json!("limes")
     );
     assert_eq!(
         manifest["metadata"]["labels"][MANAGED_BY_LABEL],
@@ -1084,26 +1084,26 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
 
     // The agent container: the runtime invocation, no key, its own resources.
     let agent = container(&manifest, "agent");
-    assert_eq!(agent["image"], json!("freeorbit:test"));
+    assert_eq!(agent["image"], json!("limes:test"));
     assert_eq!(agent["imagePullPolicy"], json!("IfNotPresent"));
     assert_eq!(
         agent["command"],
-        json!(["orbitd", "run", "--session", id, "tidy the build"]),
+        json!(["limes", "run", "--session", id, "tidy the build"]),
         "the agent command is exactly the runtime invocation"
     );
-    assert_eq!(agent["env"][0]["name"], json!("ORBIT_LLM_PROXY"));
-    assert_eq!(env_value(agent, "ORBIT_HOME").as_deref(), Some("/state"));
-    assert_eq!(env_value(agent, "ORBIT_WORKDIR").as_deref(), Some("/work"));
+    assert_eq!(agent["env"][0]["name"], json!("LIMES_LLM_PROXY"));
+    assert_eq!(env_value(agent, "LIMES_HOME").as_deref(), Some("/state"));
+    assert_eq!(env_value(agent, "LIMES_WORKDIR").as_deref(), Some("/work"));
     // The same two properties the local backend now has: the workspace is a read-only seed
     // and the person's side is read-only, so a Pod session cannot destroy the tree or speak
     // in a person's voice.
     assert_eq!(
-        env_value(agent, "ORBIT_EPHEMERAL").as_deref(),
+        env_value(agent, "LIMES_EPHEMERAL").as_deref(),
         Some("1"),
         "the session must work on a copy"
     );
     assert_eq!(
-        env_value(agent, "ORBIT_HUMAN_DIR").as_deref(),
+        env_value(agent, "LIMES_HUMAN_DIR").as_deref(),
         Some("/human"),
         "the host must read the human channel from the read-only mount"
     );
@@ -1125,15 +1125,15 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
         "nothing inside the Pod may write the human's side"
     );
     assert_eq!(
-        env_value(agent, "ORBIT_MODEL").as_deref(),
+        env_value(agent, "LIMES_MODEL").as_deref(),
         Some("test-model")
     );
     assert_eq!(
-        env_value(agent, "ORBIT_API_BASE").as_deref(),
+        env_value(agent, "LIMES_API_BASE").as_deref(),
         Some("http://127.0.0.1:18990/v1")
     );
     assert!(
-        env_entry(agent, "ORBIT_API_KEY").is_none(),
+        env_entry(agent, "LIMES_API_KEY").is_none(),
         "the agent container must have no key variable: {agent}"
     );
     assert!(
@@ -1146,27 +1146,27 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
 
     // The gateway container: the same image, the key, and nothing of the agent's mounts.
     let gateway = container(&manifest, GATEWAY_CONTAINER);
-    assert_eq!(gateway["image"], json!("freeorbit:test"));
+    assert_eq!(gateway["image"], json!("limes:test"));
     assert_eq!(
         gateway["command"],
-        json!(["/usr/local/bin/orbit-llm-gateway"])
+        json!(["/usr/local/bin/limes-llm-gateway"])
     );
     assert_eq!(
-        env_value(gateway, "ORBIT_API_KEY").as_deref(),
+        env_value(gateway, "LIMES_API_KEY").as_deref(),
         Some(key),
         "the gateway is the key's only home in the Pod"
     );
-    assert!(env_entry(gateway, "ORBIT_API_KEY").unwrap()["valueFrom"].is_null());
+    assert!(env_entry(gateway, "LIMES_API_KEY").unwrap()["valueFrom"].is_null());
     assert_eq!(
-        env_value(gateway, "ORBIT_GATEWAY_LISTEN").as_deref(),
+        env_value(gateway, "LIMES_GATEWAY_LISTEN").as_deref(),
         Some("127.0.0.1:18990")
     );
     assert_eq!(
-        env_value(gateway, "ORBIT_GATEWAY_EXIT_FILE").as_deref(),
+        env_value(gateway, "LIMES_GATEWAY_EXIT_FILE").as_deref(),
         Some("/session/agent.done")
     );
     assert_eq!(
-        env_value(gateway, "ORBIT_AUDIT_FILE").as_deref(),
+        env_value(gateway, "LIMES_AUDIT_FILE").as_deref(),
         Some("/audit/usage.jsonl")
     );
     assert_container_hardened(gateway);
@@ -1404,7 +1404,7 @@ fn k8s_start_prefers_an_existing_secret_over_inlining_the_key_file() {
     let key = fake.write_key();
     let settings = LauncherSettings {
         provider_key_file: Some(fake.key_file.clone()),
-        ..fake.secret_settings("freeorbit-credentials")
+        ..fake.secret_settings("limes-credentials")
     };
     let server = TestServer::start_with_launcher(&fixture, settings);
 
@@ -1412,10 +1412,10 @@ fn k8s_start_prefers_an_existing_secret_over_inlining_the_key_file() {
     assert_eq!(response.status, 201, "body: {}", response.body);
     let manifest = fake.manifest();
     let gateway = container(&manifest, GATEWAY_CONTAINER);
-    let entry = env_entry(gateway, "ORBIT_API_KEY").expect("the gateway names the key");
+    let entry = env_entry(gateway, "LIMES_API_KEY").expect("the gateway names the key");
     assert_eq!(
         entry["valueFrom"]["secretKeyRef"]["name"],
-        json!("freeorbit-credentials")
+        json!("limes-credentials")
     );
     assert_eq!(
         entry["valueFrom"]["secretKeyRef"]["key"],
@@ -1430,7 +1430,7 @@ fn k8s_start_prefers_an_existing_secret_over_inlining_the_key_file() {
         "the console must not read the key file when a Secret is configured"
     );
     // The agent still has no key variable at all.
-    assert!(env_entry(container(&manifest, "agent"), "ORBIT_API_KEY").is_none());
+    assert!(env_entry(container(&manifest, "agent"), "LIMES_API_KEY").is_none());
 }
 
 #[tokio::test]
@@ -1637,26 +1637,26 @@ fn k8s_launch_failure_writes_no_record() {
 #[test]
 fn k8s_without_a_kubectl_fails_at_startup_not_at_the_first_launch() {
     let config = config_from(&[
-        ("ORBIT_CONSOLE_TOKEN", "t"),
-        ("ORBIT_LAUNCHER", "k8s"),
-        ("ORBIT_LAUNCHER_CMD", "/nonexistent/kubectl"),
-        ("ORBIT_PROVIDER_KEY_FILE", "/nonexistent/provider-key"),
+        ("LIMES_CONSOLE_TOKEN", "t"),
+        ("LIMES_LAUNCHER", "k8s"),
+        ("LIMES_LAUNCHER_CMD", "/nonexistent/kubectl"),
+        ("LIMES_PROVIDER_KEY_FILE", "/nonexistent/provider-key"),
     ]);
     let error = match from_config(&config) {
         Ok(_) => panic!("a k8s launcher without kubectl must not be built"),
         Err(error) => error.to_string(),
     };
     assert!(error.contains("kubectl"), "{error}");
-    assert!(error.contains("ORBIT_LAUNCHER_CMD"), "{error}");
+    assert!(error.contains("LIMES_LAUNCHER_CMD"), "{error}");
 
     // `AppState::new` is what the binary calls before binding, so startup fails too.
-    assert!(orbit_console::AppState::new(config).is_err());
+    assert!(limes_console::AppState::new(config).is_err());
 
     // And a k8s config with no key source is refused by config parsing already.
     let error = Config::from_source(
         |name| match name {
-            "ORBIT_CONSOLE_TOKEN" => Some("t".to_string()),
-            "ORBIT_LAUNCHER" => Some("k8s".to_string()),
+            "LIMES_CONSOLE_TOKEN" => Some("t".to_string()),
+            "LIMES_LAUNCHER" => Some("k8s".to_string()),
             _ => None,
         },
         None,
@@ -1664,21 +1664,21 @@ fn k8s_without_a_kubectl_fails_at_startup_not_at_the_first_launch() {
     .err()
     .expect("a key source is required")
     .to_string();
-    assert!(error.contains("ORBIT_PROVIDER_KEY_FILE"), "{error}");
-    assert!(error.contains("ORBIT_LAUNCHER_KEY_SECRET"), "{error}");
+    assert!(error.contains("LIMES_PROVIDER_KEY_FILE"), "{error}");
+    assert!(error.contains("LIMES_LAUNCHER_KEY_SECRET"), "{error}");
 }
 
 #[test]
 fn k8s_pod_names_and_labels_are_deterministic_dns_1123_names() {
-    // The ordinary id keeps its shape: `freeorbit-<session>`.
+    // The ordinary id keeps its shape: `limes-<session>`.
     assert_eq!(
         pod_name("1796971891-a37583").unwrap(),
-        "freeorbit-1796971891-a37583"
+        "limes-1796971891-a37583"
     );
     // Ids the API accepts but DNS does not get a stable lowercase/`-` form.
     assert_eq!(
         pod_name("Nightly_Run 7").unwrap(),
-        "freeorbit-nightly-run-7"
+        "limes-nightly-run-7"
     );
     assert_eq!(
         pod_name("Nightly_Run 7").unwrap(),
@@ -1702,7 +1702,7 @@ fn k8s_pod_names_and_labels_are_deterministic_dns_1123_names() {
     // A handle rebuilt for the k8s backend names exactly the one Pod.
     let handle = handle_for_backend("1796971891-a37583", BACKEND_K8S).unwrap();
     assert_eq!(handle.backend, BACKEND_K8S);
-    assert_eq!(handle.containers, vec!["freeorbit-1796971891-a37583"]);
+    assert_eq!(handle.containers, vec!["limes-1796971891-a37583"]);
     // A backend this console does not know refuses rather than guessing.
     assert!(handle_for_backend("1796971891-a37583", "nomad").is_err());
 }

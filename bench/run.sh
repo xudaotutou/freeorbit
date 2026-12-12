@@ -3,7 +3,7 @@
 #
 # usage: run.sh <config> <task> <round> <out.jsonl>
 #   config: default | fixed30
-# env: BENCH_BIN, BENCH_COMPONENT, BENCH_WORK, BENCH_ROUNDS(not here), ORBIT_API_*
+# env: BENCH_BIN, BENCH_COMPONENT, BENCH_WORK, BENCH_ROUNDS(not here), LIMES_API_*
 set -eu
 
 config=${1:?config}
@@ -11,7 +11,7 @@ task=${2:?task}
 round=${3:?round}
 out=${4:?out jsonl}
 
-BENCH_BIN=${BENCH_BIN:?set BENCH_BIN to the orbitd binary}
+BENCH_BIN=${BENCH_BIN:?set BENCH_BIN to the limes binary}
 BENCH_COMPONENT=${BENCH_COMPONENT:?set BENCH_COMPONENT to the agent component}
 BENCH_WORK=${BENCH_WORK:-$(pwd)/bench/work}
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -31,7 +31,7 @@ max_turns=20
 # The fixed-cutoff arm: a real, enforced 30 s ceiling plus the instruction a harness with a
 # hardcoded timeout would give. The default arm gets neither.
 if [ "$config" = "fixed30" ]; then
-  export ORBIT_MAX_COMMAND_TIMEOUT=30
+  export LIMES_MAX_COMMAND_TIMEOUT=30
   prompt="Every command you run must use timeout_s=30. If a command has not finished when it returns, poll with short commands until the work is complete.
 
 $prompt"
@@ -47,11 +47,11 @@ fi
 
 started=$(date +%s%N)
 rc=0
-ORBIT_HOME="$work/.orbit" \
-ORBIT_WORKDIR="$work" \
-ORBIT_AGENT_COMPONENT="$BENCH_COMPONENT" \
-ORBIT_MAX_TURNS="$max_turns" \
-ORBIT_LLM_RETRIES="${ORBIT_LLM_RETRIES:-2}" \
+LIMES_HOME="$work/.limes" \
+LIMES_WORKDIR="$work" \
+LIMES_AGENT_COMPONENT="$BENCH_COMPONENT" \
+LIMES_MAX_TURNS="$max_turns" \
+LIMES_LLM_RETRIES="${LIMES_LLM_RETRIES:-2}" \
   "$BENCH_BIN" run --session bench ${BENCH_RUN_ARGS:-} "$prompt" \
     > "$work/agent.out" 2> "$work/agent.err" || rc=$?
 finished=$(date +%s%N)
@@ -60,7 +60,7 @@ wall_ms=$(( (finished - started) / 1000000 ))
 ok=0
 sh "$TASK_DIR/verify.sh" >/dev/null 2>&1 && ok=1
 
-meta="$work/.orbit/sessions/bench/meta.json"
+meta="$work/.limes/sessions/bench/meta.json"
 turns=0; in_tokens=0; out_tokens=0; cost=0; status="missing"
 if [ -f "$meta" ]; then
   stats=$(python3 -c '
@@ -77,8 +77,8 @@ print(m.get("turns", 0), m.get("in_tokens", 0), m.get("out_tokens", 0),
   turns=$1; in_tokens=$2; out_tokens=$3; cost=$4; status=$5; harness=$6; component_sha=$7
 fi
 
-delegated=$(find "$work/.orbit/sessions/bench/agents" -name meta.json 2>/dev/null | wc -l | tr -d ' ')
-child_harnesses=$(find "$work/.orbit/sessions/bench/agents" -name meta.json 2>/dev/null -exec   python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("harness","?"))' {} \; 2>/dev/null   | sort | uniq -c | tr '\n' ';')
+delegated=$(find "$work/.limes/sessions/bench/agents" -name meta.json 2>/dev/null | wc -l | tr -d ' ')
+child_harnesses=$(find "$work/.limes/sessions/bench/agents" -name meta.json 2>/dev/null -exec   python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("harness","?"))' {} \; 2>/dev/null   | sort | uniq -c | tr '\n' ';')
 
 python3 - "$config" "$task" "$round" "$ok" "$rc" "$wall_ms" "$turns" "$in_tokens" "$out_tokens" "$cost" "$status" "$harness" "$component_sha" "$delegated" "$child_harnesses" >> "$out" <<'PY'
 import json, sys

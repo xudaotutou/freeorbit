@@ -76,7 +76,7 @@ impl Entry {
         self.text("model").unwrap_or_default()
     }
 
-    /// The attribution label the gateway copied from `ORBIT_LEDGER_OWNER`, if it wrote one.
+    /// The attribution label the gateway copied from `LIMES_LEDGER_OWNER`, if it wrote one.
     /// `None` covers both "no `owner` field" (a pre-owner ledger, or a gateway started without
     /// the variable) and an explicitly empty string. This is attribution, not authentication:
     /// nothing about the line proves who set the label — see `docs/audit.md`.

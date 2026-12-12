@@ -1,6 +1,6 @@
 #!/bin/sh
 # The usage ledger: the gateway is the only process that sees every model response, so the
-# numbers it appends to $ORBIT_AUDIT_FILE are the authoritative record of what was spent.
+# numbers it appends to $LIMES_AUDIT_FILE are the authoritative record of what was spent.
 # These checks are about that file: one line per forwarded model call, in both provider
 # shapes, correct fields, no line for a discovery or a health check, failure lines with the
 # provider's status and error, and no interleaving under concurrent requests.
@@ -10,7 +10,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
+GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
 MOCK=$ROOT/tests/mock_llm.py
 TMP=$(mktemp -d)
 
@@ -102,8 +102,8 @@ start_mock() { # port, replies
 # start_gateway <listen-port> <upstream-base> <audit-file> [extra env assignments...]
 start_gateway() {
   listen=$1; upstream=$2; ledger=$3; shift 3
-  (cd "$TMP" && env ORBIT_GATEWAY_LISTEN="127.0.0.1:$listen" ORBIT_API_BASE="$upstream" \
-    ORBIT_API_KEY=sk-test-secret ORBIT_AUDIT_FILE="$ledger" "$@" "$GATEWAY" \
+  (cd "$TMP" && env LIMES_GATEWAY_LISTEN="127.0.0.1:$listen" LIMES_API_BASE="$upstream" \
+    LIMES_API_KEY=sk-test-secret LIMES_AUDIT_FILE="$ledger" "$@" "$GATEWAY" \
     > "$TMP/gw.$listen.out" 2> "$TMP/gw.$listen.err") &
   track $!
   wait_port "$listen" "$TMP/gw.$listen.err"
@@ -149,21 +149,21 @@ check "completion tokens are recorded" "30" "$(field "$LEDGER" 0 .output_tokens)
 check "cached tokens come from prompt_tokens_details" "7" "$(field "$LEDGER" 0 .cached_tokens)"
 check "status is the upstream status" "200" "$(field "$LEDGER" 0 .status)"
 check "a provider that reports no cost leaves cost_usd null" "null" "$(field "$LEDGER" 0 .cost_usd)"
-# The eight usage fields plus the two chain fields (`prev`, `hash`) is ten. `ORBIT_LEDGER_OWNER`
+# The eight usage fields plus the two chain fields (`prev`, `hash`) is ten. `LIMES_LEDGER_OWNER`
 # is optional, so this no-owner gateway must still write ten fields; a gateway started WITH an
 # owner adds exactly one (`owner`, between `model` and `input_tokens`) and writes eleven (see
-# the ORBIT_LEDGER_OWNER section below). Order and exact bytes are part of the format because
+# the LIMES_LEDGER_OWNER section below). Order and exact bytes are part of the format because
 # the hash covers them; `tests/audit_tests.sh` re-derives it.
 check "a success line has exactly the documented fields" \
   "10" "$(field "$LEDGER" 0 'keys | length')"
-check "a line written without ORBIT_LEDGER_OWNER has no owner field" \
+check "a line written without LIMES_LEDGER_OWNER has no owner field" \
   "false" "$(field "$LEDGER" 0 'has("owner")')"
 check "the line carries a unix-seconds timestamp" "true" \
   "$(field "$LEDGER" 0 '(.ts | type == "number") and (.ts > 1700000000) and (.ts < 4102444800)')"
 check "the line carries a non-negative duration" "true" \
   "$(field "$LEDGER" 0 '(.duration_ms | type == "number") and .duration_ms >= 0')"
 
-# ---- ORBIT_LEDGER_OWNER adds one attribution field in a fixed position ----------------
+# ---- LIMES_LEDGER_OWNER adds one attribution field in a fixed position ----------------
 # The contract: `owner` is optional and sits between `model` and `input_tokens`; when the
 # variable is empty the field is omitted and the line keeps the ten-field shape above. Field
 # position matters because the chain hashes the line text, not a reparse of it.
@@ -173,7 +173,7 @@ MOCK
 start_mock $MOCK_OWNER_PORT "$TMP/replies-owner.jsonl"
 LEDGER_OWNER=$TMP/owner.jsonl
 start_gateway $GW_OWNER_PORT "http://127.0.0.1:$MOCK_OWNER_PORT/v1" "$LEDGER_OWNER" \
-  ORBIT_LEDGER_OWNER=alice
+  LIMES_LEDGER_OWNER=alice
 request POST $GW_OWNER_PORT /v1/chat/completions "$body" > /dev/null
 check "an owner-configured gateway still forwards with 200" "200" "$(status)"
 check "an owner-configured gateway appends one line" "1" "$(line_count "$LEDGER_OWNER")"
@@ -184,7 +184,7 @@ check "the owner is the third field, after model" "true" \
   "$(field "$LEDGER_OWNER" 0 'keys_unsorted == ["ts","model","owner","input_tokens","output_tokens","cached_tokens","cost_usd","status","duration_ms","prev","hash"]')"
 # A failure is attributed too: the owner is about who caused the call, not whether it worked.
 start_gateway $GW_OWNER_FAIL_PORT "http://127.0.0.1:1/v1" "$TMP/owner-fail.jsonl" \
-  ORBIT_LEDGER_OWNER=alice
+  LIMES_LEDGER_OWNER=alice
 request POST $GW_OWNER_FAIL_PORT /v1/chat/completions "$body" > /dev/null
 check "an owner-attributed failure appends one line" "1" "$(line_count "$TMP/owner-fail.jsonl")"
 check "a failure line carries the owner too" '"alice"' \
@@ -244,7 +244,7 @@ MOCK
 start_mock $MOCK_ANTHROPIC_PORT "$TMP/replies-anthropic.jsonl"
 LEDGER_ANTHROPIC=$TMP/anthropic.jsonl
 start_gateway $GW_ANTHROPIC_PORT "http://127.0.0.1:$MOCK_ANTHROPIC_PORT/v1" \
-  "$LEDGER_ANTHROPIC" ORBIT_API_STYLE=anthropic
+  "$LEDGER_ANTHROPIC" LIMES_API_STYLE=anthropic
 anthropic_body='{"model":"claude-ledger","max_tokens":10,"messages":[{"role":"user","content":"ledger-anthropic"}]}'
 request POST $GW_ANTHROPIC_PORT /v1/messages "$anthropic_body" > /dev/null
 check "a /v1/messages call is forwarded with 200" "200" "$(status)"
@@ -316,7 +316,7 @@ check "the response's model is preferred over the request's" '"priced-model"' \
   "$(field "$LEDGER_PRICED" 0 .model)"
 check "a reported cost is recorded as a number" "0.00042" "$(field "$LEDGER_PRICED" 0 .cost_usd)"
 
-# ---- ORBIT_AUDIT_FILE="" turns the ledger off, and the call still goes through --------
+# ---- LIMES_AUDIT_FILE="" turns the ledger off, and the call still goes through --------
 cat > "$TMP/replies-off.jsonl" <<'MOCK'
 {"action":"done","summary":"off"}
 MOCK
@@ -357,11 +357,11 @@ cat > "$TMP/replies-strict.jsonl" <<'MOCK'
 MOCK
 start_mock $MOCK_STRICT_PORT "$TMP/replies-strict.jsonl"
 start_gateway $GW_STRICT_PORT "http://127.0.0.1:$MOCK_STRICT_PORT/v1" \
-  "$TMP/no-such-dir-strict/usage.jsonl" ORBIT_AUDIT_STRICT=1
+  "$TMP/no-such-dir-strict/usage.jsonl" LIMES_AUDIT_STRICT=1
 request POST $GW_STRICT_PORT /v1/chat/completions "$body" > "$TMP/strict-body"
-check "with ORBIT_AUDIT_STRICT=1 an unrecordable call is refused (500)" "500" "$(status)"
+check "with LIMES_AUDIT_STRICT=1 an unrecordable call is refused (500)" "500" "$(status)"
 case "$(cat "$TMP/strict-body" 2>/dev/null)" in
-  *'ORBIT_AUDIT_STRICT=1'*) ok "the refusal says which setting refused it" ;;
+  *'LIMES_AUDIT_STRICT=1'*) ok "the refusal says which setting refused it" ;;
   *) bad "the refusal does not name the setting: $(cat "$TMP/strict-body" 2>/dev/null)" ;;
 esac
 case "$(cat "$TMP/gw.$GW_STRICT_PORT.err" 2>/dev/null)" in

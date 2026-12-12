@@ -1,5 +1,5 @@
 import {
-  "freeorbit/kernel/gen-agent-plan/interface/freeorbit/agent/agent" @agent,
+  "limes/kernel/gen-agent-plan/interface/limes/agent/agent" @agent,
 }
 
 warnings = "-44"

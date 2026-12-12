@@ -16,7 +16,7 @@ services:
   agent:
     environment:
       # The entrypoint passes no flags, so the deployment turns the copy on.
-      ORBIT_EPHEMERAL: "1"
+      LIMES_EPHEMERAL: "1"
     volumes:
       # Replaces the read-write mount from compose.yaml. The session copies this into
       # /state/ephemeral/<session>/work and works there; the original stays as it was.

@@ -1,6 +1,6 @@
 # MCP server credentials, one file per server (e.g. `github`, containing just the token),
 # mounted read-only at /mcp-secrets in the gateway container and referenced as
-# ORBIT_MCP_<SERVER>_KEY_FILE=/mcp-secrets/<server>. The gateway trims the trailing
+# LIMES_MCP_<SERVER>_KEY_FILE=/mcp-secrets/<server>. The gateway trims the trailing
 # newline. Nothing in this directory is committed.
 *
 !.gitignore

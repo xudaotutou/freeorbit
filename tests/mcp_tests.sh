@@ -1,9 +1,9 @@
 #!/bin/sh
-# MCP Phase 1: catalog discovery, the orbit-mcp client, and the gateway's forwarding route.
+# MCP Phase 1: catalog discovery, the limes-mcp client, and the gateway's forwarding route.
 #
 # What this pins, end to end on loopback with no key and no network:
 #   * the catalog is the only discovery surface, and a missing one fails clearly;
-#   * `orbit-mcp call` sends one JSON-RPC tools/call through the gateway and prints the
+#   * `limes-mcp call` sends one JSON-RPC tools/call through the gateway and prints the
 #     upstream result;
 #   * the gateway, not the client, adds the credential -- Authorization by default, a
 #     custom header on request -- and the sandbox's environment/response never carry it;
@@ -14,8 +14,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-MCP=${ORBIT_MCP:-$ROOT/mcp/target/release/orbit-mcp}
-GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
+MCP=${LIMES_MCP:-$ROOT/mcp/target/release/limes-mcp}
+GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
 MOCK=$ROOT/tests/mock_mcp.py
 TMP=$(mktemp -d)
 PIDS=""
@@ -51,7 +51,7 @@ check_json() { # label json-file jq-expression
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock MCP server; skipping"; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo "jq needed for these checks; skipping"; exit 0; }
-[ -x "$MCP" ] || { echo "orbit-mcp missing: $MCP (run make mcp)" >&2; exit 1; }
+[ -x "$MCP" ] || { echo "limes-mcp missing: $MCP (run make mcp)" >&2; exit 1; }
 [ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run make gateway)" >&2; exit 1; }
 
 wait_port() { # port [logfile]
@@ -104,23 +104,23 @@ printf '%s\n' "$FILE_KEY" > "$TMP/filekey.secret"
 
 # The model-facing environment: catalog + gateway address, and no server credentials.
 # `env -u` is belt and braces: a developer's shell may export something.
-NO_CREDS='-u ORBIT_MCP_GITHUB_KEY -u ORBIT_MCP_GITHUB_KEY_FILE -u ORBIT_MCP_FILEKEY_KEY -u ORBIT_MCP_FILEKEY_KEY_FILE -u ORBIT_MCP_CUSTOM_KEY -u ORBIT_MCP_CUSTOM_KEY_FILE -u ORBIT_MCP_CUSTOM_AUTH_HEADER -u ORBIT_MCP_PUBLIC_KEY -u ORBIT_MCP_PUBLIC_KEY_FILE -u ORBIT_MCP_FAIL_KEY -u ORBIT_MCP_SLOW_KEY'
+NO_CREDS='-u LIMES_MCP_GITHUB_KEY -u LIMES_MCP_GITHUB_KEY_FILE -u LIMES_MCP_FILEKEY_KEY -u LIMES_MCP_FILEKEY_KEY_FILE -u LIMES_MCP_CUSTOM_KEY -u LIMES_MCP_CUSTOM_KEY_FILE -u LIMES_MCP_CUSTOM_AUTH_HEADER -u LIMES_MCP_PUBLIC_KEY -u LIMES_MCP_PUBLIC_KEY_FILE -u LIMES_MCP_FAIL_KEY -u LIMES_MCP_SLOW_KEY'
 
-# run_mcp <out> <err> <extra env...> -- the rest is orbit-mcp's argv.
+# run_mcp <out> <err> <extra env...> -- the rest is limes-mcp's argv.
 # Kept as a shell function with explicit env so nothing from this test's shell (and
 # nothing the gateway holds) reaches the client process.
 run_mcp() {
   out=$1; err=$2; shift 2
   rc=0
   # shellcheck disable=SC2086
-  env $NO_CREDS ORBIT_MCP_CATALOG="$CAT" ORBIT_GATEWAY_PORT="$GW_PORT" \
+  env $NO_CREDS LIMES_MCP_CATALOG="$CAT" LIMES_GATEWAY_PORT="$GW_PORT" \
     "$@" > "$out" 2> "$err" || rc=$?
   echo "$rc"
 }
 
 # ---- catalog discovery works with no gateway at all ---------------------------------
 rc=$(run_mcp "$TMP/list.out" "$TMP/list.err" "$MCP" list)
-check "orbit-mcp list exits 0" "0" "$rc"
+check "limes-mcp list exits 0" "0" "$rc"
 case $(cat "$TMP/list.out") in
   *github*) ok "the human-readable list names the server" ;;
   *) bad "the list does not name github: $(cat "$TMP/list.out")" ;;
@@ -130,13 +130,13 @@ case $(cat "$TMP/list.out") in
   *) bad "the list does not name search_code" ;;
 esac
 rc=$(run_mcp "$TMP/list-json.out" "$TMP/list-json.err" "$MCP" list --json)
-check "orbit-mcp list --json exits 0" "0" "$rc"
+check "limes-mcp list --json exits 0" "0" "$rc"
 check_json "the JSON list is the catalog document" "$TMP/list-json.out" \
   '.servers | length == 7 and .[0].name == "github" and .[0].tools[0].name == "search_code"'
 
 # ---- a missing catalog is an error a model can act on, not a crash ------------------
 rc=0
-env $NO_CREDS ORBIT_MCP_CATALOG="$TMP/no-such-catalog.json" ORBIT_GATEWAY_PORT="$GW_PORT" \
+env $NO_CREDS LIMES_MCP_CATALOG="$TMP/no-such-catalog.json" LIMES_GATEWAY_PORT="$GW_PORT" \
   "$MCP" list > "$TMP/nocat.out" 2> "$TMP/nocat.err" || rc=$?
 check "a missing catalog exits non-zero" "1" "$rc"
 case $(cat "$TMP/nocat.err") in
@@ -144,8 +144,8 @@ case $(cat "$TMP/nocat.err") in
   *) bad "unclear missing-catalog error: $(cat "$TMP/nocat.err")" ;;
 esac
 case $(cat "$TMP/nocat.err") in
-  *ORBIT_MCP_CATALOG*) ok "the missing-catalog error names the variable to fix" ;;
-  *) bad "the missing-catalog error does not name ORBIT_MCP_CATALOG" ;;
+  *LIMES_MCP_CATALOG*) ok "the missing-catalog error names the variable to fix" ;;
+  *) bad "the missing-catalog error does not name LIMES_MCP_CATALOG" ;;
 esac
 
 # ---- the mock MCP server, then the gateway that fronts it --------------------------
@@ -153,15 +153,15 @@ esac
 track $!
 wait_port "$MOCK_PORT" "$TMP/mock.log"
 
-(cd "$TMP" && env ORBIT_GATEWAY_LISTEN="127.0.0.1:$GW_PORT" \
-  ORBIT_API_KEY=sk-gateway-test ORBIT_AUDIT_FILE="$LEDGER" \
-  ORBIT_MCP_GITHUB_URL="$MOCK_URL/ok" ORBIT_MCP_GITHUB_KEY="$GITHUB_KEY" \
-  ORBIT_MCP_FILEKEY_URL="$MOCK_URL/ok" ORBIT_MCP_FILEKEY_KEY_FILE="$TMP/filekey.secret" \
-  ORBIT_MCP_CUSTOM_URL="$MOCK_URL/ok" ORBIT_MCP_CUSTOM_KEY="$CUSTOM_KEY" \
-  ORBIT_MCP_CUSTOM_AUTH_HEADER=x-api-key \
-  ORBIT_MCP_PUBLIC_URL="$MOCK_URL/ok" \
-  ORBIT_MCP_FAIL_URL="$MOCK_URL/fail" \
-  ORBIT_MCP_SLOW_URL="$MOCK_URL/slow" \
+(cd "$TMP" && env LIMES_GATEWAY_LISTEN="127.0.0.1:$GW_PORT" \
+  LIMES_API_KEY=sk-gateway-test LIMES_AUDIT_FILE="$LEDGER" \
+  LIMES_MCP_GITHUB_URL="$MOCK_URL/ok" LIMES_MCP_GITHUB_KEY="$GITHUB_KEY" \
+  LIMES_MCP_FILEKEY_URL="$MOCK_URL/ok" LIMES_MCP_FILEKEY_KEY_FILE="$TMP/filekey.secret" \
+  LIMES_MCP_CUSTOM_URL="$MOCK_URL/ok" LIMES_MCP_CUSTOM_KEY="$CUSTOM_KEY" \
+  LIMES_MCP_CUSTOM_AUTH_HEADER=x-api-key \
+  LIMES_MCP_PUBLIC_URL="$MOCK_URL/ok" \
+  LIMES_MCP_FAIL_URL="$MOCK_URL/fail" \
+  LIMES_MCP_SLOW_URL="$MOCK_URL/slow" \
   "$GATEWAY" > "$TMP/gw.out" 2> "$TMP/gw.err") &
 track $!
 wait_port "$GW_PORT" "$TMP/gw.err"
@@ -171,9 +171,9 @@ GW_URL=http://127.0.0.1:$GW_PORT
 # ---- a configured server: the whole path -------------------------------------------
 rc=$(run_mcp "$TMP/github.out" "$TMP/github.err" \
   "$MCP" call github search_code '{"q":"needle","limit":3}')
-check "orbit-mcp call through the gateway exits 0" "0" "$rc"
+check "limes-mcp call through the gateway exits 0" "0" "$rc"
 case $(cat "$TMP/github.out") in
-  *'mock-mcp: search_code answered'*) ok "the upstream result is what orbit-mcp prints" ;;
+  *'mock-mcp: search_code answered'*) ok "the upstream result is what limes-mcp prints" ;;
   *) bad "unexpected call output: $(cat "$TMP/github.out") [$(cat "$TMP/github.err")]" ;;
 esac
 
@@ -263,7 +263,7 @@ esac
 after=$(wc -l < "$LEDGER" | tr -d ' ')
 check "a call to an unconfigured server is not ledgered" "$before" "$after"
 rc=$(run_mcp "$TMP/ghost.out" "$TMP/ghost.err" "$MCP" call ghost nothing)
-check "orbit-mcp surfaces the gateway's 404 as an error" "1" "$rc"
+check "limes-mcp surfaces the gateway's 404 as an error" "1" "$rc"
 case $(cat "$TMP/ghost.err") in
   *'not configured'*) ok "the model-facing error explains the missing server" ;;
   *) bad "unexpected ghost error: $(cat "$TMP/ghost.err")" ;;
@@ -304,7 +304,7 @@ esac
 
 # ---- a dead gateway is a connection error, not a mystery ----------------------------
 rc=0
-env $NO_CREDS ORBIT_MCP_CATALOG="$CAT" ORBIT_GATEWAY_PORT="$DEAD_PORT" \
+env $NO_CREDS LIMES_MCP_CATALOG="$CAT" LIMES_GATEWAY_PORT="$DEAD_PORT" \
   "$MCP" call github search_code '{}' > "$TMP/dead.out" 2> "$TMP/dead.err" || rc=$?
 check "a dead gateway exits non-zero" "1" "$rc"
 case $(cat "$TMP/dead.err") in
@@ -327,11 +327,11 @@ for f in "$TMP"/*.out "$TMP"/*.err; do
   done
 done
 if [ -z "$leaked" ]; then
-  ok "no credential appears in orbit-mcp output or the gateway's log"
+  ok "no credential appears in limes-mcp output or the gateway's log"
 else
   bad "a credential leaked into:$leaked"
 fi
-if grep -qE '^ORBIT_MCP_[A-Z0-9]+_KEY=' "$TMP/gw.err" 2>/dev/null; then
+if grep -qE '^LIMES_MCP_[A-Z0-9]+_KEY=' "$TMP/gw.err" 2>/dev/null; then
   bad "the gateway logged a credential variable"
 else
   ok "the gateway's log names no credential"
@@ -339,8 +339,8 @@ fi
 
 # ---- a slow upstream is a timeout the model can understand (run last) ---------------
 rc=0
-env $NO_CREDS ORBIT_MCP_CATALOG="$CAT" ORBIT_GATEWAY_PORT="$GW_PORT" \
-  ORBIT_MCP_TIMEOUT_MS=300 "$MCP" call slow snooze '{}' \
+env $NO_CREDS LIMES_MCP_CATALOG="$CAT" LIMES_GATEWAY_PORT="$GW_PORT" \
+  LIMES_MCP_TIMEOUT_MS=300 "$MCP" call slow snooze '{}' \
   > "$TMP/timeout.out" 2> "$TMP/timeout.err" || rc=$?
 check "a slow tool times out instead of hanging" "1" "$rc"
 case $(cat "$TMP/timeout.err") in
@@ -348,7 +348,7 @@ case $(cat "$TMP/timeout.err") in
   *) bad "unexpected timeout error: $(cat "$TMP/timeout.err")" ;;
 esac
 case $(cat "$TMP/timeout.err") in
-  *ORBIT_MCP_TIMEOUT_MS*) ok "the timeout error says which knob to raise" ;;
+  *LIMES_MCP_TIMEOUT_MS*) ok "the timeout error says which knob to raise" ;;
   *) bad "the timeout error is not actionable" ;;
 esac
 

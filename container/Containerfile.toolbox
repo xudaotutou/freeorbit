@@ -1,4 +1,4 @@
-# FreeOrbit toolbox: the shipped runtime, plus Jujutsu. Nothing else differs.
+# Limes toolbox: the shipped runtime, plus Jujutsu. Nothing else differs.
 #
 # This is NOT a release image. `make image` does not build it, the release workflow does not
 # publish it, and `make check` does not depend on it. It exists for one case: a session that
@@ -7,7 +7,7 @@
 # It is built FROM the shipped image on purpose. That is what makes it a variant rather than
 # a second runtime: the component, the entrypoint, the uid, the env and the hardening are the
 # base image's, byte for byte, and a session can switch to it with one Compose override
-# (`image: freeorbit:toolbox`). A standalone jj container would not help the model, because
+# (`image: limes:toolbox`). A standalone jj container would not help the model, because
 # the model's commands run in the agent container, not next to it.
 #
 # No git, deliberately. jj's Git backend is native for local operations (init, status,
@@ -16,7 +16,7 @@
 # `push`) fail; that is the boundary this image exists to exercise, not an oversight. A
 # registry credential never enters the sandbox, so publishing stays a platform step. See
 # ADR 0007 and docs/operations.md.
-ARG BASE=freeorbit:dev
+ARG BASE=limes:dev
 FROM ${BASE}
 
 # Back to root only for the install: the base image runs as uid 1000.
@@ -52,7 +52,7 @@ RUN set -eux; \
 ENV JJ_USER=agent \
     JJ_EMAIL=agent@localhost
 
-# The base image's ENTRYPOINT/CMD (orbit-entrypoint -> orbitd) are inherited on purpose:
-# `podman run freeorbit:toolbox version` and a Compose session work unchanged.
+# The base image's ENTRYPOINT/CMD (limes-entrypoint -> limes) are inherited on purpose:
+# `podman run limes:toolbox version` and a Compose session work unchanged.
 USER 1000
 WORKDIR /work

@@ -1,6 +1,6 @@
 //! HS256 JSON Web Token **verification** (Phase 1 — no minting, no RS256 yet).
 //!
-//! The console is not an identity provider. In `ORBIT_CONSOLE_AUTH=jwt` it only *checks* a
+//! The console is not an identity provider. In `LIMES_CONSOLE_AUTH=jwt` it only *checks* a
 //! token an upstream SSO proxy or identity provider already minted for the browser, and turns
 //! `sub` / `roles` into the same [`crate::auth::Identity`] every other mode produces. There is
 //! deliberately no code here that signs a token: a control plane that could mint its own
@@ -21,7 +21,7 @@
 //!
 //! - **HS256 only.** `alg` must be exactly `HS256`; `none` and every asymmetric algorithm are
 //!   refused, so algorithm-confusion attacks have no branch to reach.
-//! - **One key, no rotation.** `ORBIT_CONSOLE_JWT_SECRET` is a single shared HMAC secret.
+//! - **One key, no rotation.** `LIMES_CONSOLE_JWT_SECRET` is a single shared HMAC secret.
 //!   Rotating it invalidates every live token at once; a `kid`/JWKS key set is future work
 //!   (see `docs/multi-user.md`, "Not here yet").
 //! - **No `jti` denylist.** A token is valid until `exp`. Revocation is the issuer's problem.
@@ -34,10 +34,10 @@
 //! | signature | HMAC-SHA256 over `header.payload`, constant-time compared |
 //! | `exp` | **required**; `now >= exp` is expired (a token with no expiry never expires, so it is refused rather than trusted forever) |
 //! | `nbf` | optional; `now < nbf` is "not valid yet" |
-//! | `iss` | checked only when `ORBIT_CONSOLE_JWT_ISSUER` is set; missing or different is refused |
-//! | `aud` | checked only when `ORBIT_CONSOLE_JWT_AUDIENCE` is set; string or array form accepted |
+//! | `iss` | checked only when `LIMES_CONSOLE_JWT_ISSUER` is set; missing or different is refused |
+//! | `aud` | checked only when `LIMES_CONSOLE_JWT_AUDIENCE` is set; string or array form accepted |
 //! | `sub` | required, non-empty; becomes the identity's user name |
-//! | `roles` | optional array of strings; containing `ORBIT_CONSOLE_ADMIN_ROLE` (`admin`) makes the identity an administrator |
+//! | `roles` | optional array of strings; containing `LIMES_CONSOLE_ADMIN_ROLE` (`admin`) makes the identity an administrator |
 //!
 //! There is no clock skew allowance: the deployment's clock and the issuer's clock are
 //! assumed to agree, and a generous allowance would be a silently longer token lifetime. If a
@@ -71,13 +71,13 @@ pub struct VerifiedJwt {
 /// The deployment's verification policy: the key and the optional claim constraints.
 #[derive(Debug, Clone, Copy)]
 pub struct JwtPolicy<'a> {
-    /// The HS256 shared secret (`ORBIT_CONSOLE_JWT_SECRET`), as raw bytes.
+    /// The HS256 shared secret (`LIMES_CONSOLE_JWT_SECRET`), as raw bytes.
     pub secret: &'a [u8],
-    /// When set, `iss` must equal this (`ORBIT_CONSOLE_JWT_ISSUER`).
+    /// When set, `iss` must equal this (`LIMES_CONSOLE_JWT_ISSUER`).
     pub issuer: Option<&'a str>,
-    /// When set, `aud` must contain this (`ORBIT_CONSOLE_JWT_AUDIENCE`).
+    /// When set, `aud` must contain this (`LIMES_CONSOLE_JWT_AUDIENCE`).
     pub audience: Option<&'a str>,
-    /// The role that grants administrator rights (`ORBIT_CONSOLE_ADMIN_ROLE`, default `admin`).
+    /// The role that grants administrator rights (`LIMES_CONSOLE_ADMIN_ROLE`, default `admin`).
     pub admin_role: &'a str,
 }
 

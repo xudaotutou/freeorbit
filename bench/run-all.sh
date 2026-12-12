@@ -4,7 +4,7 @@
 #   BENCH_BIN=... BENCH_COMPONENT=... bench/run-all.sh > bench/results.jsonl
 #
 # env: BENCH_ROUNDS (default 3), BENCH_CONFIGS (default "default fixed30"),
-#      BENCH_TASKS (default: every directory under bench/tasks), BENCH_WORK, ORBIT_*
+#      BENCH_TASKS (default: every directory under bench/tasks), BENCH_WORK, LIMES_*
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BENCH_ROUNDS=${BENCH_ROUNDS:-3}
@@ -16,7 +16,7 @@ if [ -z "${BENCH_TASKS:-}" ]; then
   BENCH_TASKS=$(ls "$HERE/tasks")
 fi
 
-echo "# bench on $(hostname), $(date -u +%Y-%m-%dT%H:%M:%SZ), model ${ORBIT_MODEL:-?}, rounds $BENCH_ROUNDS" >&2
+echo "# bench on $(hostname), $(date -u +%Y-%m-%dT%H:%M:%SZ), model ${LIMES_MODEL:-?}, rounds $BENCH_ROUNDS" >&2
 
 for config in $BENCH_CONFIGS; do
   for task in $BENCH_TASKS; do

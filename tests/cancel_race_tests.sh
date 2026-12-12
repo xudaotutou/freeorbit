@@ -12,13 +12,13 @@
 # makes it a regression test rather than a flake. Every iteration also cancels the first
 # sub-agent the moment it is spawned, so both halves of the race are covered in one run.
 #
-# Usage: ORBITD=... ORBIT_AGENT_COMPONENT=... sh tests/cancel_race_tests.sh
+# Usage: LIMES_BIN=... LIMES_AGENT_COMPONENT=... sh tests/cancel_race_tests.sh
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 ITERATIONS=${CANCEL_RACE_ITERATIONS:-20}
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
@@ -28,7 +28,7 @@ ok()  { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
 
 # A status a person can act on: the task is over, or at least the record says it is unknown.
@@ -55,13 +55,13 @@ while [ "$i" -le "$ITERATIONS" ]; do
 @key=parent {"action":"task","op":"cancel","id":1}
 @key=parent {"action":"done","summary":"cancelled both"}
 MOCK
-  (cd "$work" && ORBIT_MOCK="$TMP/mock$i.txt" ORBIT_HOME="$work/.orbit" \
-    ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --allow-subagents --session c$i parent \
+  (cd "$work" && LIMES_MOCK="$TMP/mock$i.txt" LIMES_HOME="$work/.limes" \
+    LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --allow-subagents --session c$i parent \
     > "$TMP/out$i" 2> "$TMP/err$i") || {
       bad "iteration $i: the parent run failed (exit $?)"
       i=$((i + 1)); continue
     }
-  sess=$work/.orbit/sessions/c$i
+  sess=$work/.limes/sessions/c$i
   ledger=$sess/log/tasks/index.jsonl
   # Read the records immediately after the run exits: no grace period, no retry.
   if [ ! -f "$ledger" ]; then

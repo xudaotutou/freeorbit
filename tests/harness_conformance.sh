@@ -11,9 +11,9 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-MINIMAL=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
-PLAN=${ORBIT_PLAN_COMPONENT:-$ROOT/dist/orbit-harness-plan.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+MINIMAL=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
+PLAN=${LIMES_PLAN_COMPONENT:-$ROOT/dist/limes-harness-plan.component.wasm}
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
 fails=0
@@ -23,7 +23,7 @@ bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 skip() { printf 'skip %s\n' "$1"; }
 
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$MINIMAL" ] || { echo "agent component missing: $MINIMAL (run make kernel)" >&2; exit 1; }
 
 work=$TMP/work && mkdir -p "$work"
@@ -39,16 +39,16 @@ conform() { # component, label
   dir=$work/$label
   mkdir -p "$dir"
   # A human speaks before the first turn: the loop must hand the line to the model.
-  mkdir -p "$dir/.orbit/sessions/$label"
-  printf 'say hello from the human\n' > "$dir/.orbit/sessions/$label/inbox.jsonl"
-  (cd "$dir" && ORBIT_MOCK="$TMP/mock.txt" ORBIT_HOME="$dir/.orbit" ORBIT_HARNESS_NAME="$label" \
-    ORBIT_AGENT_COMPONENT="$component" "$ORBITD" run --session "$label" "conform" \
+  mkdir -p "$dir/.limes/sessions/$label"
+  printf 'say hello from the human\n' > "$dir/.limes/sessions/$label/inbox.jsonl"
+  (cd "$dir" && LIMES_MOCK="$TMP/mock.txt" LIMES_HOME="$dir/.limes" LIMES_HARNESS_NAME="$label" \
+    LIMES_AGENT_COMPONENT="$component" "$LIMES_BIN" run --session "$label" "conform" \
     > "$TMP/$label.out" 2> "$TMP/$label.err")
   case $(cat "$TMP/$label.out") in
     *'conformance task finished'*) ok "$label: replies done with its summary" ;;
     *) bad "$label: no summary on stdout: $(cat "$TMP/$label.out")" ;;
   esac
-  transcript=$dir/.orbit/sessions/$label/transcript.json
+  transcript=$dir/.limes/sessions/$label/transcript.json
   notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' "$transcript")
   case $notes in
     *'[human] say hello from the human'*) ok "$label: drains the human channel" ;;
@@ -66,16 +66,16 @@ conform() { # component, label
       ;;
   esac
   check "$label: the session record says done" "done" \
-    "$(jq -r .status "$dir/.orbit/sessions/$label/meta.json")"
+    "$(jq -r .status "$dir/.limes/sessions/$label/meta.json")"
   check "$label: the record names the loop that ran" "$label" \
-    "$(jq -r .harness "$dir/.orbit/sessions/$label/meta.json")"
+    "$(jq -r .harness "$dir/.limes/sessions/$label/meta.json")"
 
   # The ceiling binds every loop: one more call would be refused, and the run fails loudly.
   set +e
-  (cd "$dir" && ORBIT_MOCK="$TMP/mock.txt" ORBIT_MOCK_USAGE="1000,100,0" \
-    ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0002 \
-    ORBIT_HOME="$dir/.orbit" ORBIT_AGENT_COMPONENT="$component" ORBIT_HARNESS_NAME="$label" \
-    "$ORBITD" run --session "$label-broke" "conform" > /dev/null 2> "$TMP/$label-broke.err")
+  (cd "$dir" && LIMES_MOCK="$TMP/mock.txt" LIMES_MOCK_USAGE="1000,100,0" \
+    LIMES_PRICE_IN=0.15 LIMES_PRICE_OUT=0.60 LIMES_MAX_COST=0.0002 \
+    LIMES_HOME="$dir/.limes" LIMES_AGENT_COMPONENT="$component" LIMES_HARNESS_NAME="$label" \
+    "$LIMES_BIN" run --session "$label-broke" "conform" > /dev/null 2> "$TMP/$label-broke.err")
   broke_rc=$?
   set -e
   check "$label: the ceiling stops it" "1" "$broke_rc"
@@ -85,8 +85,8 @@ conform() { # component, label
   esac
 
   # The description a harness ships must describe that harness, not the last one.
-  prompt=$(cd "$dir" && ORBIT_AGENT_COMPONENT="$component" ORBIT_HARNESS_NAME="$label" \
-    "$ORBITD" prompt 2>/dev/null)
+  prompt=$(cd "$dir" && LIMES_AGENT_COMPONENT="$component" LIMES_HARNESS_NAME="$label" \
+    "$LIMES_BIN" prompt 2>/dev/null)
   case $label in
     plan)
       case $prompt in
@@ -118,21 +118,21 @@ if [ -f "$PLAN" ]; then
 {"action":"exec","shell":"true","timeout_s":5}
 {"action":"done","summary":"checkpoint task done"}
 MOCK
-  (cd "$pdir" && ORBIT_MOCK="$TMP/mock-plan.txt" ORBIT_HOME="$pdir/.orbit" \
-    ORBIT_AGENT_COMPONENT="$PLAN" ORBIT_HARNESS_NAME=plan \
-    "$ORBITD" run --session plancheckpoint "checkpoint" > /dev/null 2>&1)
+  (cd "$pdir" && LIMES_MOCK="$TMP/mock-plan.txt" LIMES_HOME="$pdir/.limes" \
+    LIMES_AGENT_COMPONENT="$PLAN" LIMES_HARNESS_NAME=plan \
+    "$LIMES_BIN" run --session plancheckpoint "checkpoint" > /dev/null 2>&1)
   pnotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-    "$pdir/.orbit/sessions/plancheckpoint/transcript.json")
+    "$pdir/.limes/sessions/plancheckpoint/transcript.json")
   case $pnotes in
     *'[plan] checkpoint:'*) ok "plan: the checkpoint line lands on its cadence" ;;
     *) bad "plan: no checkpoint line after three turns" ;;
   esac
   pminimal=$TMP/minimalnocp && mkdir -p "$pminimal"
-  (cd "$pminimal" && ORBIT_MOCK="$TMP/mock-plan.txt" ORBIT_HOME="$pminimal/.orbit" \
-    ORBIT_AGENT_COMPONENT="$MINIMAL" "$ORBITD" run --session minimalnocp "checkpoint" \
+  (cd "$pminimal" && LIMES_MOCK="$TMP/mock-plan.txt" LIMES_HOME="$pminimal/.limes" \
+    LIMES_AGENT_COMPONENT="$MINIMAL" "$LIMES_BIN" run --session minimalnocp "checkpoint" \
     > /dev/null 2>&1)
   mnotes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-    "$pminimal/.orbit/sessions/minimalnocp/transcript.json")
+    "$pminimal/.limes/sessions/minimalnocp/transcript.json")
   case $mnotes in
     *'[plan] checkpoint:'*) bad "minimal: it emitted the plan checkpoint" ;;
     *) ok "minimal: it emits no plan checkpoint" ;;

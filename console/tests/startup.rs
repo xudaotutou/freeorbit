@@ -1,6 +1,6 @@
 //! Process-level tests: the fail-closed startup rule and one real end-to-end run.
 //!
-//! These spawn the actual `orbitd-console` binary, so they cover what unit tests cannot:
+//! These spawn the actual `limes-console` binary, so they cover what unit tests cannot:
 //! that a missing token is a non-zero exit *before* a listener exists, and that the printed
 //! "listening on" line is a real address serving the real router.
 
@@ -14,7 +14,7 @@ use std::time::Duration;
 use common::{get, request, Fixture, TOKEN};
 use serde_json::json;
 
-const BINARY: &str = env!("CARGO_BIN_EXE_orbitd-console");
+const BINARY: &str = env!("CARGO_BIN_EXE_limes-console");
 
 /// A child that is killed and reaped even when an assertion panics.
 struct ChildGuard {
@@ -29,35 +29,35 @@ impl Drop for ChildGuard {
 }
 
 /// The bare invocation: no token, no listener, no UI override inherited from the caller's
-/// shell — a developer with `ORBIT_CONSOLE_TOKEN` exported must still see the failure.
+/// shell — a developer with `LIMES_CONSOLE_TOKEN` exported must still see the failure.
 fn command() -> Command {
     let mut command = Command::new(BINARY);
     command
-        .env_remove("ORBIT_CONSOLE_TOKEN")
-        .env_remove("ORBIT_CONSOLE_LISTEN")
-        .env_remove("ORBIT_UI_DIST")
-        .env_remove("ORBIT_HUMAN_DIR")
-        .env_remove("ORBIT_CONSOLE_AUTH")
-        .env_remove("ORBIT_CONSOLE_TOKEN_USER")
-        .env_remove("ORBIT_CONSOLE_USER_HEADER")
-        .env_remove("ORBIT_CONSOLE_PROXY_SECRET")
-        .env_remove("ORBIT_CONSOLE_PROXY_SECRET_HEADER")
-        .env_remove("ORBIT_CONSOLE_ADMIN_USER")
-        .env_remove("ORBIT_CONSOLE_JWT_SECRET")
-        .env_remove("ORBIT_CONSOLE_JWT_JWKS_FILE")
-        .env_remove("ORBIT_CONSOLE_JWT_ISSUER")
-        .env_remove("ORBIT_CONSOLE_JWT_AUDIENCE")
-        .env_remove("ORBIT_CONSOLE_ADMIN_ROLE")
-        .env_remove("ORBIT_MAX_SESSIONS_PER_OWNER")
-        .env_remove("ORBIT_MAX_SPEND_USD_PER_OWNER")
-        .env_remove("ORBIT_RETENTION_DAYS")
-        .env_remove("ORBIT_AUDIT_FILE")
+        .env_remove("LIMES_CONSOLE_TOKEN")
+        .env_remove("LIMES_CONSOLE_LISTEN")
+        .env_remove("LIMES_UI_DIST")
+        .env_remove("LIMES_HUMAN_DIR")
+        .env_remove("LIMES_CONSOLE_AUTH")
+        .env_remove("LIMES_CONSOLE_TOKEN_USER")
+        .env_remove("LIMES_CONSOLE_USER_HEADER")
+        .env_remove("LIMES_CONSOLE_PROXY_SECRET")
+        .env_remove("LIMES_CONSOLE_PROXY_SECRET_HEADER")
+        .env_remove("LIMES_CONSOLE_ADMIN_USER")
+        .env_remove("LIMES_CONSOLE_JWT_SECRET")
+        .env_remove("LIMES_CONSOLE_JWT_JWKS_FILE")
+        .env_remove("LIMES_CONSOLE_JWT_ISSUER")
+        .env_remove("LIMES_CONSOLE_JWT_AUDIENCE")
+        .env_remove("LIMES_CONSOLE_ADMIN_ROLE")
+        .env_remove("LIMES_MAX_SESSIONS_PER_OWNER")
+        .env_remove("LIMES_MAX_SPEND_USD_PER_OWNER")
+        .env_remove("LIMES_RETENTION_DAYS")
+        .env_remove("LIMES_AUDIT_FILE")
         // A developer with a launcher configured in their shell must still get the default
         // read-only console: these tests assert the no-launcher behaviour.
-        .env_remove("ORBIT_LAUNCHER")
-        .env_remove("ORBIT_LAUNCHER_CMD")
-        .env_remove("ORBIT_LAUNCHER_IMAGE")
-        .env_remove("ORBIT_PROVIDER_KEY_FILE");
+        .env_remove("LIMES_LAUNCHER")
+        .env_remove("LIMES_LAUNCHER_CMD")
+        .env_remove("LIMES_LAUNCHER_IMAGE")
+        .env_remove("LIMES_PROVIDER_KEY_FILE");
     command
 }
 
@@ -65,7 +65,7 @@ fn command() -> Command {
 fn it_refuses_to_start_without_a_token_and_says_how_to_make_one() {
     let fixture = Fixture::new("startup-no-token");
     let output = command()
-        .env("ORBIT_HOME", fixture.home())
+        .env("LIMES_HOME", fixture.home())
         .output()
         .expect("run the console binary");
 
@@ -75,7 +75,7 @@ fn it_refuses_to_start_without_a_token_and_says_how_to_make_one() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("ORBIT_CONSOLE_TOKEN"),
+        stderr.contains("LIMES_CONSOLE_TOKEN"),
         "the failure must name the variable: {stderr}"
     );
     assert!(
@@ -93,13 +93,13 @@ fn a_blank_token_is_refused_too() {
     let fixture = Fixture::new("startup-blank-token");
     for blank in ["", "   "] {
         let output = command()
-            .env("ORBIT_HOME", fixture.home())
-            .env("ORBIT_CONSOLE_TOKEN", blank)
+            .env("LIMES_HOME", fixture.home())
+            .env("LIMES_CONSOLE_TOKEN", blank)
             .output()
             .expect("run the console binary");
         assert!(!output.status.success(), "a blank token must not start");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("ORBIT_CONSOLE_TOKEN"), "{stderr}");
+        assert!(stderr.contains("LIMES_CONSOLE_TOKEN"), "{stderr}");
         assert!(
             stderr.contains("empty") || stderr.contains("blank"),
             "the failure must explain that the token was blank: {stderr}"
@@ -111,16 +111,16 @@ fn a_blank_token_is_refused_too() {
 fn an_invalid_listen_address_is_refused_with_the_variable_named() {
     let fixture = Fixture::new("startup-listen");
     let output = command()
-        .env("ORBIT_HOME", fixture.home())
-        .env("ORBIT_CONSOLE_TOKEN", "a-real-token")
+        .env("LIMES_HOME", fixture.home())
+        .env("LIMES_CONSOLE_TOKEN", "a-real-token")
         // A hostname is not a socket address; the message must say what to write instead.
-        .env("ORBIT_CONSOLE_LISTEN", "localhost:18991")
+        .env("LIMES_CONSOLE_LISTEN", "localhost:18991")
         .output()
         .expect("run the console binary");
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("ORBIT_CONSOLE_LISTEN"), "{stderr}");
+    assert!(stderr.contains("LIMES_CONSOLE_LISTEN"), "{stderr}");
 }
 
 #[test]
@@ -129,10 +129,10 @@ fn the_binary_serves_health_publicly_and_the_api_behind_the_token() {
     fixture.write_session("demo", "");
 
     let mut child = command()
-        .env("ORBIT_HOME", fixture.home())
-        .env("ORBIT_CONSOLE_TOKEN", TOKEN)
+        .env("LIMES_HOME", fixture.home())
+        .env("LIMES_CONSOLE_TOKEN", TOKEN)
         // Port 0: the kernel picks a free port and the binary prints the address it got.
-        .env("ORBIT_CONSOLE_LISTEN", "127.0.0.1:0")
+        .env("LIMES_CONSOLE_LISTEN", "127.0.0.1:0")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -157,7 +157,7 @@ fn the_binary_serves_health_publicly_and_the_api_behind_the_token() {
         .recv_timeout(Duration::from_secs(20))
         .expect("the console never announced its address");
     let address = line
-        .strip_prefix("orbitd-console listening on http://")
+        .strip_prefix("limes-console listening on http://")
         .unwrap_or_else(|| panic!("unexpected first line: {line:?}"));
     let address: SocketAddr = address.parse().unwrap_or_else(|error| {
         panic!("the announced address {address:?} is not a socket address: {error}")

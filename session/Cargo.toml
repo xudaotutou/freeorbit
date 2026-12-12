@@ -1,12 +1,12 @@
 [package]
-name = "orbit-session"
+name = "limes-session"
 version = "0.1.0"
 edition = "2021"
-description = "Read a FreeOrbit session directory (meta, transcript, task ledger): the shared reader for the console API, `orbitd watch`/`say` and any future CLI"
+description = "Read a Limes session directory (meta, transcript, task ledger): the shared reader for the console API, `limes watch`/`say` and any future CLI"
 license = "Apache-2.0"
 
 [lib]
-name = "orbit_session"
+name = "limes_session"
 path = "src/lib.rs"
 
 # Deliberately no UI dependency: this crate is what keeps the console and the host's terminal

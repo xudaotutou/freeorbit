@@ -27,9 +27,14 @@ def parse_lines(name):
     return out
 
 
-def freeorbit():
-    meta = workdir / ".orbit/sessions/bench/meta.json"
-    if not meta.exists():
+def limes():
+    # A workdir from the v0.7.0 comparison, before the FreeOrbit -> Limes rename, holds its
+    # session under .orbit; read that too so old workdirs still report metrics.
+    for state in (".limes", ".orbit"):
+        meta = workdir / state / "sessions/bench/meta.json"
+        if meta.exists():
+            break
+    else:
         return {}
     m = json.loads(meta.read_text())
     return {
@@ -91,7 +96,9 @@ def opencode():
 
 
 HARNESSES = {
-    "freeorbit": freeorbit,
+    "limes": limes,
+    # Rows and cached workdirs from before the rename still name this harness `freeorbit`.
+    "freeorbit": limes,
     "opencode": opencode,
     "pi": pi,
     "cmd": cmd,

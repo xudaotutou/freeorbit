@@ -1,37 +1,37 @@
-# FreeOrbit console on Kubernetes — the control plane of ADR 0006.
+# Limes console on Kubernetes — the control plane of ADR 0006.
 #
 # What this runs
-#   orbitd-console: the HTTP API and the static UI. It holds no provider key. With
-#   ORBIT_LAUNCHER=k8s it creates one Pod per session (the shape in deploy/kubernetes.yaml:
+#   limes-console: the HTTP API and the static UI. It holds no provider key. With
+#   LIMES_LAUNCHER=k8s it creates one Pod per session (the shape in deploy/kubernetes.yaml:
 #   an agent container plus a gateway sidecar sharing the Pod's network namespace) through
 #   `kubectl`, using this Deployment's ServiceAccount.
 #
 # Auth: three modes, one identity (P2-4)
-#   ORBIT_CONSOLE_AUTH selects how a caller is identified; every mode ends in the same
+#   LIMES_CONSOLE_AUTH selects how a caller is identified; every mode ends in the same
 #   `Identity { user, admin }` the API enforces ownership and administrator endpoints with.
 #
 #     token   (default here) one shared bearer token. Every request is that one user
-#             (ORBIT_CONSOLE_TOKEN_USER, default `operator`) and an administrator — the
+#             (LIMES_CONSOLE_TOKEN_USER, default `operator`) and an administrator — the
 #             single-user deployment the console always had. Correct for a small team behind
 #             one proxy credential; there are no per-person roles.
-#     header  the trusted proxy's user header (ORBIT_CONSOLE_USER_HEADER, default
+#     header  the trusted proxy's user header (LIMES_CONSOLE_USER_HEADER, default
 #             X-Forwarded-User). **Loopback listeners only**: trusting a header on a
 #             reachable socket would delegate authentication to the network, so the console
 #             refuses to start. In this manifest the listener is the Pod address, so header
 #             mode is used with a proxy sidecar in the same Pod: the console binds
 #             127.0.0.1 and the proxy listens on the Pod port. Optional
-#             ORBIT_CONSOLE_PROXY_SECRET (+ _PROXY_SECRET_HEADER) makes the proxy prove it
-#             sent the header; ORBIT_CONSOLE_ADMIN_USER names the one administrator.
-#     jwt     an HS256 JWT from an SSO issuer: ORBIT_CONSOLE_JWT_SECRET, with optional
-#             ORBIT_CONSOLE_JWT_ISSUER / _AUDIENCE and ORBIT_CONSOLE_ADMIN_ROLE (`admin`).
+#             LIMES_CONSOLE_PROXY_SECRET (+ _PROXY_SECRET_HEADER) makes the proxy prove it
+#             sent the header; LIMES_CONSOLE_ADMIN_USER names the one administrator.
+#     jwt     an HS256 JWT from an SSO issuer: LIMES_CONSOLE_JWT_SECRET, with optional
+#             LIMES_CONSOLE_JWT_ISSUER / _AUDIENCE and LIMES_CONSOLE_ADMIN_ROLE (`admin`).
 #             The user is `sub`; `exp`/`nbf` are required to be sane. RS256/JWKS is NOT
 #             implemented in this build (see docs/multi-user.md) — do not set
-#             ORBIT_CONSOLE_JWT_JWKS_FILE.
+#             LIMES_CONSOLE_JWT_JWKS_FILE.
 #
 #   In token mode create the token Secret out of band (the placeholder below is never a
 #   real token):
 #
-#     kubectl create secret generic orbit-console-token -n freeorbit \
+#     kubectl create secret generic limes-console-token -n limes \
 #       --from-literal=token="$(openssl rand -hex 32)"
 #
 #   The browser asks for the token once and keeps it in sessionStorage; `/` and the built
@@ -40,31 +40,31 @@
 #   this file.
 #
 # Multi-user state on the console's volume
-#   $ORBIT_HOME (the PVC mounted at /state) holds:
+#   $LIMES_HOME (the PVC mounted at /state) holds:
 #     launches.jsonl         the console's append-only launch record; its `owner` field is
 #                            the authoritative owner (the API answers 404 for another user's
 #                            sessions, never 403)
 #     console-audit.jsonl    one line per control action: {ts, user, action, session, ok}
 #   Both are written outside every directory a session Pod can write. The spend quota
-#   (ORBIT_MAX_SPEND_USD_PER_OWNER) reads ORBIT_AUDIT_FILE (default
-#   $ORBIT_HOME/audit/usage.jsonl), which is the gateway's ledger: because each session Pod
+#   (LIMES_MAX_SPEND_USD_PER_OWNER) reads LIMES_AUDIT_FILE (default
+#   $LIMES_HOME/audit/usage.jsonl), which is the gateway's ledger: because each session Pod
 #   keeps its own emptyDir ledger, a collector must ship those ledgers to this path before
 #   the spend quota means anything. The session-count quota
-#   (ORBIT_MAX_SESSIONS_PER_OWNER) asks `kubectl` for each recorded Pod's phase.
-#   Retention (ORBIT_RETENTION_DAYS) prunes only $ORBIT_HOME/ephemeral/ workspace copies,
+#   (LIMES_MAX_SESSIONS_PER_OWNER) asks `kubectl` for each recorded Pod's phase.
+#   Retention (LIMES_RETENTION_DAYS) prunes only $LIMES_HOME/ephemeral/ workspace copies,
 #   never session records; this Deployment sets it to 0 (off).
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
-#   by ORBIT_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the gateway container's
+#   by LIMES_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the gateway container's
 #   environment — the kubelet resolves it, not the console, so this Role grants no access to
 #   Secrets:
 #
-#     kubectl create secret generic freeorbit-credentials -n freeorbit \
-#       --from-file=provider-key=/secure/orbit-provider-key
+#     kubectl create secret generic limes-credentials -n limes \
+#       --from-file=provider-key=/secure/limes-provider-key
 #
 #   The data key must be `provider-key` (launcher::KEY_SECRET_FIELD). The alternative is
-#   ORBIT_PROVIDER_KEY_FILE: point it at a mounted Secret file and the console inlines the
+#   LIMES_PROVIDER_KEY_FILE: point it at a mounted Secret file and the console inlines the
 #   contents into the Pod spec it sends on kubectl's stdin, at the cost of the key living in
 #   the Pod object until the Pod is deleted. The Secret reference is the recommended mode —
 #   this manifest never contains a key.
@@ -75,18 +75,18 @@
 #
 #     # Dockerfile.console
 #     FROM alpine:3.20
-#     RUN apk add --no-cache kubectl ca-certificates && adduser -D -u 1000 orbit
-#     COPY console/target/x86_64-unknown-linux-musl/release/orbitd-console /usr/local/bin/
+#     RUN apk add --no-cache kubectl ca-certificates && adduser -D -u 1000 limes
+#     COPY console/target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/
 #     COPY ui/dist /ui
 #     USER 1000
-#     ENTRYPOINT ["/usr/local/bin/orbitd-console"]
+#     ENTRYPOINT ["/usr/local/bin/limes-console"]
 #
-#     podman build -t freeorbit-console:dev -f Dockerfile.console .
+#     podman build -t limes-console:dev -f Dockerfile.console .
 #
 #   kubectl uses the in-cluster ServiceAccount automatically (no kubeconfig, no KUBECONFIG).
 #
 # What is deliberately single-replica
-#   A launch record lives in $ORBIT_HOME/launches.jsonl on the console's own volume. Two
+#   A launch record lives in $LIMES_HOME/launches.jsonl on the console's own volume. Two
 #   consoles would each believe they own different sessions; this Deployment therefore runs
 #   one replica with a ReadWriteOnce volume. Scaling out needs a shared record (or moving the
 #   record into the cluster), which is future work — see docs/multi-user.md.
@@ -96,13 +96,13 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: freeorbit
+  name: limes
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: freeorbit-console
-  namespace: freeorbit
+  name: limes-console
+  namespace: limes
 ---
 # The least privilege the backend needs: create a session Pod, read it for `status`, delete
 # it for `stop`. It cannot list pods (so it cannot enumerate other sessions), and it has no
@@ -110,8 +110,8 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: freeorbit-console
-  namespace: freeorbit
+  name: limes-console
+  namespace: limes
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -120,27 +120,27 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: freeorbit-console
-  namespace: freeorbit
+  name: limes-console
+  namespace: limes
 subjects:
   - kind: ServiceAccount
-    name: freeorbit-console
-    namespace: freeorbit
+    name: limes-console
+    namespace: limes
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: freeorbit-console
+  name: limes-console
 ---
 # A template, not a credential: `REPLACE_ME` is not a token and never becomes one. Replace
 # this object out of band, or delete it from this file and create the Secret before the
 # Deployment:
-#   kubectl create secret generic orbit-console-token -n freeorbit \
+#   kubectl create secret generic limes-console-token -n limes \
 #     --from-literal=token="$(openssl rand -hex 32)"
 apiVersion: v1
 kind: Secret
 metadata:
-  name: orbit-console-token
-  namespace: freeorbit
+  name: limes-console-token
+  namespace: limes
 type: Opaque
 stringData:
   token: REPLACE_ME
@@ -153,8 +153,8 @@ stringData:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: freeorbit-console-state
-  namespace: freeorbit
+  name: limes-console-state
+  namespace: limes
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
@@ -164,22 +164,22 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: freeorbit-console
-  namespace: freeorbit
+  name: limes-console
+  namespace: limes
   labels:
-    app: freeorbit-console
+    app: limes-console
 spec:
   # One replica: the launch record is a local append-only file (see above).
   replicas: 1
   selector:
     matchLabels:
-      app: freeorbit-console
+      app: limes-console
   template:
     metadata:
       labels:
-        app: freeorbit-console
+        app: limes-console
     spec:
-      serviceAccountName: freeorbit-console
+      serviceAccountName: limes-console
       # kubectl reads the ServiceAccount token to talk to the API server.
       automountServiceAccountToken: true
       securityContext:
@@ -192,73 +192,73 @@ spec:
       containers:
         - name: console
           # Built from Dockerfile.console above; push it to the cluster's registry.
-          image: freeorbit-console:dev
+          image: limes-console:dev
           imagePullPolicy: IfNotPresent
-          command: ["/usr/local/bin/orbitd-console"]
+          command: ["/usr/local/bin/limes-console"]
           ports:
             - name: http
               containerPort: 18991
           env:
             # Auth mode. `token` is the single-user default and is what this manifest uses;
-            # `header` would require ORBIT_CONSOLE_LISTEN=127.0.0.1 plus a proxy sidecar in
-            # this Pod, and `jwt` would need ORBIT_CONSOLE_JWT_SECRET from a Secret.
-            - { name: ORBIT_CONSOLE_AUTH, value: "token" }
+            # `header` would require LIMES_CONSOLE_LISTEN=127.0.0.1 plus a proxy sidecar in
+            # this Pod, and `jwt` would need LIMES_CONSOLE_JWT_SECRET from a Secret.
+            - { name: LIMES_CONSOLE_AUTH, value: "token" }
             # Auth. The only variable that carries a secret in token mode.
-            - name: ORBIT_CONSOLE_TOKEN
+            - name: LIMES_CONSOLE_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: orbit-console-token
+                  name: limes-console-token
                   key: token
             # Token mode's user name (the single administrator). Change it to the person or
             # team the token belongs to; ownership and the audit trail use this name.
-            # - { name: ORBIT_CONSOLE_TOKEN_USER, value: "operator" }
+            # - { name: LIMES_CONSOLE_TOKEN_USER, value: "operator" }
             #
             # Quotas (0 = unlimited; both default to 0).
-            # - { name: ORBIT_MAX_SESSIONS_PER_OWNER, value: "4" }
-            # - { name: ORBIT_MAX_SPEND_USD_PER_OWNER, value: "25" }
+            # - { name: LIMES_MAX_SESSIONS_PER_OWNER, value: "4" }
+            # - { name: LIMES_MAX_SPEND_USD_PER_OWNER, value: "25" }
             #
             # The gateway ledger the spend quota reads. Default when unset:
-            # $ORBIT_HOME/audit/usage.jsonl on the state volume. Point it at the file a
+            # $LIMES_HOME/audit/usage.jsonl on the state volume. Point it at the file a
             # collector writes; without attribution the quota reads 0 (docs/multi-user.md).
-            # - { name: ORBIT_AUDIT_FILE, value: "/state/audit/usage.jsonl" }
+            # - { name: LIMES_AUDIT_FILE, value: "/state/audit/usage.jsonl" }
             #
             # Retention: prune disposable workspace copies under /state/ephemeral older than
             # N days, once at startup and every six hours. Session records are never pruned.
-            # - { name: ORBIT_RETENTION_DAYS, value: "30" }
+            # - { name: LIMES_RETENTION_DAYS, value: "30" }
             # Listen on the Pod address; the Service is the only way in from outside.
-            - { name: ORBIT_CONSOLE_LISTEN, value: "0.0.0.0:18991" }
+            - { name: LIMES_CONSOLE_LISTEN, value: "0.0.0.0:18991" }
             # launches.jsonl lives here. The sessions themselves live in their Pods.
-            - { name: ORBIT_HOME, value: "/state" }
-            - { name: ORBIT_UI_DIST, value: "/ui" }
+            - { name: LIMES_HOME, value: "/state" }
+            - { name: LIMES_UI_DIST, value: "/ui" }
             # kubectl resolves its in-cluster config from the ServiceAccount token; HOME is
             # only here because the root filesystem is read-only.
             - { name: HOME, value: "/tmp" }
             # The launcher: kubectl is the backend's only dependency (and is in the image).
-            - { name: ORBIT_LAUNCHER, value: "k8s" }
-            - { name: ORBIT_LAUNCHER_CMD, value: "kubectl" }
+            - { name: LIMES_LAUNCHER, value: "k8s" }
+            - { name: LIMES_LAUNCHER_CMD, value: "kubectl" }
             # Session Pods land in this Deployment's namespace, which the Role covers.
-            - name: ORBIT_LAUNCHER_NAMESPACE
+            - name: LIMES_LAUNCHER_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
             # The key: a Secret reference, so the console never reads it. Create the Secret
-            # first (see the header), or use ORBIT_PROVIDER_KEY_FILE with a mounted file.
-            - { name: ORBIT_LAUNCHER_KEY_SECRET, value: "freeorbit-credentials" }
-            - { name: ORBIT_LAUNCHER_IMAGE, value: "freeorbit:dev" }
-            - { name: ORBIT_LAUNCHER_PULL_POLICY, value: "IfNotPresent" }
+            # first (see the header), or use LIMES_PROVIDER_KEY_FILE with a mounted file.
+            - { name: LIMES_LAUNCHER_KEY_SECRET, value: "limes-credentials" }
+            - { name: LIMES_LAUNCHER_IMAGE, value: "limes:dev" }
+            - { name: LIMES_LAUNCHER_PULL_POLICY, value: "IfNotPresent" }
             # Session Pod ceilings (the console's requests are below).
             # Without a claim, a session Pod's record and its usage ledger die with the Pod:
             # the console cannot show the session afterwards and the authoritative spend
             # record disappears. Point these at RWX (or per-session) claims to keep both.
-            # - { name: ORBIT_LAUNCHER_STATE_PVC, value: "freeorbit-session-records" }
-            # - { name: ORBIT_LAUNCHER_AUDIT_PVC, value: "freeorbit-usage-ledger" }
-            # - { name: ORBIT_LAUNCHER_CPU_REQUEST, value: "250m" }
-            # - { name: ORBIT_LAUNCHER_CPU_LIMIT, value: "2" }
-            # - { name: ORBIT_LAUNCHER_MEMORY_REQUEST, value: "256Mi" }
-            # - { name: ORBIT_LAUNCHER_MEMORY_LIMIT, value: "2Gi" }
+            # - { name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records" }
+            # - { name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger" }
+            # - { name: LIMES_LAUNCHER_CPU_REQUEST, value: "250m" }
+            # - { name: LIMES_LAUNCHER_CPU_LIMIT, value: "2" }
+            # - { name: LIMES_LAUNCHER_MEMORY_REQUEST, value: "256Mi" }
+            # - { name: LIMES_LAUNCHER_MEMORY_LIMIT, value: "2Gi" }
             # Map /skills and /mcp read-only in session Pods from ConfigMaps when they exist.
-            # - { name: ORBIT_LAUNCHER_SKILLS_CONFIGMAP, value: "freeorbit-skills" }
-            # - { name: ORBIT_LAUNCHER_MCP_CONFIGMAP, value: "freeorbit-mcp" }
+            # - { name: LIMES_LAUNCHER_SKILLS_CONFIGMAP, value: "limes-skills" }
+            # - { name: LIMES_LAUNCHER_MCP_CONFIGMAP, value: "limes-mcp" }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -274,23 +274,23 @@ spec:
       volumes:
         - name: state
           persistentVolumeClaim:
-            claimName: freeorbit-console-state
+            claimName: limes-console-state
         - name: tmp
           emptyDir: {}
 ---
 # ClusterIP only: the console has one shared token and no TLS. Put a TLS-terminating proxy
 # (or an SSO proxy that injects the Authorization header) in front of it, or port-forward for
 # a one-off:
-#   kubectl port-forward -n freeorbit svc/freeorbit-console 18991:18991
+#   kubectl port-forward -n limes svc/limes-console 18991:18991
 apiVersion: v1
 kind: Service
 metadata:
-  name: freeorbit-console
-  namespace: freeorbit
+  name: limes-console
+  namespace: limes
 spec:
   type: ClusterIP
   selector:
-    app: freeorbit-console
+    app: limes-console
   ports:
     - name: http
       port: 18991

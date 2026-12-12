@@ -1,16 +1,16 @@
 [package]
-name = "orbitd"
-version = "0.16.0"
+name = "limes"
+version = "0.17.0"
 edition = "2021"
-description = "FreeOrbit host: embeds the MoonBit agent component and serves its imports"
+description = "Limes host: embeds the MoonBit agent component and serves its imports"
 license = "Apache-2.0"
 
 [lib]
-name = "orbitd"
+name = "limes"
 path = "src/lib.rs"
 
 [[bin]]
-name = "orbitd"
+name = "limes"
 path = "src/main.rs"
 
 [dependencies]
@@ -24,8 +24,8 @@ flate2 = "1"
 libc = "0.2"
 ureq = { version = "2", features = ["json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "signal", "sync"] }
-# The shared session reader: the console and the `orbitd` terminal commands must not drift.
-orbit-session = { path = "../session" }
+# The shared session reader: the console and the `limes` terminal commands must not drift.
+limes-session = { path = "../session" }
 
 # component-model-async is what makes `async func` imports servable and lets one host
 # drive several sessions without a process each.

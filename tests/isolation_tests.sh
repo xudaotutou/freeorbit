@@ -14,8 +14,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
 fails=0
@@ -24,7 +24,7 @@ ok()  { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
 
 # One session that runs a single command and reports what it saw. A process started here,
@@ -36,13 +36,13 @@ run_probe() { # isolation ("auto"/"0"), name
 {"action":"exec","shell":"if kill -0 $OUTSIDER 2>/dev/null; then echo VISIBLE > probe.txt; else echo HIDDEN > probe.txt; fi","timeout_s":10}
 {"action":"done","summary":"probe done"}
 MOCK
-  (cd "$work" && ORBIT_ISOLATE_COMMANDS="$1" ORBIT_MOCK="$TMP/$2.mock" \
-    ORBIT_HOME="$work/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-    "$ORBITD" run --session probe "probe isolation" > "$work/out" 2> "$work/err")
+  (cd "$work" && LIMES_ISOLATE_COMMANDS="$1" LIMES_MOCK="$TMP/$2.mock" \
+    LIMES_HOME="$work/.limes" LIMES_AGENT_COMPONENT="$AGENT" \
+    "$LIMES_BIN" run --session probe "probe isolation" > "$work/out" 2> "$work/err")
   cat "$work/probe.txt" 2>/dev/null || echo "(no probe result)"
 }
 
-mode=$("$ORBITD" doctor 2>/dev/null | sed -n 's/^commands:  //p')
+mode=$("$LIMES_BIN" doctor 2>/dev/null | sed -n 's/^commands:  //p')
 case $mode in
   "own PID namespace"|"shared PID namespace") ok "doctor reports the command isolation mode ($mode)" ;;
   *) bad "doctor has no command-isolation line (got: $mode)" ;;
@@ -62,8 +62,8 @@ else
 fi
 
 # Forcing it off must give the shared namespace regardless of what the host permits.
-forced=$(ORBIT_ISOLATE_COMMANDS=0 "$ORBITD" doctor 2>/dev/null | sed -n 's/^commands:  //p')
-check "ORBIT_ISOLATE_COMMANDS=0 forces the shared namespace" "shared PID namespace" "$forced"
+forced=$(LIMES_ISOLATE_COMMANDS=0 "$LIMES_BIN" doctor 2>/dev/null | sed -n 's/^commands:  //p')
+check "LIMES_ISOLATE_COMMANDS=0 forces the shared namespace" "shared PID namespace" "$forced"
 saw_off=$(run_probe 0 forced)
 check "a forced-off command sees the shared process tree" "VISIBLE" "$saw_off"
 
@@ -74,8 +74,8 @@ cat > "$TMP/group.mock" <<'MOCK'
 {"action":"exec","shell":"bash -c 'setsid sleep 31111 & sleep 31112'","timeout_s":1}
 {"action":"done","summary":"deadline tested"}
 MOCK
-(cd "$work" && ORBIT_MOCK="$TMP/group.mock" ORBIT_HOME="$work/.orbit" \
-  ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" run --session probe "deadline" \
+(cd "$work" && LIMES_MOCK="$TMP/group.mock" LIMES_HOME="$work/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session probe "deadline" \
   > /dev/null 2>&1) || true
 left=$(ps -eo cmd --no-headers | awk '$1=="sleep" && ($2=="31111" || $2=="31112")' | wc -l | tr -d ' ')
 check "the deadline still kills the whole group under isolation" "0" "$left"

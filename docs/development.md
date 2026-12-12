@@ -10,7 +10,7 @@ binary only when you need one.
 ```bash
 make check        # build the components + every offline check (~1 min, no key, no network)
 make kernel       # MoonBit -> core wasm -> both components + the kernel fixture
-make host         # orbitd for local work (glibc, fast iteration)
+make host         # limes for local work (glibc, fast iteration)
 make host-musl    # the static musl binary that ships
 make gateway      # the credential gateway, static (MoonBit native; needs gcc + ar)
 make bindings     # regenerate kernel/gen, gen-agent and gen-agent-plan after editing the WIT
@@ -21,12 +21,12 @@ make console-dev  # the same, debug: when you need a binary to run by hand
 make console-musl # the same, static, for the console image
 make ui           # build the browser UI into ui/dist (MoonBit -> one ES module)
 make ui-check     # type-check the UI without building it
-make mcp          # orbit-mcp: the client the model runs for external tools
-make audit        # orbitd-audit: verify, summarize, seal a chained ledger
+make mcp          # limes-mcp: the client the model runs for external tools
+make audit        # limes-audit: verify, summarize, seal a chained ledger
 
-make image        # Alpine image: orbitd + gateway + mcp + audit + both components (~28 MB)
+make image        # Alpine image: limes + gateway + mcp + audit + both components (~28 MB)
 make image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (~63 MB; needs `image`)
-make smoke-model  # one task against a real endpoint; skips unless ORBIT_API_KEY is set
+make smoke-model  # one task against a real endpoint; skips unless LIMES_API_KEY is set
 ```
 
 Each crate also has its own test target — `make console-test`, `make mcp-test`,
@@ -63,16 +63,16 @@ host/tests/concurrency.rs         regression: sessions overlap, one owner per se
 session/                          the one reader of a session directory (timeline, human channel)
 console/                          the control plane: API, auth, ownership, quotas, launchers
 ui/                               the browser UI: MoonBit + luna, one static ES module
-mcp/                              orbit-mcp: JSON-RPC through the gateway, no credential here
-audit/                            orbitd-audit: verify, summarize, export, seal a chained file
+mcp/                              limes-mcp: JSON-RPC through the gateway, no credential here
+audit/                            limes-audit: verify, summarize, export, seal a chained file
 gateway/gateway.mbtx              the credential gateway (MoonBit native): forwards model
                                   calls, holds the key
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + mock OpenAI endpoint and mock provider
-container/Containerfile           Alpine + static orbitd + gateway + mcp + audit + both components
+container/Containerfile           Alpine + static limes + gateway + mcp + audit + both components
 container/Containerfile.toolbox   the shipped image + jj, deliberately no git:
                                   manual only, never in a release (ADR 0007)
-container/entry.sh                waits for the gateway when keyless, then execs orbitd
+container/entry.sh                waits for the gateway when keyless, then execs limes
 container/run.sh                  hardened two-container run: agent + credential sidecar
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
 skills/jj/SKILL.md                the model's jj instructions: local only, no git, no remote
@@ -86,5 +86,5 @@ bench/                            deterministic tasks, two timeout arms, a four-
 The project is Apache-2.0, not MIT: `LICENSE` at the root is the licence text, and `NOTICE`
 carries the attribution and the bundled third-party licences. The vendored
 `kernel/async-core` async runtime keeps its own Apache-2.0 copy and its per-file headers, and
-the wasmtime embedded in `orbitd` is Apache-2.0 with the LLVM exception; `NOTICE` names both.
+the wasmtime embedded in `limes` is Apache-2.0 with the LLVM exception; `NOTICE` names both.
 

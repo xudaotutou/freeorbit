@@ -24,7 +24,7 @@ use wasmtime::Engine;
 
 use crate::agent_host::{run_shell_report, run_subagent, HostState, Inflight};
 
-use crate::agent_host::bindings::freeorbit::agent::tasks as abi;
+use crate::agent_host::bindings::limes::agent::tasks as abi;
 
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -35,15 +35,15 @@ fn env_usize(name: &str, default: usize) -> usize {
 
 /// Total running tasks. A shell task is cheap; the agent cap below is what really bites.
 fn max_tasks() -> usize {
-    env_usize("ORBIT_MAX_TASKS", 8)
+    env_usize("LIMES_MAX_TASKS", 8)
 }
 
 fn max_agents() -> usize {
-    env_usize("ORBIT_MAX_SUBAGENTS", 4)
+    env_usize("LIMES_MAX_SUBAGENTS", 4)
 }
 
 fn max_depth() -> u32 {
-    env_usize("ORBIT_MAX_SUBAGENT_DEPTH", 2) as u32
+    env_usize("LIMES_MAX_SUBAGENT_DEPTH", 2) as u32
 }
 
 /// How many finished records stay addressable: in the live table, and after a resume.
@@ -305,7 +305,7 @@ impl Tasks {
         };
         let driver = self.clone();
         let spawned = std::thread::Builder::new()
-            .name("orbit-agents".to_string())
+            .name("limes-agents".to_string())
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -313,7 +313,7 @@ impl Tasks {
                 {
                     Ok(rt) => rt,
                     Err(e) => {
-                        eprintln!("orbitd: cannot start the agent driver: {e}");
+                        eprintln!("limes: cannot start the agent driver: {e}");
                         return;
                     }
                 };
@@ -324,7 +324,7 @@ impl Tasks {
                 });
             });
         if let Err(e) = spawned {
-            eprintln!("orbitd: cannot start the agent driver thread: {e}");
+            eprintln!("limes: cannot start the agent driver thread: {e}");
         }
     }
 
@@ -480,7 +480,7 @@ impl Tasks {
                 .unwrap_or_default(),
         );
         if let Err(e) = meta.write(&dir) {
-            eprintln!("orbitd: could not write the sub-agent's meta.json: {e}");
+            eprintln!("limes: could not write the sub-agent's meta.json: {e}");
         }
 
         self.lock().insert(
@@ -862,15 +862,15 @@ pub(crate) fn write_agent_meta(dir: &Path, meta: &crate::sessions::Meta) {
         return;
     }
     if let Err(e) = meta.write(dir) {
-        eprintln!("orbitd: could not write meta.json: {e}");
+        eprintln!("limes: could not write meta.json: {e}");
     }
 }
 
 /// Load the record that sits in `dir`.
 ///
 /// `sessions::Meta::load` takes a *session id* and joins it onto the sessions root, which only
-/// names the same directory when the argument is absolute. With a relative `ORBIT_HOME` (the
-/// default `./.orbit`) a record's path is relative, so loading it by id would miss the file
+/// names the same directory when the argument is absolute. With a relative `LIMES_HOME` (the
+/// default `./.limes`) a record's path is relative, so loading it by id would miss the file
 /// that is right there and the caller would create a blank record over a real one.
 pub(crate) fn meta_at(dir: &Path) -> Option<crate::sessions::Meta> {
     let absolute = if dir.is_absolute() {

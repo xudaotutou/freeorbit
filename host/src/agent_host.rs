@@ -20,13 +20,13 @@ use wasmtime::{Config, Engine, Store};
 pub mod bindings {
     wasmtime::component::bindgen!({
         path: "../kernel/wit-agent",
-        world: "orbit-agent",
+        world: "limes-agent",
     });
 }
 
-use bindings::freeorbit::agent::config::Settings;
-use bindings::freeorbit::agent::executor::ExecResult;
-use bindings::freeorbit::agent::meter::Usage;
+use bindings::limes::agent::config::Settings;
+use bindings::limes::agent::executor::ExecResult;
+use bindings::limes::agent::meter::Usage;
 
 pub struct HostState {
     session: PathBuf,
@@ -74,7 +74,7 @@ pub struct HostState {
 /// One background command. The host owns the process; the model owns what to do with it.
 ///
 /// The directory the human's write surface lives in, under the session directory by default.
-/// A deployment can move it out of the session entirely with `ORBIT_HUMAN_DIR`.
+/// A deployment can move it out of the session entirely with `LIMES_HUMAN_DIR`.
 const HUMAN_DIR: &str = "human";
 
 /// Candidate wrappers that put a command in its own user+PID namespace.
@@ -101,7 +101,7 @@ const NAMESPACE_WRAPPERS: &[&[&str]] = &[
 fn shell_prefix() -> &'static [&'static str] {
     static PREFIX: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     PREFIX.get_or_init(|| {
-        match std::env::var("ORBIT_ISOLATE_COMMANDS").as_deref() {
+        match std::env::var("LIMES_ISOLATE_COMMANDS").as_deref() {
             Ok("0") | Ok("false") | Ok("off") => return Vec::new(),
             _ => {}
         }
@@ -151,18 +151,18 @@ fn shell_command(workdir: &Path, shell: &str) -> Command {
 
 /// Where the human writes: `inbox.jsonl`, one message per line, append-only.
 ///
-/// This path is deliberately never handed to a model command. `$ORBIT_INBOX` used to name it,
+/// This path is deliberately never handed to a model command. `$LIMES_INBOX` used to name it,
 /// which let a command append a line the host then read back as `[human] ...` — an instruction
 /// from the model to itself wearing a person's voice. Now the reader knows the path and the
-/// writer (the console or `orbitd say`) is told it out of band; a command only has to guess
-/// it, and `ORBIT_HUMAN_DIR` plus the read-only mount (P0-3) takes even that away.
+/// writer (the console or `limes say`) is told it out of band; a command only has to guess
+/// it, and `LIMES_HUMAN_DIR` plus the read-only mount (P0-3) takes even that away.
 ///
 /// New sessions keep the inbox at `<session>/human/inbox.jsonl`; sessions that predate that
 /// layout keep being drained from the legacy `<session>/inbox.jsonl`, so resuming an old
-/// session loses nothing. `ORBIT_HUMAN_DIR` (absolute, or relative to the session) replaces
+/// session loses nothing. `LIMES_HUMAN_DIR` (absolute, or relative to the session) replaces
 /// the location outright, with no legacy fallback: an operator who moves it means it.
 fn session_inbox(session: &Path) -> PathBuf {
-    if let Some(dir) = std::env::var_os("ORBIT_HUMAN_DIR") {
+    if let Some(dir) = std::env::var_os("LIMES_HUMAN_DIR") {
         let dir = PathBuf::from(dir);
         let dir = if dir.is_absolute() {
             dir
@@ -228,7 +228,7 @@ fn messages_path(session: &Path) -> PathBuf {
 /// enabling a second model loop must be an explicit per-run argument, so that inheriting an
 /// environment can never turn it on by accident.
 pub fn stale_subagents_env() -> bool {
-    std::env::var_os("ORBIT_SUBAGENTS").is_some()
+    std::env::var_os("LIMES_SUBAGENTS").is_some()
 }
 
 fn price(name: &str, default: f64) -> f64 {
@@ -238,7 +238,7 @@ fn price(name: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
-/// Write the session's meta.json from the state, so `orbitd sessions` sees real progress.
+/// Write the session's meta.json from the state, so `limes sessions` sees real progress.
 fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
     let carried = &state.carried;
     let terminal = status != "running";
@@ -268,16 +268,16 @@ fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
 }
 
 /// Charge a usage report. A gateway that reports the cost directly is trusted over our
-/// own price table; otherwise tokens are priced from ORBIT_PRICE_*.
+/// own price table; otherwise tokens are priced from LIMES_PRICE_*.
 /// Progress goes to stderr so a person watching a long run sees it, and so `podman logs`
-/// shows it too. `ORBIT_QUIET=1` turns it off; stdout stays reserved for the summary.
+/// shows it too. `LIMES_QUIET=1` turns it off; stdout stays reserved for the summary.
 fn progress_enabled() -> bool {
-    std::env::var_os("ORBIT_QUIET").is_none_or(|v| v.is_empty())
+    std::env::var_os("LIMES_QUIET").is_none_or(|v| v.is_empty())
 }
 
 fn progress(line: &str) {
     if progress_enabled() {
-        eprintln!("orbitd: {line}");
+        eprintln!("limes: {line}");
     }
 }
 
@@ -313,9 +313,9 @@ fn charge_reported(usage: &mut Usage, reported: &crate::llm::Usage) {
     if let Some(micros) = reported.cost_micros {
         usage.cost_micros = usage.cost_micros.saturating_add(micros);
     } else {
-        let in_price = price("ORBIT_PRICE_IN", 0.15);
-        let out_price = price("ORBIT_PRICE_OUT", 0.60);
-        let cached_price = price("ORBIT_PRICE_CACHED", in_price);
+        let in_price = price("LIMES_PRICE_IN", 0.15);
+        let out_price = price("LIMES_PRICE_OUT", 0.60);
+        let cached_price = price("LIMES_PRICE_CACHED", in_price);
         let billable_in = reported.input.saturating_sub(reported.cached);
         let micros = billable_in as f64 * in_price
             + reported.cached as f64 * cached_price
@@ -325,9 +325,9 @@ fn charge_reported(usage: &mut Usage, reported: &crate::llm::Usage) {
 }
 
 fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
-    let price_in = price("ORBIT_PRICE_IN", 0.0);
-    let price_out = price("ORBIT_PRICE_OUT", 0.0);
-    let price_cached = price("ORBIT_PRICE_CACHED", price_in);
+    let price_in = price("LIMES_PRICE_IN", 0.0);
+    let price_out = price("LIMES_PRICE_OUT", 0.0);
+    let price_cached = price("LIMES_PRICE_CACHED", price_in);
     let micros = (input.saturating_sub(cached)) as f64 * price_in
         + cached as f64 * price_cached
         + output as f64 * price_out;
@@ -785,26 +785,26 @@ fn session_env(session: &Path) -> (String, String) {
 
 /// Pin one command's environment to the model's own memory: its transcript and session
 /// directory. Anything that names the human's write surface is removed rather than merely
-/// left unset, so a deployment that exports `ORBIT_INBOX`/`ORBIT_HUMAN_DIR` for its writer
+/// left unset, so a deployment that exports `LIMES_INBOX`/`LIMES_HUMAN_DIR` for its writer
 /// cannot leak them into a command: a command that could name the inbox could append a line
 /// the host reads back as a person speaking.
 fn command_env(command: &mut Command, session: &Path) {
     let (transcript, session_dir) = session_env(session);
     command
-        .env("ORBIT_TRANSCRIPT", transcript)
-        .env("ORBIT_SESSION_DIR", session_dir)
-        .env_remove("ORBIT_INBOX")
-        .env_remove("ORBIT_HUMAN_DIR");
+        .env("LIMES_TRANSCRIPT", transcript)
+        .env("LIMES_SESSION_DIR", session_dir)
+        .env_remove("LIMES_INBOX")
+        .env_remove("LIMES_HUMAN_DIR");
     // A command is the model's own process, and the model must not be handed a credential
     // as an environment variable. In a gateway deployment this process has no key to leak,
     // but a development run passes the key straight to the host, and then `env` inside a
     // command would show it. The same-uid `/proc` read is the reason ADR 0003 moved the key
     // to a sidecar in the first place; this removes the one copy that is purely our doing.
     for secret in [
-        "ORBIT_API_KEY",
-        "ORBIT_GATEWAY_KEY_FILE",
-        "ORBIT_PROVIDER_KEY",
-        "ORBIT_PROVIDER_KEY_FILE",
+        "LIMES_API_KEY",
+        "LIMES_GATEWAY_KEY_FILE",
+        "LIMES_PROVIDER_KEY",
+        "LIMES_PROVIDER_KEY_FILE",
     ] {
         command.env_remove(secret);
     }
@@ -816,7 +816,7 @@ fn command_env(command: &mut Command, session: &Path) {
 pub(crate) fn clamp_command_timeout(timeout_s: u32) -> u32 {
     static CAP: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     match CAP.get_or_init(|| {
-        std::env::var("ORBIT_MAX_COMMAND_TIMEOUT")
+        std::env::var("LIMES_MAX_COMMAND_TIMEOUT")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|v| *v > 0)
@@ -902,7 +902,7 @@ async fn run_shell(
     }
 }
 
-impl bindings::freeorbit::agent::memory::Host for HostState {
+impl bindings::limes::agent::memory::Host for HostState {
     fn read(&mut self) -> String {
         let p = messages_path(&self.session);
         if !p.exists() {
@@ -921,13 +921,13 @@ impl bindings::freeorbit::agent::memory::Host for HostState {
     }
 }
 
-impl bindings::freeorbit::agent::config::Host for HostState {
+impl bindings::limes::agent::config::Host for HostState {
     fn current(&mut self) -> Settings {
         self.settings.clone()
     }
 }
 
-impl bindings::freeorbit::agent::meter::Host for HostState {
+impl bindings::limes::agent::meter::Host for HostState {
     fn current(&mut self) -> Usage {
         let mut usage = self.usage.clone();
         usage.elapsed_ms = self.started.elapsed().as_millis() as u64;
@@ -941,13 +941,13 @@ impl bindings::freeorbit::agent::meter::Host for HostState {
 
 // The async interfaces still have a marker `Host` trait that the projection (`HasSelf`)
 // must satisfy; the real work is in `HostWithStore` below.
-impl bindings::freeorbit::agent::control::Host for HostState {}
-impl bindings::freeorbit::agent::executor::Host for HostState {}
-impl bindings::freeorbit::agent::llm::Host for HostState {}
+impl bindings::limes::agent::control::Host for HostState {}
+impl bindings::limes::agent::executor::Host for HostState {}
+impl bindings::limes::agent::llm::Host for HostState {}
 
 // ---- asynchronous imports ------------------------------------------------------------
 
-impl bindings::freeorbit::agent::control::HostWithStore<HostState> for HasSelf<HostState> {
+impl bindings::limes::agent::control::HostWithStore<HostState> for HasSelf<HostState> {
     /// Park this coroutine until the human writes a line, or the deadline expires.
     ///
     /// The wait is the host's: it sleeps in the async runtime, so a session sitting on this
@@ -958,8 +958,8 @@ impl bindings::freeorbit::agent::control::HostWithStore<HostState> for HasSelf<H
     ) -> impl std::future::Future<Output = Option<String>> + Send {
         let session = accessor.with(|mut access| access.data_mut().session.clone());
         async move {
-            if std::env::var_os("ORBIT_DEBUG_INBOX").is_some() {
-                eprintln!("orbitd: control.recv start timeout={timeout_s}s");
+            if std::env::var_os("LIMES_DEBUG_INBOX").is_some() {
+                eprintln!("limes: control.recv start timeout={timeout_s}s");
             }
             let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
             loop {
@@ -977,8 +977,8 @@ impl bindings::freeorbit::agent::control::HostWithStore<HostState> for HasSelf<H
                     state.inbox_offset
                 });
                 let lines = drain_inbox(&inbox, &mut offset);
-                if std::env::var_os("ORBIT_DEBUG_INBOX").is_some() && !lines.is_empty() {
-                    eprintln!("orbitd: control.recv got {} line(s)", lines.len());
+                if std::env::var_os("LIMES_DEBUG_INBOX").is_some() && !lines.is_empty() {
+                    eprintln!("limes: control.recv got {} line(s)", lines.len());
                 }
                 if let Some(line) = lines.into_iter().next() {
                     accessor.with(|mut access| {
@@ -1028,39 +1028,39 @@ fn known_pids(state: &HostState) -> std::collections::HashSet<i32> {
 
 /// Kill and reap anything that calls itself our child but belongs to no command.
 async fn sweep_with(known: std::collections::HashSet<i32>) {
-    if std::env::var_os("ORBIT_SWEEP_DEBUG").is_some() {
+    if std::env::var_os("LIMES_SWEEP_DEBUG").is_some() {
         eprintln!(
-            "orbitd: sweep debug mode={} children={} known={:?}",
+            "limes: sweep debug mode={} children={} known={:?}",
             crate::reaper::mode(),
             crate::reaper::child_count(),
             known
         );
         for line in crate::reaper::describe_children() {
-            eprintln!("orbitd:   child {line}");
+            eprintln!("limes:   child {line}");
         }
     }
     let swept = crate::reaper::sweep(&known).await;
     // Reaping a zombie is bookkeeping; killing something is news.
     if swept.killed > 0 {
         eprintln!(
-            "orbitd: reclaimed {} stray process(es), reaped {}",
+            "limes: reclaimed {} stray process(es), reaped {}",
             swept.killed, swept.reaped
         );
     }
 }
 
-impl bindings::freeorbit::agent::tasks::Host for HostState {}
+impl bindings::limes::agent::tasks::Host for HostState {}
 
-impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<HostState> {
+impl bindings::limes::agent::tasks::HostWithStore<HostState> for HasSelf<HostState> {
     fn spawn(
         accessor: &Accessor<HostState, Self>,
-        kind: bindings::freeorbit::agent::tasks::TaskKind,
+        kind: bindings::limes::agent::tasks::TaskKind,
         spec: String,
         timeout_s: Option<u32>,
         workdir: Option<String>,
         harness: Option<String>,
     ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::tasks::Task, String>,
+        Output = Result<bindings::limes::agent::tasks::Task, String>,
     > + Send {
         let outcome = accessor.with(|mut access| {
             let state = access.data_mut();
@@ -1068,7 +1068,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
                 return Err("this session has no task table".to_string());
             };
             match kind {
-                bindings::freeorbit::agent::tasks::TaskKind::Shell => {
+                bindings::limes::agent::tasks::TaskKind::Shell => {
                     if harness.is_some() {
                         return Err(
                             "a shell task has no harness of its own; drop the field".to_string()
@@ -1093,7 +1093,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
                     }
                     spawned
                 }
-                bindings::freeorbit::agent::tasks::TaskKind::Agent => {
+                bindings::limes::agent::tasks::TaskKind::Agent => {
                     if !state.settings.subagents {
                         // Keep the switch's name out of the transcript: the model cannot set
                         // it, and an operator reads it from `doctor` instead.
@@ -1121,7 +1121,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
         accessor: &Accessor<HostState, Self>,
         id: u32,
     ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::tasks::TaskState, String>,
+        Output = Result<bindings::limes::agent::tasks::TaskState, String>,
     > + Send {
         let outcome = accessor.with(|mut access| match access.data_mut().tasks.clone() {
             None => Err("this session has no task table".to_string()),
@@ -1135,7 +1135,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
         id: u32,
         timeout_s: u32,
     ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::tasks::TaskState, String>,
+        Output = Result<bindings::limes::agent::tasks::TaskState, String>,
     > + Send {
         let tasks = accessor.with(|mut access| access.data_mut().tasks.clone());
         async move {
@@ -1150,7 +1150,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
         accessor: &Accessor<HostState, Self>,
         id: u32,
     ) -> impl std::future::Future<
-        Output = Result<bindings::freeorbit::agent::tasks::TaskState, String>,
+        Output = Result<bindings::limes::agent::tasks::TaskState, String>,
     > + Send {
         let outcome = accessor.with(|mut access| match access.data_mut().tasks.clone() {
             None => Err("this session has no task table".to_string()),
@@ -1161,7 +1161,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
 
     fn all(
         accessor: &Accessor<HostState, Self>,
-    ) -> impl std::future::Future<Output = Vec<bindings::freeorbit::agent::tasks::Task>> + Send {
+    ) -> impl std::future::Future<Output = Vec<bindings::limes::agent::tasks::Task>> + Send {
         let tasks = accessor.with(|mut access| match access.data_mut().tasks.clone() {
             None => Vec::new(),
             Some(tasks) => tasks.all(),
@@ -1170,7 +1170,7 @@ impl bindings::freeorbit::agent::tasks::HostWithStore<HostState> for HasSelf<Hos
     }
 }
 
-impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<HostState> {
+impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<HostState> {
     fn execute(
         accessor: &Accessor<HostState, Self>,
         shell: String,
@@ -1272,7 +1272,7 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
     /// Several commands at once: spawned together, results reassembled in input order.
     fn execute_many(
         accessor: &Accessor<HostState, Self>,
-        commands: Vec<bindings::freeorbit::agent::executor::Command>,
+        commands: Vec<bindings::limes::agent::executor::Command>,
     ) -> impl std::future::Future<Output = Vec<Result<ExecResult, String>>> + Send {
         let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
@@ -1353,7 +1353,7 @@ impl bindings::freeorbit::agent::executor::HostWithStore<HostState> for HasSelf<
     }
 }
 
-impl bindings::freeorbit::agent::llm::HostWithStore<HostState> for HasSelf<HostState> {
+impl bindings::limes::agent::llm::HostWithStore<HostState> for HasSelf<HostState> {
     fn complete(
         accessor: &Accessor<HostState, Self>,
         messages: String,
@@ -1539,7 +1539,7 @@ impl MockScript {
 }
 
 fn load_mock() -> Option<MockScript> {
-    let path = std::env::var_os("ORBIT_MOCK")?;
+    let path = std::env::var_os("LIMES_MOCK")?;
     let text = fs::read_to_string(path).ok()?;
     Some(MockScript::load(&text))
 }
@@ -1548,21 +1548,21 @@ fn load_mock() -> Option<MockScript> {
 /// parent's spend: the ceiling is shared through `TreeBudget`, everything else is per agent.
 fn settings_for(allow_subagents: bool, harnesses: &[AgentHarness]) -> Settings {
     Settings {
-        max_turns: std::env::var("ORBIT_MAX_TURNS")
+        max_turns: std::env::var("LIMES_MAX_TURNS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(40),
         // Prefer the model's own window, so a 32k model is not budgeted as 128k.
         context_limit: crate::llm::resolve_context_limit() as u32,
         subagents: allow_subagents,
-        max_cost_micros: std::env::var("ORBIT_MAX_COST")
+        max_cost_micros: std::env::var("LIMES_MAX_COST")
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .map(|usd| (usd * 1_000_000.0).round() as u64)
             .unwrap_or(0),
         harnesses: harnesses
             .iter()
-            .map(|h| bindings::freeorbit::agent::config::Harness {
+            .map(|h| bindings::limes::agent::config::Harness {
                 name: h.name.clone(),
                 hint: h.hint.clone(),
             })
@@ -1587,9 +1587,9 @@ fn state_for(
         session_id,
         task,
         turns: 0,
-        workdir: PathBuf::from(std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".to_string())),
+        workdir: PathBuf::from(std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".to_string())),
         mock: load_mock(),
-        mock_usage: std::env::var("ORBIT_MOCK_USAGE").ok().and_then(|v| {
+        mock_usage: std::env::var("LIMES_MOCK_USAGE").ok().and_then(|v| {
             let parts: Vec<u64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
             if parts.len() == 3 {
                 Some((parts[0], parts[1], parts[2]))
@@ -1646,7 +1646,7 @@ pub async fn run_subagent(
     })?;
     let dir = PathBuf::from(&session);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Read the record next to the transcript, not by id: with a relative `ORBIT_HOME` the
+    // Read the record next to the transcript, not by id: with a relative `LIMES_HOME` the
     // session path is relative and an id lookup would miss the record `spawn_agent` wrote.
     let carried = crate::tasks::meta_at(&dir)
         .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
@@ -1687,13 +1687,13 @@ pub async fn run_subagent(
     }
     persist_meta(store.data(), "running", None);
 
-    let instance = bindings::OrbitAgent::instantiate_async(&mut store, &component, &parts.linker)
+    let instance = bindings::LimesAgent::instantiate_async(&mut store, &component, &parts.linker)
         .await
         .map_err(|e| format!("instantiating sub-agent {id} on the \"{harness}\" harness: {e}"))?;
     let result = store
         .run_concurrent(async |accessor| {
             instance
-                .freeorbit_agent_agent()
+                .limes_agent_agent()
                 .call_run(accessor, task.clone())
                 .await
         })
@@ -1726,7 +1726,7 @@ pub fn component_sha256(path: &Path) -> Result<String, std::io::Error> {
 /// running" deserves an answer before the first token is spent. Unset means "accept what is
 /// there" (the local loop and the tests need that); set means the file must match.
 fn verify_component(path: &Path) -> Result<()> {
-    let expected = match std::env::var("ORBIT_AGENT_SHA256") {
+    let expected = match std::env::var("LIMES_AGENT_SHA256") {
         Ok(value) if !value.trim().is_empty() => value.trim().to_ascii_lowercase(),
         _ => return Ok(()),
     };
@@ -1734,7 +1734,7 @@ fn verify_component(path: &Path) -> Result<()> {
         .map_err(|e| anyhow!("reading the agent component at {}: {e}", path.display()))?;
     if actual != expected {
         anyhow::bail!(
-            "the agent component does not match ORBIT_AGENT_SHA256\n  expected {expected}\n  actual   {actual}\n  file     {}\nRefusing to run a brain that is not the pinned one.",
+            "the agent component does not match LIMES_AGENT_SHA256\n  expected {expected}\n  actual   {actual}\n  file     {}\nRefusing to run a brain that is not the pinned one.",
             path.display()
         );
     }
@@ -1759,19 +1759,19 @@ pub struct Runtime {
 }
 
 /// The name of the loop the run starts with, and the only one that always exists. An
-/// operator may rename it with `ORBIT_HARNESS_NAME` when the component they start with is not
+/// operator may rename it with `LIMES_HARNESS_NAME` when the component they start with is not
 /// the minimal harness (the experiment runner does this for the `plan` arm).
 pub const DEFAULT_HARNESS: &str = "minimal";
 
 fn default_harness_name() -> Result<String> {
-    let name = std::env::var("ORBIT_HARNESS_NAME").unwrap_or_else(|_| DEFAULT_HARNESS.to_string());
+    let name = std::env::var("LIMES_HARNESS_NAME").unwrap_or_else(|_| DEFAULT_HARNESS.to_string());
     let name = name.trim().to_string();
     if name.is_empty() {
-        return Err(anyhow!("ORBIT_HARNESS_NAME is empty"));
+        return Err(anyhow!("LIMES_HARNESS_NAME is empty"));
     }
     if name.contains(',') || name.contains('=') {
         return Err(anyhow!(
-            "ORBIT_HARNESS_NAME must not contain ',' or '=' (got {name:?})"
+            "LIMES_HARNESS_NAME must not contain ',' or '=' (got {name:?})"
         ));
     }
     Ok(name)
@@ -1797,7 +1797,7 @@ fn harness_hint(name: &str) -> &'static str {
     }
 }
 
-/// Parse `ORBIT_HARNESSES` and load every named component.
+/// Parse `LIMES_HARNESSES` and load every named component.
 ///
 /// Format: `name=path` entries separated by commas; a bare path keeps the default name.
 /// The run's own component is always `minimal` and needs no entry. A malformed list is a
@@ -1812,20 +1812,20 @@ fn load_harnesses(
 )> {
     let mut specs: Vec<(String, std::path::PathBuf)> =
         vec![(default_name.to_string(), default_path.to_path_buf())];
-    if let Some(raw) = std::env::var_os("ORBIT_HARNESSES") {
+    if let Some(raw) = std::env::var_os("LIMES_HARNESSES") {
         for entry in raw.to_string_lossy().split(',').map(str::trim).filter(|e| !e.is_empty()) {
             let (name, path) = match entry.split_once('=') {
                 Some((name, path)) => (name.trim().to_string(), std::path::PathBuf::from(path.trim())),
                 None => (default_name.to_string(), std::path::PathBuf::from(entry)),
             };
             if name.is_empty() {
-                return Err(anyhow!("ORBIT_HARNESSES has an entry with no name: {entry}"));
+                return Err(anyhow!("LIMES_HARNESSES has an entry with no name: {entry}"));
             }
             if path.as_os_str().is_empty() {
-                return Err(anyhow!("ORBIT_HARNESSES names {name} with no path"));
+                return Err(anyhow!("LIMES_HARNESSES names {name} with no path"));
             }
             if specs.iter().any(|(known, _)| *known == name) {
-                return Err(anyhow!("ORBIT_HARNESSES names {name} twice"));
+                return Err(anyhow!("LIMES_HARNESSES names {name} twice"));
             }
             specs.push((name, path));
         }
@@ -1862,7 +1862,7 @@ impl Runtime {
             .map_err(|e| anyhow!("hashing the agent component: {e}"))?;
         let (components, harnesses) = load_harnesses(&engine, component_path, &default_harness)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
-        bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
+        bindings::LimesAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
         Ok(Self {
             engine,
             component,
@@ -1899,10 +1899,10 @@ impl Runtime {
             ),
         );
         let instance =
-            bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
         let out = store
             .run_concurrent(async |accessor| {
-                instance.freeorbit_agent_agent().call_prompt(accessor).await
+                instance.limes_agent_agent().call_prompt(accessor).await
             })
             .await??;
         Ok(out)
@@ -1922,10 +1922,10 @@ impl Runtime {
             ),
         );
         let instance =
-            bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
         let out = store
             .run_concurrent(async |accessor| {
-                instance.freeorbit_agent_agent().call_version(accessor).await
+                instance.limes_agent_agent().call_version(accessor).await
             })
             .await??;
         Ok(out)
@@ -1980,10 +1980,10 @@ impl Runtime {
         ));
         persist_meta(store.data(), "running", None);
         let instance =
-            bindings::OrbitAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
         let work = store.run_concurrent(async |accessor| {
             instance
-                .freeorbit_agent_agent()
+                .limes_agent_agent()
                 .call_run(accessor, task.clone())
                 .await
         });

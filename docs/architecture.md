@@ -8,17 +8,17 @@
         │   namespaces / cgroups / read-only rootfs / filesystem / network
         │
         ├── agent container ────────────────────────────────────────────────────────
-        │     │   image: freeorbit:dev (shipped) or freeorbit:toolbox (jj, ADR 0007)
-        │     ├── orbitd (Rust, static musl, 13.0 MB)          ← boundary 2: system host
+        │     │   image: limes:dev (shipped) or limes:toolbox (jj, ADR 0007)
+        │     ├── limes (Rust, static musl, 13.0 MB)          ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one root session per process; a session tree lives in it
         │     │     several tasks are several containers
         │     │     holds: processes, disk, sockets, budget — and no credential
         │     │     each `bash -lc` runs in its own user+PID namespace (ADR 0004)
         │     │
-        │     ├── orbit-agent.component.wasm (MoonBit, 200 KB) ← boundary 3: logic host
+        │     ├── limes-agent.component.wasm (MoonBit, 200 KB) ← boundary 3: logic host
         │     │     the `minimal` harness: one warm instance per session, the agent brain
-        │     └── orbit-harness-plan.component.wasm (MoonBit, 201 KB)
+        │     └── limes-harness-plan.component.wasm (MoonBit, 201 KB)
         │           the `plan` harness: the same loop with a different policy
         │           import  executor  (execute, execute-many, execute-until: async)
         │                   control   (recv: async, the human's channel)
@@ -31,7 +31,7 @@
         │           ↑ the whole agent loop lives in this layer
         │
         └── gateway container, same network namespace as the agent ← boundary 4: credential
-              orbit-llm-gateway (MoonBit, native, static, 2.7 MB)
+              limes-llm-gateway (MoonBit, native, static, 2.7 MB)
               holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
               never runs a command, never mounts a file, never reads the transcript
 ```
@@ -41,7 +41,7 @@ Each layer does only what the others cannot:
 | layer | only job | does not |
 |---|---|---|
 | container | keep damage inside | reason, schedule, decide |
-| `orbitd` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet, hold the credential |
+| `limes` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet, hold the credential |
 | MoonBit component | loop, decide, remember, choose deadlines, fan commands out | spawn processes, open sockets, touch the disk |
 | gateway | hold the key, add the auth header, forward one HTTP request | run a command, read a file, decide what a command may do, retry |
 
@@ -50,7 +50,7 @@ inside the component. That is the whole design in one sentence.
 
 What is separated, and what is not: the guest cannot open a socket, spawn a process or read
 the key (the WIT boundary enforces that), and each command now runs in its own user+PID
-namespace so it cannot see or signal `orbitd` (ADR 0004, revision v0.15). The filesystem and
+namespace so it cannot see or signal `limes` (ADR 0004, revision v0.15). The filesystem and
 the network are still shared with the command — that is the container-level question ADR 0004
 leaves open, with its four triggers.
 
@@ -63,11 +63,11 @@ carries (`busybox unshare -U -p -f --mount-proc`):
 
 | property | result |
 |---|---|
-| visibility | `ps` shows only the command; `kill -0 <orbitd pid>` → `No such process` |
+| visibility | `ps` shows only the command; `kill -0 <limes pid>` → `No such process` |
 | cost | +1.38 ms per command (300 × `bash -lc "echo hi"`: 6.85 → 8.23 ms) |
 | ownership | files still land as uid 1000; inside the namespace `id` reports `nobody` (unmapped) |
 | deadline | unchanged: the wrapper is the group leader, so the group kill reaches everything, and the namespace's init dies with the command |
-| fallback | a host that forbids nested namespaces degrades to the shared namespace; `orbitd doctor` prints `commands: own PID namespace` or `shared PID namespace`, and `ORBIT_ISOLATE_COMMANDS=0` forces the old behaviour |
+| fallback | a host that forbids nested namespaces degrades to the shared namespace; `limes doctor` prints `commands: own PID namespace` or `shared PID namespace`, and `LIMES_ISOLATE_COMMANDS=0` forces the old behaviour |
 
 The subreaper sweep stays for the fallback path (a `setsid` escapee is reclaimed there), and
 its tests run with isolation forced off so both mechanisms keep their coverage.
@@ -81,21 +81,21 @@ directory) and the network. Those remain the container-level question in ADR 000
 and micro-dollars — exactly as the provider reported it. When a provider omits `usage`, the
 host estimates at the conventional 4 bytes per token so the ceiling stays enforceable. The
 guest reads those numbers and decides what to do; the host sets only a ceiling
-(`config.max-cost-micros`, from `ORBIT_MAX_COST`) and refuses to buy another call once it is
-reached. Prices come from `ORBIT_PRICE_IN` / `ORBIT_PRICE_OUT` / `ORBIT_PRICE_CACHED` (USD
+(`config.max-cost-micros`, from `LIMES_MAX_COST`) and refuses to buy another call once it is
+reached. Prices come from `LIMES_PRICE_IN` / `LIMES_PRICE_OUT` / `LIMES_PRICE_CACHED` (USD
 per 1M tokens), which makes micro-dollars exactly `tokens × price`.
 
 ```bash
 # a run that stops itself at half a millidollar of real, reported usage
-ORBIT_PRICE_IN=0.15 ORBIT_PRICE_OUT=0.60 ORBIT_MAX_COST=0.0005 \
-  orbitd run "inspect this repository"
+LIMES_PRICE_IN=0.15 LIMES_PRICE_OUT=0.60 LIMES_MAX_COST=0.0005 \
+  limes run "inspect this repository"
 ```
 
 ### The model layer
 
 One WIT call (`llm.complete(messages) -> string`) hides everything the providers do
 differently. The host has two request shapes — OpenAI Chat Completions and Anthropic
-Messages — chosen by `ORBIT_API_STYLE=auto|openai|anthropic` (auto: an `anthropic` in the
+Messages — chosen by `LIMES_API_STYLE=auto|openai|anthropic` (auto: an `anthropic` in the
 base URL means Messages). Everything else is normalisation:
 
 | what the provider varies | what the host does |
@@ -106,7 +106,7 @@ base URL means Messages). Everything else is normalisation:
 | `content_filter` / `refusal` | reports the refusal with the provider's reason |
 | usage named `prompt/completion` or `input/output`, cache fields, a gateway-reported `cost` | one usage record; a reported cost is trusted over the price table |
 | `system` inside `messages` vs. a top-level field | moved to the top level for Anthropic, where `max_tokens` is also required |
-| HTTP 429/5xx/connect errors | retried with exponential backoff, honouring `Retry-After` (`ORBIT_LLM_RETRIES`, default 3) |
+| HTTP 429/5xx/connect errors | retried with exponential backoff, honouring `Retry-After` (`LIMES_LLM_RETRIES`, default 3) |
 | HTTP 400 saying the context is too long | a typed `context-overflow`: the guest trims its memory and retries once |
 
 Errors reach the guest with a stable prefix — `rate-limit`, `auth`, `model-not-found`,
@@ -114,9 +114,9 @@ Errors reach the guest with a stable prefix — `rate-limit`, `auth`, `model-not
 instead of guessing from a status code.
 
 The context window comes from the endpoint, not from a table compiled into the binary:
-`orbitd models` lists what the endpoint offers (id, context, price per 1M) and the budget
+`limes models` lists what the endpoint offers (id, context, price per 1M) and the budget
 uses the configured model's own `context_length`. A gateway that reports the cost of a call
-is believed over `ORBIT_PRICE_*`.
+is believed over `LIMES_PRICE_*`.
 
 ### One runtime, and why
 
@@ -135,21 +135,21 @@ are the design:
   second capability.
 
 The pure kernel component still exists as a **test fixture**
-(`tests/fixtures/orbit-kernel.component.wasm`): it is how the project keeps a working
+(`tests/fixtures/limes-kernel.component.wasm`): it is how the project keeps a working
 example of "MoonBit produces a component with zero imports that stock wasmtime can run",
 which is the measurement ADR 0001 rests on. It is not in the image.
 
 ## The control plane: three doors, one data model
 
-The runtime has no interface of its own. `orbitd` runs one root session and writes it to disk;
+The runtime has no interface of its own. `limes` runs one root session and writes it to disk;
 everything that *drives* a session reads that directory and adds the one thing a file cannot:
 a way to talk back. There are three such doors, and they differ only in what they need to exist.
 
 | door | what it is | needs a service | can start a session |
 |---|---|---|---|
-| terminal | `orbitd run` and `watch` / `say` / `stop` | no — the files are enough | yes, `orbitd run` |
+| terminal | `limes run` and `watch` / `say` / `stop` | no — the files are enough | yes, `limes run` |
 | browser | `ui/`: one static ES module (MoonBit + luna) served by the console | yes: a console process and a token | yes, `POST /api/sessions` |
-| API | the console (`orbitd-console`), JSON over HTTP | yes: a console process and a token | yes, through a `Launcher` |
+| API | the console (`limes-console`), JSON over HTTP | yes: a console process and a token | yes, through a `Launcher` |
 
 The browser never touches the disk: it is bytes served from the console plus `fetch` calls to
 `/api/*`. The terminal never touches the network: it is the same binary that runs the session.
@@ -162,9 +162,9 @@ which harness ran it and which loop approached each delegated subtask: `meta.jso
 delegated task. The API exposes both (`subtasks` on the session detail) and the browser renders
 them, so a choice the model made at delegation time is visible without reading the transcript.
 
-**One data model.** A session is a directory (`$ORBIT_HOME/sessions/<id>/`) and one process
+**One data model.** A session is a directory (`$LIMES_HOME/sessions/<id>/`) and one process
 owns it at a time (`flock`). Everyone who *displays* a session — the terminal door, the console
-API, the browser timeline — reads it through `orbit-session`, so a change to the displayed
+API, the browser timeline — reads it through `limes-session`, so a change to the displayed
 format is one change. The host has its own reader (`host/src/sessions.rs`) because it owns the
 writer side and the lock; the two must be kept in step, which is a known cost of the split
 rather than a fiction of a single parser. A session the console starts is still that directory
@@ -177,16 +177,16 @@ person).
 | file | writer | read by | is it evidence? |
 |---|---|---|---|
 | `transcript.json` | the model (it reads it back each turn) | the model | no — the model's own memory |
-| `human/inbox.jsonl` | a person: the console API or `orbitd say` | the host, read-only mounted into the agent | yes — the model cannot write it |
-| `stop` | a person: the console or `orbitd stop` | the host | yes |
-| `meta.json`, `log/` | the host | the console, `orbitd show` | display only |
-| `exec.jsonl` | the host, chained | `orbitd watch`, the console, `orbitd-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
-| `usage.jsonl` | the gateway, chained | `orbitd-audit`, the console's quotas | yes, outside the sandbox's reach |
+| `human/inbox.jsonl` | a person: the console API or `limes say` | the host, read-only mounted into the agent | yes — the model cannot write it |
+| `stop` | a person: the console or `limes stop` | the host | yes |
+| `meta.json`, `log/` | the host | the console, `limes show` | display only |
+| `exec.jsonl` | the host, chained | `limes watch`, the console, `limes-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
+| `usage.jsonl` | the gateway, chained | `limes-audit`, the console's quotas | yes, outside the sandbox's reach |
 | `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — who started and stopped what |
 
 **One resolution for the human side.** A launched session mounts its human directory read-only
 at `/human`; a session started by hand keeps it under its own directory. Both are chosen by
-`orbit_session::human_inbox_for` (deployment override, else the launched shape, else the
+`limes_session::human_inbox_for` (deployment override, else the launched shape, else the
 session default), because the three doors used to disagree about it and a message could land in
 a file nobody read. [ADR 0006](adr/0006-console-control-plane.md) has the reasoning; the
 deployment shapes — `none`, `local`, `k8s` — are in the console's own
@@ -197,7 +197,7 @@ deployment shapes — `none`, `local`, `k8s` — are in the console's own
 `kernel/wit-agent/world.wit` is the only contract that matters:
 
 ```wit
-world orbit-agent {
+world limes-agent {
     import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
                        // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
                        // execute-many(list<command>) -> list<result<exec-result, string>>
@@ -239,15 +239,15 @@ Every one of those signatures is a deliberate choice, not a convenience:
   every turn). They share spawn/poll/wait/cancel/all because the lifecycle is identical —
   keeping two copies of it duplicated every cap, every cleanup path and every bug. `kind`
   is what tells the model which cost it is buying.
-- **Agent tasks are opt-in per run (`orbitd run --allow-subagents`), and off otherwise.** A sub-agent is a second
+- **Agent tasks are opt-in per run (`limes run --allow-subagents`), and off otherwise.** A sub-agent is a second
   model loop; discovering it should be a decision, not a surprise. With the flag off the
   prompt does not mention sub-agents at all (374 words instead of 490), the guest refuses an
   `agent` spawn locally *before* calling the host, and the host refuses it again if anything
   bypasses that — the refusal says only "not available in this session", never the switch's
   name, because the model cannot set it and should not be taught to ask. The old
-  `ORBIT_SUBAGENTS` environment variable is deliberately **ignored**: an inherited
+  `LIMES_SUBAGENTS` environment variable is deliberately **ignored**: an inherited
   environment must not start a second model loop, so enabling it is an argument on the
-  command line. `orbitd doctor` says so when the variable is set. It is the same shape as a background task, over a different object: a sub-agent is
+  command line. `limes doctor` says so when the variable is set. It is the same shape as a background task, over a different object: a sub-agent is
   another instance of the same component with its own context and its own session
   directory; the model gets a handle and decides how much parallelism is worth its cost.
   The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
@@ -258,7 +258,7 @@ Every one of those signatures is a deliberate choice, not a convenience:
   `.git/index.lock`).
 - **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves
   as one value, so nothing in the interface suggests when or what to forget. And the model
-  reaches the same file directly: every command runs with `ORBIT_TRANSCRIPT` pointing at it,
+  reaches the same file directly: every command runs with `LIMES_TRANSCRIPT` pointing at it,
   and the transcript is re-read from disk at the top of every turn, so an edit made with
   `jq`/`sed` is what the model sees next — the harness never overwrites it.
 - **`meter` reports numbers, never advice — and the model can read them.** Every observation
@@ -295,7 +295,7 @@ re-states its position every third turn).
 
 Which harness approaches a subtask is the **model's** decision, made when it delegates:
 
-- the operator loads a named set: `ORBIT_HARNESSES="plan=dist/orbit-harness-plan.component.wasm"`;
+- the operator loads a named set: `LIMES_HARNESSES="plan=dist/limes-harness-plan.component.wasm"`;
 - `tasks.spawn(kind = agent)` carries `harness` and **must** name one of them — a missing or
   unknown name is a refused turn that lists the set, and a `shell` task may not name one;
 - `config.current().harnesses` gives the model the names and one-line hints, which the shared
@@ -306,7 +306,7 @@ Which harness approaches a subtask is the **model's** decision, made when it del
 - `log/tasks/index.jsonl` records which harness ran which subtask, and every `meta.json`
   (the root's and each sub-agent's) carries `harness` plus `component_sha256`: the loop's
   name and the digest of the bytes that ran it. Recorded is not pinned — only
-  `ORBIT_AGENT_SHA256` pins the run's own component.
+  `LIMES_AGENT_SHA256` pins the run's own component.
 
 The root session's harness is the component the run was started with (`minimal`). Each level
 chooses for the next; the rule is recursive and every edge is recorded. [ADR
@@ -316,7 +316,7 @@ no plugin market, no per-harness digest pin yet, no fuel.
 ## How a step flows
 
 ```
-orbitd run "task"                      ← one process, one root session, one Store
+limes run "task"                      ← one process, one root session, one Store
   ├─ one Store<HostState> + one component instance
   ├─ takes an exclusive lock on the session directory
   ├─ binds the seven imports and calls the guest's run(task)
@@ -367,7 +367,7 @@ at the thread count and cost a stack each. On the async ABI they are fibers — 
 `host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
 thread count unchanged.
 
-What the shipped CLI does *not* do today is use it for concurrent root sessions: `orbitd run`
+What the shipped CLI does *not* do today is use it for concurrent root sessions: `limes run`
 is one root session per process by design, because how many independent tasks run at once
 belongs to the operator (more containers), not the runtime. The instances that do use it are
 sub-agents: a session tree's children are fibers parked on its driver thread, so a sub-agent
@@ -394,7 +394,7 @@ wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
 | Question | Answer |
 |---|---|
 | Can MoonBit emit a component? | **Yes**: `wit-bindgen moonbit` + `wasm-tools component embed/new`. `wasmtime run --invoke 'add(10,20)'` → `30`. |
-| Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `orbitd` exists. |
+| Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `limes` exists. |
 | Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
 | `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
 | `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (the engine still has to enable it explicitly), and wasmtime's own docs still call its support *"very incomplete"* — both statements are true and the risk is carried deliberately. See [docs/async-wasi.md](async-wasi.md). |

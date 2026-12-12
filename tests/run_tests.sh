@@ -5,9 +5,9 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-KERNEL=${ORBIT_KERNEL:-$ROOT/tests/fixtures/orbit-kernel.component.wasm}
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-ORBIT=$ORBITD
+KERNEL=${LIMES_KERNEL:-$ROOT/tests/fixtures/limes-kernel.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+LIMES=$LIMES_BIN
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
 fails=0
@@ -17,8 +17,8 @@ bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 [ -f "$KERNEL" ] || { echo "kernel fixture missing: $KERNEL (run make kernel)"; exit 1; }
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)"; exit 1; }
-k() { "$ORBIT" kernel "$@"; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)"; exit 1; }
+k() { "$LIMES" kernel "$@"; }
 step() { k step "$1" "$2" "$3" "$4"; }
 
 # ---- the kernel is a component that imports nothing (pure) ---------------------------
@@ -29,8 +29,8 @@ if command -v wasm-tools >/dev/null 2>&1; then
     *) bad "kernel is not a component" ;;
   esac
   case $wit in
-    *'freeorbit:kernel/api@0.1.0'*) ok "the component exports the typed orbit interface" ;;
-    *) bad "the component does not export freeorbit:kernel/api" ;;
+    *'limes:kernel/api@0.1.0'*) ok "the component exports the typed limes interface" ;;
+    *) bad "the component does not export limes:kernel/api" ;;
   esac
   case $wit in
     *'import '*)
@@ -153,12 +153,12 @@ cat > "$TMP/mock.txt" <<'MOCK'
 {"action":"exec","shell":"cat out.txt","timeout_s":5}
 {"action":"done","summary":"wrote out.txt with a greeting"}
 MOCK
-(cd "$work" && ORBIT_MOCK="$TMP/mock.txt" ORBIT_HOME="$work/.orbit" "$ORBIT" run "write a greeting" \
+(cd "$work" && LIMES_MOCK="$TMP/mock.txt" LIMES_HOME="$work/.limes" "$LIMES" run "write a greeting" \
   > "$TMP/stdout" 2> "$TMP/stderr")
 check "loop wrote the file the model asked for" "hello from the kernel" "$(cat "$work/out.txt")"
 check "loop reports the summary on stdout" "wrote out.txt with a greeting" "$(cat "$TMP/stdout")"
-check "loop recorded the turn count" "3" "$(jq -r .turns "$work/.orbit/sessions"/*/meta.json)"
-check "the session is marked done" "done" "$(jq -r .status "$work/.orbit/sessions"/*/meta.json)"
+check "loop recorded the turn count" "3" "$(jq -r .turns "$work/.limes/sessions"/*/meta.json)"
+check "the session is marked done" "done" "$(jq -r .status "$work/.limes/sessions"/*/meta.json)"
 
 # ---- a rejected step is fed back, and the loop recovers ------------------------------
 work2=$TMP/work2 && mkdir -p "$work2"
@@ -167,9 +167,9 @@ I think I should look at the files first.
 {"action":"exec","shell":"printf recovered > r.txt","timeout_s":5}
 {"action":"done","summary":"recovered after a rejected step"}
 MOCK
-(cd "$work2" && ORBIT_MOCK="$TMP/mock2.txt" ORBIT_HOME="$work2/.orbit" "$ORBIT" run "recover" \
+(cd "$work2" && LIMES_MOCK="$TMP/mock2.txt" LIMES_HOME="$work2/.limes" "$LIMES" run "recover" \
   > /dev/null 2> "$TMP/stderr2")
-t=$(ls "$work2"/.orbit/sessions/*/transcript.json | head -1)
+t=$(ls "$work2"/.limes/sessions/*/transcript.json | head -1)
 check "the prose reply was fed back as a typed rejection" "yes" \
   "$(jq -r '[.[] | select(.content | test("the step was rejected"))] | length > 0 | if . then "yes" else "no" end' "$t")"
 check "the loop recovered after the rejection" "recovered" "$(cat "$work2/r.txt")"
@@ -182,9 +182,9 @@ cat > "$TMP/mock3.txt" <<'MOCK'
 {"action":"done","summary":"should not get here"}
 MOCK
 set +e
-(cd "$work3" && ORBIT_MOCK="$TMP/mock3.txt" ORBIT_HOME="$work3/.orbit" \
-  ORBIT_PRICE_IN=1000 ORBIT_PRICE_OUT=1000 ORBIT_MAX_COST=0.000001 \
-  "$ORBIT" run "never finishes" > /dev/null 2> "$TMP/stderr3")
+(cd "$work3" && LIMES_MOCK="$TMP/mock3.txt" LIMES_HOME="$work3/.limes" \
+  LIMES_PRICE_IN=1000 LIMES_PRICE_OUT=1000 LIMES_MAX_COST=0.000001 \
+  "$LIMES" run "never finishes" > /dev/null 2> "$TMP/stderr3")
 rc=$?
 set -e
 check "a budget stop fails the run" "1" "$rc"
@@ -199,12 +199,12 @@ cat > "$TMP/mock4.txt" <<'MOCK'
 {"action":"exec","shell":"printf two > b.txt","timeout_s":5}
 {"action":"done","summary":"resumed and finished"}
 MOCK
-(cd "$work4" && ORBIT_MOCK="$TMP/mock4.txt" ORBIT_HOME="$work4/.orbit" ORBIT_MAX_TURNS=1 \
-  "$ORBIT" run --session resume-me "start" >/dev/null 2>&1 || true)
-(cd "$work4" && ORBIT_MOCK="$TMP/mock4.txt" ORBIT_HOME="$work4/.orbit" \
-  "$ORBIT" run --session resume-me "continue" > "$TMP/stdout4" 2>/dev/null)
+(cd "$work4" && LIMES_MOCK="$TMP/mock4.txt" LIMES_HOME="$work4/.limes" LIMES_MAX_TURNS=1 \
+  "$LIMES" run --session resume-me "start" >/dev/null 2>&1 || true)
+(cd "$work4" && LIMES_MOCK="$TMP/mock4.txt" LIMES_HOME="$work4/.limes" \
+  "$LIMES" run --session resume-me "continue" > "$TMP/stdout4" 2>/dev/null)
 # Turns are cumulative across runs: 1 from the stopped run + 3 from the resume.
-check "a resumed session counts its turns cumulatively" "4" "$(jq -r .turns "$work4/.orbit/sessions/resume-me/meta.json")"
+check "a resumed session counts its turns cumulatively" "4" "$(jq -r .turns "$work4/.limes/sessions/resume-me/meta.json")"
 check "a resumed session finishes the work" "resumed and finished" "$(cat "$TMP/stdout4")"
 check "the resumed session kept both files" "true" \
   "$([ -f "$work4/a.txt" ] && [ -f "$work4/b.txt" ] && echo true || echo false)"
@@ -220,18 +220,18 @@ work5=$TMP/work5 && mkdir -p "$work5"
 i=1
 pids=""
 while [ $i -le 4 ]; do
-  (cd "$work5" && ORBIT_MOCK="$TMP/mockfleet.txt" ORBIT_HOME="$work5/.orbit" \
-    "$ORBITD" run --session "par$i" "task $i" > /dev/null 2>&1) &
+  (cd "$work5" && LIMES_MOCK="$TMP/mockfleet.txt" LIMES_HOME="$work5/.limes" \
+    "$LIMES_BIN" run --session "par$i" "task $i" > /dev/null 2>&1) &
   pids="$pids $!"
   i=$((i + 1))
 done
 for pid in $pids; do wait "$pid" || true; done
-check "four processes made four sessions" "4" "$(ls "$work5/.orbit/sessions" | wc -l | tr -d ' ')"
+check "four processes made four sessions" "4" "$(ls "$work5/.limes/sessions" | wc -l | tr -d ' ')"
 check "every parallel session finished" "4" \
-  "$(jq -r .status "$work5"/.orbit/sessions/*/meta.json | grep -c done)"
+  "$(jq -r .status "$work5"/.limes/sessions/*/meta.json | grep -c done)"
 
 # ---- a session moves between nodes: ship, adopt, resume ------------------------------
-# Two "nodes" are two ORBIT_HOME roots with nothing shared but the bundle.
+# Two "nodes" are two LIMES_HOME roots with nothing shared but the bundle.
 nodeA=$TMP/nodeA && nodeB=$TMP/nodeB && work=$TMP/nodes && mkdir -p "$nodeA" "$nodeB" "$work"
 cat > "$TMP/moves1.txt" <<'MOCK'
 {"action":"exec","shell":"printf stage1 > a.txt","timeout_s":5}
@@ -242,27 +242,27 @@ cat > "$TMP/moves2.txt" <<'MOCK'
 {"action":"exec","shell":"printf stage2 > b.txt","timeout_s":5}
 {"action":"done","summary":"finished on the second node"}
 MOCK
-(cd "$work" && ORBIT_MOCK="$TMP/moves1.txt" ORBIT_HOME="$nodeA/.orbit" ORBIT_MAX_TURNS=1 \
-  "$ORBIT" run --session job-7 "start" >/dev/null 2>&1 || true)
-(cd "$work" && ORBIT_HOME="$nodeA/.orbit" "$ORBIT" ship job-7 "$TMP/job-7.orbitpack" > "$TMP/ship.out")
+(cd "$work" && LIMES_MOCK="$TMP/moves1.txt" LIMES_HOME="$nodeA/.limes" LIMES_MAX_TURNS=1 \
+  "$LIMES" run --session job-7 "start" >/dev/null 2>&1 || true)
+(cd "$work" && LIMES_HOME="$nodeA/.limes" "$LIMES" ship job-7 "$TMP/job-7.limespack" > "$TMP/ship.out")
 check "ship bundles the session's transcript" "yes" \
-  "$(tar -tzf "$TMP/job-7.orbitpack" | grep -q transcript.json && echo yes || echo no)"
-(cd "$work" && ORBIT_HOME="$nodeB/.orbit" "$ORBIT" adopt "$TMP/job-7.orbitpack" > "$TMP/adopt.out")
+  "$(tar -tzf "$TMP/job-7.limespack" | grep -q transcript.json && echo yes || echo no)"
+(cd "$work" && LIMES_HOME="$nodeB/.limes" "$LIMES" adopt "$TMP/job-7.limespack" > "$TMP/adopt.out")
 check "adopt lands the session on the other node" "job-7" "$(cat "$TMP/adopt.out" | sed 's/^adopted //')"
-(cd "$work" && ORBIT_MOCK="$TMP/moves2.txt" ORBIT_HOME="$nodeB/.orbit" \
-  "$ORBIT" run --session job-7 "continue" > "$TMP/moves.out" 2>/dev/null)
-check "the moved session continues where it stopped" "4" "$(jq -r .turns "$nodeB/.orbit/sessions/job-7/meta.json")"
+(cd "$work" && LIMES_MOCK="$TMP/moves2.txt" LIMES_HOME="$nodeB/.limes" \
+  "$LIMES" run --session job-7 "continue" > "$TMP/moves.out" 2>/dev/null)
+check "the moved session continues where it stopped" "4" "$(jq -r .turns "$nodeB/.limes/sessions/job-7/meta.json")"
 check "the moved session finishes its work" "finished on the second node" "$(cat "$TMP/moves.out")"
 check "the first node's turn is still in the moved transcript" "yes" \
-  "$(jq -r '[.[] | select(.content | test("stage1"))] | length > 0 | if . then "yes" else "no" end' "$nodeB/.orbit/sessions/job-7/transcript.json")"
+  "$(jq -r '[.[] | select(.content | test("stage1"))] | length > 0 | if . then "yes" else "no" end' "$nodeB/.limes/sessions/job-7/transcript.json")"
 
 # ---- a turn-budget stop is reported, not silently swallowed -------------------------
 work6=$TMP/work6 && mkdir -p "$work6"
 printf '{"action":"exec","shell":"true","timeout_s":1}\n' > "$TMP/mock6.txt"
 for i in 1 2 3 4; do printf '{"action":"exec","shell":"true","timeout_s":1}\n' >> "$TMP/mock6.txt"; done
 set +e
-(cd "$work6" && ORBIT_MOCK="$TMP/mock6.txt" ORBIT_HOME="$work6/.orbit" ORBIT_MAX_TURNS=2 \
-  "$ORBIT" run "never ends" > /dev/null 2>&1)
+(cd "$work6" && LIMES_MOCK="$TMP/mock6.txt" LIMES_HOME="$work6/.limes" LIMES_MAX_TURNS=2 \
+  "$LIMES" run "never ends" > /dev/null 2>&1)
 rc=$?
 set -e
 check "exhausting the turn budget is a failure exit" "1" "$rc"

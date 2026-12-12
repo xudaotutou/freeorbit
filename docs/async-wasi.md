@@ -107,7 +107,7 @@ So: async WIT imports → `func_wrap_concurrent`; async-lifted exports → `call
 inside `store.run_concurrent`; and `func_wrap_async`/`call_async` are for *sync* WIT
 functions whose host implementation is asynchronous (blocking host code that yields).
 
-## What it would change for FreeOrbit
+## What it would change for Limes
 
 Right now every import is synchronous: the guest calls `executor.execute`, the host blocks,
 the answer comes back. Nothing in the agent loop is *waiting* on anything the host cannot
@@ -115,7 +115,7 @@ answer immediately, so async buys no tokens, no turns and no accuracy.
 
 It becomes worth it when one of these is true:
 
-1. **One host, many sessions.** Async lets a single `orbitd` drive N stores while one
+1. **One host, many sessions.** Async lets a single `limes` drive N stores while one
    session waits on a 24-minute command. Today the answer is "N processes", which is
    cheaper to reason about and needs no async at all.
 2. **Streaming.** With `async func` plus `stream`, a command's output or a model's tokens
@@ -131,7 +131,7 @@ plumbing through the whole guest, and MoonBit's `async-core` runtime in every co
 
 Stay synchronous for now; keep the async path as a measured option rather than a
 speculation. The migration is additive — a WIT version with `async func` imports and an
-`orbitd --async` runtime — and the experiment above says it will work when a concrete
+`limes --async` runtime — and the experiment above says it will work when a concrete
 feature needs it.
 
 The **musl** check is done: the async host rebuilds for `x86_64-unknown-linux-musl`, links

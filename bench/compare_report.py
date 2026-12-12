@@ -7,13 +7,22 @@ import json
 import statistics as st
 import sys
 
+# The v0.7.0 comparison was run before the FreeOrbit -> Limes rename and its raw rows still
+# carry the old harness name; group and display them under the current one so an archived
+# compare-results.jsonl regenerates a table that matches today's scripts.
+ALIASES = {"freeorbit": "limes"}
+
+
+def canonical(harness):
+    return ALIASES.get(harness, harness)
+
 
 def mean(xs):
     return st.mean(xs) if xs else 0.0
 
 
 def main(path):
-    rows, header = [], ""
+    rows, header, aliased = [], "", False
     for line in open(path):
         line = line.strip()
         if not line:
@@ -21,7 +30,11 @@ def main(path):
         if line.startswith("#"):
             header = line
             continue
-        rows.append(json.loads(line))
+        raw = json.loads(line)
+        r = dict(raw)
+        r["harness"] = canonical(raw["harness"])
+        aliased = aliased or r["harness"] != raw["harness"]
+        rows.append(r)
     if not rows:
         print("no rows")
         return
@@ -42,7 +55,11 @@ def main(path):
         print()
     print("Same tasks, same model, same verifier. `turns` = model calls; tokens come from each")
     print("harness's own accounting (opencode and cmd report provider usage, pi reports its")
-    print("per-turn usage, freeorbit reports what the host charged). Wall time is the whole run.")
+    print("per-turn usage, limes reports what the host charged). Wall time is the whole run.")
+    if aliased:
+        print()
+        print("Rows recorded as `freeorbit` predate the rename: they are the Limes harness at")
+        print("v0.7.0 and are counted under `limes` above.")
     print()
 
     print("| harness | runs | success | turns | in tok/run | out tok/run | cache read/run | wall mean | wall median |")

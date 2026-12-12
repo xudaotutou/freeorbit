@@ -1,7 +1,0 @@
-import {
-  "freeorbit/kernel/harnesses/plan" @plan,
-  "freeorbit/kernel/async-core" @async-core,
-}
-
-// The generated FFI uses inline wasm helpers the wasm backend warns about by design.
-warnings = "-44"

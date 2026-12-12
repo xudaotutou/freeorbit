@@ -30,7 +30,7 @@ description: Roll a service out to staging and verify the health endpoint
 ```
 
 The directory is mounted **read-only** into the agent container (`SKILLS_DIR` in
-`deploy/compose.yaml`, `ORBIT_SKILLS` in the runtime). A skill is data the model reads, never
+`deploy/compose.yaml`, `LIMES_SKILLS` in the runtime). A skill is data the model reads, never
 something it edits — an editable skill would be a write surface with no owner.
 
 Skills cost nothing until used: the index is one small JSON file, and the prompt mentions it

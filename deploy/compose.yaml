@@ -1,4 +1,4 @@
-# FreeOrbit, one session, two containers, one network namespace.
+# Limes, one session, two containers, one network namespace.
 #
 #   gateway  holds the provider key; the agent's commands cannot read it
 #   agent    runs the model loop and the model's `bash -lc` commands
@@ -11,40 +11,40 @@
 # Usage (from the repository root):
 #
 #   make image
-#   export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
+#   export LIMES_API_KEY=sk-... LIMES_MODEL=gpt-4o-mini
 #   docker compose -f deploy/compose.yaml up --abort-on-container-exit --exit-code-from agent
 #
-# Change the task with ORBIT_TASK, the workspace with WORKDIR below, the provider with
-# ORBIT_API_BASE / ORBIT_API_STYLE. Full guide: docs/deploy.md.
+# Change the task with LIMES_TASK, the workspace with WORKDIR below, the provider with
+# LIMES_API_BASE / LIMES_API_STYLE. Full guide: docs/deploy.md.
 
-name: freeorbit
+name: limes
 
 services:
   gateway:
-    image: ${FREEORBIT_IMAGE:-freeorbit:dev}
-    entrypoint: ["/usr/local/bin/orbit-llm-gateway"]
+    image: ${LIMES_IMAGE:-limes:dev}
+    entrypoint: ["/usr/local/bin/limes-llm-gateway"]
     environment:
-      ORBIT_API_KEY: ${ORBIT_API_KEY:?set ORBIT_API_KEY (or use a Compose secret)}
-      ORBIT_API_BASE: ${ORBIT_API_BASE:-https://api.openai.com/v1}
-      ORBIT_API_STYLE: ${ORBIT_API_STYLE:-openai}
-      ORBIT_API_TAGS: ${ORBIT_API_TAGS:-}
-      ORBIT_ANTHROPIC_VERSION: ${ORBIT_ANTHROPIC_VERSION:-2023-06-01}
-      ORBIT_GATEWAY_LISTEN: 127.0.0.1:18990
+      LIMES_API_KEY: ${LIMES_API_KEY:?set LIMES_API_KEY (or use a Compose secret)}
+      LIMES_API_BASE: ${LIMES_API_BASE:-https://api.openai.com/v1}
+      LIMES_API_STYLE: ${LIMES_API_STYLE:-openai}
+      LIMES_API_TAGS: ${LIMES_API_TAGS:-}
+      LIMES_ANTHROPIC_VERSION: ${LIMES_ANTHROPIC_VERSION:-2023-06-01}
+      LIMES_GATEWAY_LISTEN: 127.0.0.1:18990
       # The authoritative usage ledger: written by the gateway, on a volume the agent's
       # container never mounts, so what a session spent is the gateway's record, not its own.
-      ORBIT_AUDIT_FILE: /audit/usage.jsonl
-      # External tools (MCP Phase 1). One ORBIT_MCP_<SERVER>_URL per catalog server, and its
-      # credential as ORBIT_MCP_<SERVER>_KEY or ORBIT_MCP_<SERVER>_KEY_FILE. <SERVER> is the
+      LIMES_AUDIT_FILE: /audit/usage.jsonl
+      # External tools (MCP Phase 1). One LIMES_MCP_<SERVER>_URL per catalog server, and its
+      # credential as LIMES_MCP_<SERVER>_KEY or LIMES_MCP_<SERVER>_KEY_FILE. <SERVER> is the
       # catalog's name uppercased with every non-alphanumeric character as "_" (github ->
-      # ORBIT_MCP_GITHUB_*). The credential lives HERE, never in the agent's environment:
-      # the model's `orbit-mcp call` reaches this process and holds no key. Prefer the file
+      # LIMES_MCP_GITHUB_*). The credential lives HERE, never in the agent's environment:
+      # the model's `limes-mcp call` reaches this process and holds no key. Prefer the file
       # form below, mounted from a Compose secret. See docs/mcp.md.
-      # ORBIT_MCP_GITHUB_URL: https://api.githubcopilot.com/mcp/
-      # ORBIT_MCP_GITHUB_KEY_FILE: /mcp-secrets/github
-      # ORBIT_MCP_GITHUB_AUTH_HEADER: authorization   # the default; x-api-key also works
+      # LIMES_MCP_GITHUB_URL: https://api.githubcopilot.com/mcp/
+      # LIMES_MCP_GITHUB_KEY_FILE: /mcp-secrets/github
+      # LIMES_MCP_GITHUB_AUTH_HEADER: authorization   # the default; x-api-key also works
       # The agent's end is visible here, so the stack can finish instead of hanging on a
       # sidecar that serves forever.
-      ORBIT_GATEWAY_EXIT_FILE: /session/agent.done
+      LIMES_GATEWAY_EXIT_FILE: /session/agent.done
     read_only: true
     tmpfs:
       - /tmp:rw,size=8m
@@ -53,7 +53,7 @@ services:
       # The agent writes its done file here; the gateway must see it to leave with it.
       - session:/session
       # One audit volume per stack; keep it and you keep the record after the workspace dies.
-      - orbit-audit:/audit
+      - audit:/audit
       # MCP credentials, as files, so they are not in the gateway's env either. Point
       # MCP_SECRETS_DIR at a directory of one-line secret files and mount it here.
       - ${MCP_SECRETS_DIR:-./deploy/mcp-secrets}:/mcp-secrets:ro
@@ -65,45 +65,45 @@ services:
     restart: "no"
 
   agent:
-    image: ${FREEORBIT_IMAGE:-freeorbit:dev}
+    image: ${LIMES_IMAGE:-limes:dev}
     # Share the gateway's network namespace: loopback only, no address of its own.
     network_mode: "service:gateway"
     depends_on:
       gateway:
         condition: service_started
     # The image entrypoint waits for the gateway to answer before it starts the run.
-    command: ["run", "${ORBIT_TASK:-say hello and write it to hello.txt}"]
+    command: ["run", "${LIMES_TASK:-say hello and write it to hello.txt}"]
     environment:
-      ORBIT_LLM_PROXY: "1"
-      ORBIT_API_BASE: http://127.0.0.1:18990/v1
-      ORBIT_MODEL: ${ORBIT_MODEL:-gpt-4o-mini}
-      ORBIT_API_STYLE: ${ORBIT_API_STYLE:-openai}
+      LIMES_LLM_PROXY: "1"
+      LIMES_API_BASE: http://127.0.0.1:18990/v1
+      LIMES_MODEL: ${LIMES_MODEL:-gpt-4o-mini}
+      LIMES_API_STYLE: ${LIMES_API_STYLE:-openai}
       # Session state lives on its own volume, not in the workspace the model writes: the
       # record stays when the workspace is deleted; it is the host's word, not proof against
       # a hostile model (docs/limitations.md).
-      ORBIT_HOME: /state
-      ORBIT_WORKDIR: /work
+      LIMES_HOME: /state
+      LIMES_WORKDIR: /work
       # Optional read-only skills. Point SKILLS_DIR at a host directory of SKILL.md files;
       # an empty or missing directory is fine (the run just has no catalog).
-      ORBIT_SKILLS: /skills
+      LIMES_SKILLS: /skills
       # The person's side of the conversation. Read-only here: the session may read what a
       # human said, and must not be able to write it. A person appends to ./human/inbox.jsonl
       # on the host (or the console does).
-      ORBIT_HUMAN_DIR: /human
+      LIMES_HUMAN_DIR: /human
       # External tools (MCP Phase 1): a read-only catalog of the MCP servers this machine
-      # may use. `orbit-mcp list` reads it; the model finds tools there. The credentials for
+      # may use. `limes-mcp list` reads it; the model finds tools there. The credentials for
       # those servers are in the gateway, not here -- this container holds none, so a model
       # command that calls a tool cannot read the key that authenticates it.
-      ORBIT_MCP_CATALOG: /mcp/catalog.json
+      LIMES_MCP_CATALOG: /mcp/catalog.json
       # Ceilings: 0 or empty means "no ceiling" for that knob.
-      ORBIT_MAX_COST: ${ORBIT_MAX_COST:-}
-      ORBIT_MAX_TURNS: ${ORBIT_MAX_TURNS:-}
-      ORBIT_MAX_COMMAND_TIMEOUT: ${ORBIT_MAX_COMMAND_TIMEOUT:-}
-      ORBIT_CTX_LIMIT: ${ORBIT_CTX_LIMIT:-}
-      ORBIT_PRICE_IN: ${ORBIT_PRICE_IN:-}
-      ORBIT_PRICE_OUT: ${ORBIT_PRICE_OUT:-}
-      ORBIT_PRICE_CACHED: ${ORBIT_PRICE_CACHED:-}
-      ORBIT_DONE_FILE: /session/agent.done
+      LIMES_MAX_COST: ${LIMES_MAX_COST:-}
+      LIMES_MAX_TURNS: ${LIMES_MAX_TURNS:-}
+      LIMES_MAX_COMMAND_TIMEOUT: ${LIMES_MAX_COMMAND_TIMEOUT:-}
+      LIMES_CTX_LIMIT: ${LIMES_CTX_LIMIT:-}
+      LIMES_PRICE_IN: ${LIMES_PRICE_IN:-}
+      LIMES_PRICE_OUT: ${LIMES_PRICE_OUT:-}
+      LIMES_PRICE_CACHED: ${LIMES_PRICE_CACHED:-}
+      LIMES_DONE_FILE: /session/agent.done
     volumes:
       # Everything the model writes lands here, outside the container.
       - ${WORKDIR:-./workspace}:/work
@@ -112,10 +112,10 @@ services:
       # Read-only, and outside the session directory on purpose: even a model that guesses
       # this path cannot forge a message in a person's voice. One directory per stack — a
       # shared HUMAN_DIR would deliver one person's words to every session in it, and the
-      # console keeps `$ORBIT_HOME/human/<session>` for the sessions it starts.
+      # console keeps `$LIMES_HOME/human/<session>` for the sessions it starts.
       - ${HUMAN_DIR:-./human}:/human:ro
       # The session's own record (transcript, meta, logs) is not part of the workspace.
-      - orbit-state:/state
+      - state:/state
       # The MCP catalog, read-only: it is discovery data the model reads, never something
       # it edits. `deploy/mcp/catalog.json` is an empty catalog by default.
       - ${MCP_CATALOG_DIR:-./deploy/mcp}:/mcp:ro
@@ -133,15 +133,16 @@ services:
     restart: "no"
 
 volumes:
+  # The two containers' handshake. Compose calls it limes_session.
   session:
-  # The usage ledger outlives the containers that wrote it.
-  orbit-audit:
-  # The agent's ORBIT_HOME. A named volume, so a new `up` continues the same session
+  # The usage ledger outlives the containers that wrote it. Compose calls it limes_audit.
+  audit:
+  # The agent's LIMES_HOME. A named volume, so a new `up` continues the same session
   # history after ./workspace is deleted; `docker compose down` keeps it, `down -v` does
-  # not. Compose calls it freeorbit_orbit-state.
+  # not. Compose calls it limes_state.
   #
   # It must be writable by uid 1000, the user the image runs as. An image that owns /state
   # lets a fresh volume inherit that ownership; with one that does not, make it writable
   # once, before the first `up`:
-  #   docker run --rm -v freeorbit_orbit-state:/state alpine chown 1000:1000 /state
-  orbit-state:
+  #   docker run --rm -v limes_state:/state alpine chown 1000:1000 /state
+  state:

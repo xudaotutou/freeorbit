@@ -1,12 +1,12 @@
-# FreeOrbit container: one runtime, no daemon, no libc coupling.
+# Limes container: one runtime, no daemon, no libc coupling.
 # Rootless Podman supplies the OS boundary around all of it.
 #
-#   orbitd                — static musl binary embedding wasmtime; the guest owns the loop
-#   orbit-llm-gateway     — holds the provider key, forwards model calls; never runs commands
+#   limes                — static musl binary embedding wasmtime; the guest owns the loop
+#   limes-llm-gateway     — holds the provider key, forwards model calls; never runs commands
 #   component             — the MoonBit agent, with seven typed imports and no WASI at all
 #
-# One image, two roles: the agent starts `orbitd`, the credential sidecar starts the gateway
-# with `--entrypoint /usr/local/bin/orbit-llm-gateway`. They share a network namespace and
+# One image, two roles: the agent starts `limes`, the credential sidecar starts the gateway
+# with `--entrypoint /usr/local/bin/limes-llm-gateway`. They share a network namespace and
 # nothing else, which is what keeps the key out of reach of the model's commands.
 #
 # There is no second driver: one process runs one session, and several sessions are
@@ -17,7 +17,7 @@ FROM alpine:3.20
 # repository named here, and `GITHUB_TOKEN` cannot push to a package in its own namespace
 # that is not linked. Without it the first workflow publish is refused ("denied") even though
 # the token carries `packages: write`.
-LABEL org.opencontainers.image.source="https://github.com/xudaotutou/freeorbit"
+LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
 # Description and licence are deliberately not repeated here. In CI they come from the
 # repository's own metadata (docker/metadata-action derives them), so stating them here would
 # be a second, silently divergent copy — it already was once, and disagreed with LICENSE.
@@ -26,34 +26,34 @@ LABEL org.opencontainers.image.source="https://github.com/xudaotutou/freeorbit"
 # bash is a runtime dependency: the host executes model commands with `bash -lc`.
 # curl and jq are not needed (the host has ureq and serde_json).
 RUN apk add --no-cache bash ca-certificates \
-    && adduser -D -u 1000 orbit \
-    && mkdir -p /work /state /opt/freeorbit && chown orbit /work /state
+    && adduser -D -u 1000 limes \
+    && mkdir -p /work /state /opt/limes && chown limes /work /state
 
 # Static binaries: no glibc, no OpenSSL, no curl dependency for the model call.
-COPY host/target/x86_64-unknown-linux-musl/release/orbitd /usr/local/bin/orbitd
-COPY gateway/orbit-llm-gateway /usr/local/bin/orbit-llm-gateway
-COPY dist/orbit-agent.component.wasm /opt/freeorbit/orbit-agent.component.wasm
-# The second harness is optional: a run reaches it only when ORBIT_HARNESSES names it. It is
+COPY host/target/x86_64-unknown-linux-musl/release/limes /usr/local/bin/limes
+COPY gateway/limes-llm-gateway /usr/local/bin/limes-llm-gateway
+COPY dist/limes-agent.component.wasm /opt/limes/limes-agent.component.wasm
+# The second harness is optional: a run reaches it only when LIMES_HARNESSES names it. It is
 # in the image so a deployment can opt in without building a second image.
-COPY dist/orbit-harness-plan.component.wasm /opt/freeorbit/orbit-harness-plan.component.wasm
+COPY dist/limes-harness-plan.component.wasm /opt/limes/limes-harness-plan.component.wasm
 # The MCP client the model runs: it speaks loopback HTTP to the gateway and holds no
 # credential, so the key stays in the other container.
-COPY mcp/target/x86_64-unknown-linux-musl/release/orbit-mcp /usr/local/bin/orbit-mcp
+COPY mcp/target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp
 # The ledger verifier. It reads only, so it is safe in the same image; the operator can run
-# `docker run --rm -v <audit-vol>:/audit freeorbit:dev orbitd-audit verify /audit/usage.jsonl`.
-COPY audit/target/x86_64-unknown-linux-musl/release/orbitd-audit /usr/local/bin/orbitd-audit
-COPY container/entry.sh /usr/local/bin/orbit-entrypoint
-RUN chmod 755 /usr/local/bin/orbitd /usr/local/bin/orbit-llm-gateway /usr/local/bin/orbit-mcp \
-    /usr/local/bin/orbitd-audit /usr/local/bin/orbit-entrypoint
+# `docker run --rm -v <audit-vol>:/audit limes:dev limes-audit verify /audit/usage.jsonl`.
+COPY audit/target/x86_64-unknown-linux-musl/release/limes-audit /usr/local/bin/limes-audit
+COPY container/entry.sh /usr/local/bin/limes-entrypoint
+RUN chmod 755 /usr/local/bin/limes /usr/local/bin/limes-llm-gateway /usr/local/bin/limes-mcp \
+    /usr/local/bin/limes-audit /usr/local/bin/limes-entrypoint
 
 # Session state lives outside the workspace: a container can be thrown away and its
 # sessions still read; a model that wrecks /work does not take the record with it. The
 # chain shows an edit, not who made it (docs/limitations.md).
-ENV ORBIT_AGENT_COMPONENT=/opt/freeorbit/orbit-agent.component.wasm \
-    ORBIT_HOME=/state \
-    ORBIT_WORKDIR=/work
+ENV LIMES_AGENT_COMPONENT=/opt/limes/limes-agent.component.wasm \
+    LIMES_HOME=/state \
+    LIMES_WORKDIR=/work
 
 USER 1000
 WORKDIR /work
-ENTRYPOINT ["/usr/local/bin/orbit-entrypoint"]
+ENTRYPOINT ["/usr/local/bin/limes-entrypoint"]
 CMD ["version"]

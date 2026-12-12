@@ -7,7 +7,7 @@ deterministic tasks whose success a shell verifier decides (no LLM judge), on on
 against one model, in two arms:
 
 - **default** — the runtime as shipped: the model chooses each command's timeout.
-- **fixed30** — `ORBIT_MAX_COMMAND_TIMEOUT=30` plus an instruction to poll: the enforced
+- **fixed30** — `LIMES_MAX_COMMAND_TIMEOUT=30` plus an instruction to poll: the enforced
   fixed cutoff Freehand's Figure 7c is about.
 
 Model: `upstage/solar-mini-4-5:free` (the only free model on the endpoint), 3 rounds per
@@ -43,15 +43,15 @@ for this model, so the table measures efficiency, not capability:
 
 | harness | success | turns | in tok/run | cache read/run | wall median |
 |---|---|---|---|---|---|
-| FreeOrbit | 100% | 3.7 | 3,735 | 1,515 | 8.6 s |
+| Limes | 100% | 3.7 | 3,735 | 1,515 | 8.6 s |
 | Pi | 100% | 3.6 | 3,572 | 2,503 | 7.9 s |
 | OpenCode | 100% | 3.6 | 11,421 | 7,026 | 9.5 s |
 | Command Code | 100% | 4.0 | 64,364 | 52,800 | 17.1 s |
 
 The striking number is the static prefix each harness pays on every call: Command Code sends
 about 15.8K input tokens per model call, four times Pi's 1.2K — the same shape Freehand
-reports for Codex (~15.1K) versus Pi (~1.2K). FreeOrbit sits with Pi. Our first pass ran the
-harnesses sequentially and made FreeOrbit look 3× slower; that was an API-latency window, not
+reports for Codex (~15.1K) versus Pi (~1.2K). Limes sits with Pi. Our first pass ran the
+harnesses sequentially and made Limes look 3× slower; that was an API-latency window, not
 the harness, and the interleaved rerun is why this table is worth trusting. Method, versions
 and caveats: [bench/COMPARE.md](../bench/COMPARE.md).
 
@@ -63,9 +63,9 @@ pattern matched the host's own argv (the task text is in it); the verifier still
 success.
 
 ```bash
-export ORBIT_API_KEY=... ORBIT_MODEL=... ORBIT_API_BASE=...
+export LIMES_API_KEY=... LIMES_MODEL=... LIMES_API_BASE=...
 sh bench/selftest.sh                       # prove the verifiers are not lying
-BENCH_BIN=./host/target/release/orbitd BENCH_COMPONENT=./dist/orbit-agent.component.wasm \
+BENCH_BIN=./host/target/release/limes BENCH_COMPONENT=./dist/limes-agent.component.wasm \
 BENCH_ROUNDS=3 bench/run-all.sh > bench/results.jsonl
 python3 bench/report.py bench/results.jsonl > bench/REPORT.md
 ```
@@ -90,7 +90,7 @@ session's `harness`, its `component_sha256`, how many subtasks the model delegat
 which loops. `bench/arms_report.py` turns that into a table.
 
 ```bash
-ORBIT_API_KEY=... ORBIT_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
+LIMES_API_KEY=... LIMES_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
 python3 bench/arms_report.py bench/arms.jsonl > bench/ARMS.md
 ```
 
@@ -107,13 +107,13 @@ endpoint works, because the runtime speaks Chat Completions; with a GPT key noth
 pointed anywhere (the default base is `https://api.openai.com/v1`).
 
 ```bash
-make host kernel                     # once; builds orbitd and both components
+make host kernel                     # once; builds limes and both components
 
-export ORBIT_API_KEY=sk-...          # the provider key, for this shell only
-export ORBIT_MODEL=gpt-4.1-mini      # a model your account can call
+export LIMES_API_KEY=sk-...          # the provider key, for this shell only
+export LIMES_MODEL=gpt-4.1-mini      # a model your account can call
 # Optional but wanted: list prices per 1M tokens, so the cost column is the model's, not a default.
-export ORBIT_PRICE_IN=0.40 ORBIT_PRICE_OUT=1.60
-orbitd models                        # check the endpoint answers and what context it reports
+export LIMES_PRICE_IN=0.40 LIMES_PRICE_OUT=1.60
+limes models                        # check the endpoint answers and what context it reports
 
 bench/harness-arms.sh > bench/arms.jsonl
 python3 bench/arms_report.py bench/arms.jsonl > bench/ARMS.md

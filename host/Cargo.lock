@@ -833,6 +833,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "limes"
+version = "0.17.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "libc",
+ "limes-session",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tar",
+ "tokio",
+ "ureq",
+ "wasmtime",
+]
+
+[[package]]
+name = "limes-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -915,31 +940,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "orbit-session"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde_json",
-]
-
-[[package]]
-name = "orbitd"
-version = "0.16.0"
-dependencies = [
- "anyhow",
- "flate2",
- "libc",
- "orbit-session",
- "serde_json",
- "sha2",
- "similar",
- "tar",
- "tokio",
- "ureq",
- "wasmtime",
-]
 
 [[package]]
 name = "percent-encoding"

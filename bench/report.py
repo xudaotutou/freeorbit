@@ -3,6 +3,10 @@
 
     python3 bench/report.py bench/results.jsonl > bench/REPORT.md
 
+Rows recorded before the FreeOrbit -> Limes rename (the archived REPORT.md is one) carry no
+harness label and keep their old summaries verbatim; only the heading names the current
+project, so an old results.jsonl still regenerates.
+
 Cost is recomputed from tokens at the model's *list* price (BENCH_PRICE_IN /
 BENCH_PRICE_OUT per 1M tokens), because a free tier reports $0 and that would hide the
 difference the benchmark exists to measure.
@@ -52,7 +56,7 @@ def main(path):
         if r["task"] not in tasks:
             tasks.append(r["task"])
 
-    print("# FreeOrbit benchmark")
+    print("# Limes benchmark")
     print()
     if header:
         print(header.lstrip("# ").strip())

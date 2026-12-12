@@ -2,12 +2,12 @@
 //!
 //! The console is a control plane, so the default for **data** is deny: a request to
 //! `/api/*` is allowed only when it carries an identity this deployment accepts. The identity
-//! source is one of three modes (`ORBIT_CONSOLE_AUTH`):
+//! source is one of three modes (`LIMES_CONSOLE_AUTH`):
 //!
 //! | mode | where the identity comes from | fail-closed rule |
 //! |---|---|---|
-//! | `token` (default) | `Authorization: Bearer <ORBIT_CONSOLE_TOKEN>` | the token is required and must match |
-//! | `header` | a trusted proxy's `ORBIT_CONSOLE_USER_HEADER` (`X-Forwarded-User`) | **loopback listeners only**; an optional shared secret proves the proxy sent it |
+//! | `token` (default) | `Authorization: Bearer <LIMES_CONSOLE_TOKEN>` | the token is required and must match |
+//! | `header` | a trusted proxy's `LIMES_CONSOLE_USER_HEADER` (`X-Forwarded-User`) | **loopback listeners only**; an optional shared secret proves the proxy sent it |
 //! | `jwt` | an HS256 JWT from an SSO issuer | signature, `exp`, `nbf`, `iss`, `aud` are verified |
 //!
 //! Every mode produces the same [`Identity`] (`user`, `admin`), which the API uses for

@@ -198,7 +198,7 @@ fn collect_exec(dir: &Path, who: Option<&str>, events: &mut Vec<Event>) {
 
 /// The merged timeline, re-read only when the transcript or the ledger changed.
 ///
-/// The console and `orbitd watch` poll the same way — a stat + a parse per tick — and this
+/// The console and `limes watch` poll the same way — a stat + a parse per tick — and this
 /// keeps that cheap without hiding a change. A torn read is impossible to cache wrongly
 /// because length *and* mtime are both part of the fingerprint.
 #[derive(Debug, Default)]

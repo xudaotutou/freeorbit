@@ -2,8 +2,8 @@
 # Run one session with the credential outside the sandbox, behind a hardened container.
 #
 # Two containers, one network namespace:
-#   freeorbit-<id>          the agent: uid 1000, no capabilities, no key, read-only root
-#   freeorbit-<id>-gateway  the credential: same netns, forwards model calls to the provider
+#   limes-<id>          the agent: uid 1000, no capabilities, no key, read-only root
+#   limes-<id>-gateway  the credential: same netns, forwards model calls to the provider
 #
 # The command path is untouched: the model still runs `bash -lc` inside its own container,
 # synchronously, with the same filesystem. The gateway is not in that path -- it only sits
@@ -12,14 +12,14 @@
 #   ./container/run.sh "build the project and fix the failing test"
 #   WORKDIR=/srv/project SESSION=nightly ./container/run.sh "..."
 #
-# Requires: podman, a built image (make image), ORBIT_API_KEY in the environment.
+# Requires: podman, a built image (make image), LIMES_API_KEY in the environment.
 set -euo pipefail
 
-IMAGE=${IMAGE:-freeorbit:dev}
+IMAGE=${IMAGE:-limes:dev}
 WORKDIR=${WORKDIR:-$PWD}
 # Session state is kept apart from the project tree: throwing the workspace away must not
 # throw away the record of what happened. Default: one directory per image next to it.
-STATE_DIR=${STATE_DIR:-$PWD/.orbit-state}
+STATE_DIR=${STATE_DIR:-$PWD/.limes-state}
 TASK=${TASK:-${1:-}}
 SESSION=${SESSION:-}
 MEMORY=${MEMORY:-1g}
@@ -29,7 +29,7 @@ GATEWAY_PORT=${GATEWAY_PORT:-18990}
 # The session id decides two host directories, so run.sh generates one when the caller does
 # not name a session. It is the same shape the runtime makes: `<unix seconds>-<6 hex>`.
 SESSION=${SESSION:-$(date +%s)-$(od -An -N3 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || printf '%06x' $$)}
-NAME=${NAME:-freeorbit-$SESSION}
+NAME=${NAME:-limes-$SESSION}
 # The person's side of the conversation: one directory per session, mounted read-only into
 # the agent. Without this the host falls back to `<session>/human/inbox.jsonl`, which lives in
 # the one directory the model can write (it has to, for the transcript) — and then a session
@@ -40,8 +40,8 @@ if [ -z "$TASK" ]; then
   echo "usage: $0 \"<task>\"   (or set TASK=...)" >&2
   exit 2
 fi
-if [ -z "${ORBIT_API_KEY:-}" ] && [ -z "${ORBIT_GATEWAY_KEY_FILE:-}" ]; then
-  echo "run.sh needs ORBIT_API_KEY (or ORBIT_GATEWAY_KEY_FILE) for the gateway" >&2
+if [ -z "${LIMES_API_KEY:-}" ] && [ -z "${LIMES_GATEWAY_KEY_FILE:-}" ]; then
+  echo "run.sh needs LIMES_API_KEY (or LIMES_GATEWAY_KEY_FILE) for the gateway" >&2
   exit 2
 fi
 if [ ! -d "$WORKDIR" ]; then
@@ -86,30 +86,30 @@ HARDEN=(
 
 # Model settings belong to the agent; the credential belongs to the gateway.
 AGENT_ENV=(
-  -e ORBIT_LLM_PROXY=1
-  -e ORBIT_API_BASE="http://127.0.0.1:$GATEWAY_PORT/v1"
-  -e ORBIT_HOME=/state
-  -e ORBIT_WORKDIR=/work
+  -e LIMES_LLM_PROXY=1
+  -e LIMES_API_BASE="http://127.0.0.1:$GATEWAY_PORT/v1"
+  -e LIMES_HOME=/state
+  -e LIMES_WORKDIR=/work
   # Read-only in the agent: it may read what a person said, never write it.
-  -e ORBIT_HUMAN_DIR=/human
+  -e LIMES_HUMAN_DIR=/human
 )
 # EPHEMERAL=1 gives the session a copy of the workspace and returns a diff, so the real tree
 # is never written. Off by default here: this script's job is "let the agent work in this
 # directory", and a copy is a different bargain.
 if [ "${EPHEMERAL:-0}" = "1" ]; then
-  AGENT_ENV+=(-e ORBIT_EPHEMERAL=1)
+  AGENT_ENV+=(-e LIMES_EPHEMERAL=1)
 fi
-for var in ORBIT_MODEL ORBIT_API_STYLE ORBIT_MAX_TOKENS ORBIT_TEMPERATURE \
-           ORBIT_RESPONSE_FORMAT ORBIT_LLM_RETRIES ORBIT_LLM_MIN_INTERVAL_MS \
-           ORBIT_CTX_LIMIT ORBIT_MAX_COST; do
+for var in LIMES_MODEL LIMES_API_STYLE LIMES_MAX_TOKENS LIMES_TEMPERATURE \
+           LIMES_RESPONSE_FORMAT LIMES_LLM_RETRIES LIMES_LLM_MIN_INTERVAL_MS \
+           LIMES_CTX_LIMIT LIMES_MAX_COST; do
   if [ -n "${!var:-}" ]; then AGENT_ENV+=(-e "$var=${!var}"); fi
 done
 
 GATEWAY_ENV=(
-  -e ORBIT_GATEWAY_LISTEN="127.0.0.1:$GATEWAY_PORT"
-  -e ORBIT_API_BASE="${ORBIT_PROVIDER_BASE:-${ORBIT_API_BASE:-}}"
+  -e LIMES_GATEWAY_LISTEN="127.0.0.1:$GATEWAY_PORT"
+  -e LIMES_API_BASE="${LIMES_PROVIDER_BASE:-${LIMES_API_BASE:-}}"
 )
-for var in ORBIT_API_STYLE ORBIT_API_TAGS ORBIT_ANTHROPIC_VERSION; do
+for var in LIMES_API_STYLE LIMES_API_TAGS LIMES_ANTHROPIC_VERSION; do
   if [ -n "${!var:-}" ]; then GATEWAY_ENV+=(-e "$var=${!var}"); fi
 done
 
@@ -122,7 +122,7 @@ trap cleanup EXIT INT TERM
 SESSION_ARGS=()
 if [ -n "$SESSION" ]; then SESSION_ARGS=(--session "$SESSION"); fi
 
-# The agent waits for the gateway's port before it execs orbitd (container/entry.sh), so the
+# The agent waits for the gateway's port before it execs limes (container/entry.sh), so the
 # start order below is not a race.
 # The workspace is mounted read-only exactly when the session works on a copy; /state is
 # read-only with only this session's record and copy-workspace writable, so the model can
@@ -140,21 +140,21 @@ podman run -d --name "$NAME" \
   "${AGENT_ENV[@]}" \
   "$IMAGE" run "${SESSION_ARGS[@]}" "$TASK" >/dev/null
 
-if [ -n "${ORBIT_GATEWAY_KEY_FILE:-}" ]; then
+if [ -n "${LIMES_GATEWAY_KEY_FILE:-}" ]; then
   podman run -d --name "$NAME-gateway" \
     "${HARDEN[@]}" \
     --network="container:$NAME" \
-    -v "$ORBIT_GATEWAY_KEY_FILE":/run/orbit-key:ro,z \
-    -e ORBIT_GATEWAY_KEY_FILE=/run/orbit-key \
+    -v "$LIMES_GATEWAY_KEY_FILE":/run/limes-key:ro,z \
+    -e LIMES_GATEWAY_KEY_FILE=/run/limes-key \
     "${GATEWAY_ENV[@]}" \
-    --entrypoint /usr/local/bin/orbit-llm-gateway "$IMAGE" >/dev/null
+    --entrypoint /usr/local/bin/limes-llm-gateway "$IMAGE" >/dev/null
 else
   podman run -d --name "$NAME-gateway" \
     "${HARDEN[@]}" \
     --network="container:$NAME" \
-    -e ORBIT_API_KEY="${ORBIT_API_KEY}" \
+    -e LIMES_API_KEY="${LIMES_API_KEY}" \
     "${GATEWAY_ENV[@]}" \
-    --entrypoint /usr/local/bin/orbit-llm-gateway "$IMAGE" >/dev/null
+    --entrypoint /usr/local/bin/limes-llm-gateway "$IMAGE" >/dev/null
 fi
 
 # Wait for the session, then show what it said. The exit code is the session's: podman

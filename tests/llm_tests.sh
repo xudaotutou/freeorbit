@@ -6,8 +6,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 SERVER_PID=""
 cleanup() {
@@ -22,7 +22,7 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock endpoint; skipping"; exit 0; }
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
 
 start_server() { # port, replies file, [usage]
@@ -50,9 +50,9 @@ stop_server() {
 
 run_with() { # port, workdir, task, extra env...
   port=$1; work=$2; task=$3; shift 3
-  (cd "$work" && env ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-    ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_HOME="$work/.orbit" "$@" \
-    "$ORBITD" run --session s "$task" > "$work/out" 2> "$work/err")
+  (cd "$work" && env LIMES_API_BASE="http://127.0.0.1:$port/v1" LIMES_API_KEY=test-key \
+    LIMES_AGENT_COMPONENT="$AGENT" LIMES_HOME="$work/.limes" "$@" \
+    "$LIMES_BIN" run --session s "$task" > "$work/out" 2> "$work/err")
 }
 
 # ---- a rate limit is retried, and the run survives -----------------------------------
@@ -65,7 +65,7 @@ MOCK
 start_server "$port" "$TMP/replies-retry.jsonl" "120,30,0"
 started=$(date +%s%N)
 rc=0
-run_with "$port" "$work" "retry me" ORBIT_LLM_RETRIES=3 || rc=$?
+run_with "$port" "$work" "retry me" LIMES_LLM_RETRIES=3 || rc=$?
 finished=$(date +%s%N)
 elapsed_ms=$(( (finished - started) / 1000000 ))
 stop_server
@@ -86,7 +86,7 @@ cat > "$TMP/replies-400.jsonl" <<'MOCK'
 MOCK
 start_server "$port" "$TMP/replies-400.jsonl" "120,30,0"
 rc=0
-run_with "$port" "$work" "break me" ORBIT_LLM_RETRIES=3 || rc=$?
+run_with "$port" "$work" "break me" LIMES_LLM_RETRIES=3 || rc=$?
 stop_server
 check "a 400 fails the run" "1" "$rc"
 check "a 400 is not retried (one request only)" "1" \
@@ -105,12 +105,12 @@ cat > "$TMP/replies-trunc.jsonl" <<'MOCK'
 MOCK
 start_server "$port" "$TMP/replies-trunc.jsonl" "120,30,0"
 rc=0
-run_with "$port" "$work" "cut me off" ORBIT_LLM_RETRIES=0 || rc=$?
+run_with "$port" "$work" "cut me off" LIMES_LLM_RETRIES=0 || rc=$?
 stop_server
 check "a truncated reply does not kill the run" "0" "$rc"
 check "the run recovered" "recovered from truncation" "$(cat "$work/out")"
 case $(jq -r '[.[] | select(.role=="user") | .content] | join("\n")' \
-        "$work/.orbit/sessions/s/transcript.json" 2>/dev/null) in
+        "$work/.limes/sessions/s/transcript.json" 2>/dev/null) in
   *'truncated'*) ok "the model was told its reply was truncated" ;;
   *) bad "no truncation notice reached the model" ;;
 esac
@@ -124,12 +124,12 @@ cat > "$TMP/replies-overflow.jsonl" <<'MOCK'
 MOCK
 start_server "$port" "$TMP/replies-overflow.jsonl" "120,30,0"
 rc=0
-run_with "$port" "$work" "overflow me" ORBIT_LLM_RETRIES=0 || rc=$?
+run_with "$port" "$work" "overflow me" LIMES_LLM_RETRIES=0 || rc=$?
 stop_server
 check "a context overflow does not kill the run" "0" "$rc"
 check "the run recovered after trimming" "recovered after trimming" "$(cat "$work/out")"
 case $(jq -r '[.[] | select(.role=="user") | .content] | join("\n")' \
-        "$work/.orbit/sessions/s/transcript.json" 2>/dev/null) in
+        "$work/.limes/sessions/s/transcript.json" 2>/dev/null) in
   *'context was too long'*) ok "the guest trimmed its memory and said so" ;;
   *) bad "the guest did not trim on context overflow" ;;
 esac
@@ -143,7 +143,7 @@ MOCK
 start_server "$port" "$TMP/replies-anth.jsonl" "120,30,4"
 rc=0
 run_with "$port" "$work" "talk to anthropic" \
-  ORBIT_API_STYLE=anthropic ORBIT_MAX_TOKENS=512 ORBIT_LLM_RETRIES=0 || rc=$?
+  LIMES_API_STYLE=anthropic LIMES_MAX_TOKENS=512 LIMES_LLM_RETRIES=0 || rc=$?
 stop_server
 check "the Anthropic shape runs a full loop" "0" "$rc"
 check "the Anthropic reply was read" "finished over messages api" "$(cat "$work/out")"
@@ -154,7 +154,7 @@ check "the request sent max_tokens" "512" \
 check "the messages carry no system role" "0" \
   "$(jq -r '[.messages[] | select(.role=="system")] | length' "$TMP/replies-anth.jsonl.last_request" 2>/dev/null)"
 check "Anthropic usage was accounted" "120" \
-  "$(jq -r .in_tokens "$work/.orbit/sessions/s/meta.json")"
+  "$(jq -r .in_tokens "$work/.limes/sessions/s/meta.json")"
 
 # ---- model metadata drives the context window ---------------------------------------
 port=18506
@@ -163,11 +163,11 @@ cat > "$TMP/replies-models.jsonl" <<'MOCK'
 {"action":"done","summary":"ran with metadata"}
 MOCK
 start_server "$port" "$TMP/replies-models.jsonl" "10,2,0"
-listed=$(cd "$work" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-  ORBIT_MODEL=mock-model "$ORBITD" models 2>&1)
+listed=$(cd "$work" && LIMES_API_BASE="http://127.0.0.1:$port/v1" LIMES_API_KEY=test-key \
+  LIMES_MODEL=mock-model "$LIMES_BIN" models 2>&1)
 stop_server
 case $listed in
-  *mock-model*) ok "\`orbitd models\` lists the endpoint's models" ;;
+  *mock-model*) ok "\`limes models\` lists the endpoint's models" ;;
   *) bad "models listing did not include the model: $listed" ;;
 esac
 case $listed in

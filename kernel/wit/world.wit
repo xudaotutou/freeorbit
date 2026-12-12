@@ -1,4 +1,4 @@
-package freeorbit:kernel@0.1.0;
+package limes:kernel@0.1.0;
 
 /// The typed boundary between the harness and the agent brain. turn and the two meter
 /// numbers are typed; the model's reply is a string because it is model output, and the
@@ -14,6 +14,6 @@ interface api {
     version: func() -> string;
 }
 
-world orbit-kernel {
+world limes-kernel {
     export api;
 }

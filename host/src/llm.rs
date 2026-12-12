@@ -332,10 +332,10 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// `ORBIT_LLM_PROXY=1` means "a credential gateway holds the key". The agent then sends
-/// no `Authorization` header at all, and `ORBIT_API_BASE` points at the gateway.
+/// `LIMES_LLM_PROXY=1` means "a credential gateway holds the key". The agent then sends
+/// no `Authorization` header at all, and `LIMES_API_BASE` points at the gateway.
 pub fn proxy_enabled() -> bool {
-    env("ORBIT_LLM_PROXY")
+    env("LIMES_LLM_PROXY")
         .map(|v| v != "0" && !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("no"))
         .unwrap_or(false)
 }
@@ -355,21 +355,21 @@ fn default_base(style: Style, keyless: bool) -> &'static str {
 impl Client {
     pub fn from_env() -> Result<Self, String> {
         let keyless = proxy_enabled();
-        let key = match (env("ORBIT_API_KEY"), keyless) {
+        let key = match (env("LIMES_API_KEY"), keyless) {
             (Some(key), _) => key,
             // No key in this process is the point of the gateway.
             (None, true) => String::new(),
             (None, false) => {
-                return Err("ORBIT_API_KEY is not set (or set ORBIT_LLM_PROXY=1 to use a \
+                return Err("LIMES_API_KEY is not set (or set LIMES_LLM_PROXY=1 to use a \
                      credential gateway that holds it)"
                     .to_string())
             }
         };
-        let style = match env("ORBIT_API_STYLE").as_deref() {
+        let style = match env("LIMES_API_STYLE").as_deref() {
             Some("anthropic") => Style::Anthropic,
             Some("openai") => Style::OpenAi,
             _ => {
-                let base = env("ORBIT_API_BASE").unwrap_or_default();
+                let base = env("LIMES_API_BASE").unwrap_or_default();
                 if base.contains("anthropic") {
                     Style::Anthropic
                 } else {
@@ -377,13 +377,13 @@ impl Client {
                 }
             }
         };
-        let base = env("ORBIT_API_BASE")
+        let base = env("LIMES_API_BASE")
             .unwrap_or_else(|| default_base(style, keyless).to_string());
         // The gateway injects the tags, so the agent must not send a second copy.
         let tags = if keyless {
             Vec::new()
         } else {
-            env("ORBIT_API_TAGS")
+            env("LIMES_API_TAGS")
                 .map(|t| {
                     t.split(',')
                         .map(str::trim)
@@ -398,17 +398,17 @@ impl Client {
             base: base.trim_end_matches('/').to_string(),
             key,
             keyless,
-            model: env("ORBIT_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            model: env("LIMES_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_string()),
             tags,
-            max_tokens: env("ORBIT_MAX_TOKENS").and_then(|v| v.parse().ok()),
-            temperature: env("ORBIT_TEMPERATURE").and_then(|v| v.parse().ok()),
-            json_mode: env("ORBIT_RESPONSE_FORMAT")
+            max_tokens: env("LIMES_MAX_TOKENS").and_then(|v| v.parse().ok()),
+            temperature: env("LIMES_TEMPERATURE").and_then(|v| v.parse().ok()),
+            json_mode: env("LIMES_RESPONSE_FORMAT")
                 .map(|v| v.eq_ignore_ascii_case("json"))
                 .unwrap_or(false),
-            retries: env("ORBIT_LLM_RETRIES")
+            retries: env("LIMES_LLM_RETRIES")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
-            anthropic_version: env("ORBIT_ANTHROPIC_VERSION")
+            anthropic_version: env("LIMES_ANTHROPIC_VERSION")
                 .unwrap_or_else(|| "2023-06-01".to_string()),
         })
     }
@@ -478,14 +478,14 @@ impl Client {
     }
 
     /// Wait if the last request started too recently. Free tiers rate-limit by the second;
-    /// `ORBIT_LLM_MIN_INTERVAL_MS` makes the harness respect that instead of hammering.
+    /// `LIMES_LLM_MIN_INTERVAL_MS` makes the harness respect that instead of hammering.
     fn pace() {
         use std::sync::{Mutex, OnceLock};
         use std::time::Instant;
         static INTERVAL: OnceLock<Option<Duration>> = OnceLock::new();
         static LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
         let interval = *INTERVAL.get_or_init(|| {
-            std::env::var("ORBIT_LLM_MIN_INTERVAL_MS")
+            std::env::var("LIMES_LLM_MIN_INTERVAL_MS")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|ms| *ms > 0)
@@ -577,7 +577,7 @@ impl Client {
                     });
                     let wait = wait.min(Duration::from_secs(60));
                     eprintln!(
-                        "orbitd: {} (retrying in {} ms, attempt {}/{})",
+                        "limes: {} (retrying in {} ms, attempt {}/{})",
                         err.message,
                         wait.as_millis(),
                         attempt + 1,
@@ -645,20 +645,20 @@ pub fn list_models(client_base: &str, key: &str, style: Style) -> Result<Vec<Mod
 pub fn resolve_context_limit() -> u64 {
     static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        if let Some(v) = env("ORBIT_CTX_LIMIT").and_then(|v| v.parse::<u64>().ok()) {
+        if let Some(v) = env("LIMES_CTX_LIMIT").and_then(|v| v.parse::<u64>().ok()) {
             return v;
         }
-        let style = env("ORBIT_API_STYLE")
+        let style = env("LIMES_API_STYLE")
             .map(|s| if s == "anthropic" { Style::Anthropic } else { Style::OpenAi })
             .unwrap_or_else(|| {
-                let base = env("ORBIT_API_BASE").unwrap_or_default();
+                let base = env("LIMES_API_BASE").unwrap_or_default();
                 if base.contains("anthropic") { Style::Anthropic } else { Style::OpenAi }
             });
-        let base = env("ORBIT_API_BASE")
+        let base = env("LIMES_API_BASE")
             .unwrap_or_else(|| default_base(style, proxy_enabled()).to_string());
-        let model = env("ORBIT_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_string());
+        let model = env("LIMES_MODEL").unwrap_or_else(|| "gpt-4o-mini".to_string());
         // Asking costs a round trip; with neither a key nor a gateway there is no one to ask.
-        match (env("ORBIT_API_KEY"), proxy_enabled()) {
+        match (env("LIMES_API_KEY"), proxy_enabled()) {
             (Some(key), _) => context_limit_for(&base, &key, style, &model).unwrap_or(128_000),
             (None, true) => context_limit_for(&base, "", style, &model).unwrap_or(128_000),
             (None, false) => 128_000,

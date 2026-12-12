@@ -4,7 +4,7 @@
 //! amount itself is the gateway's evidence — `usage.jsonl`, written outside the sandbox, not
 //! `meta.json` (`docs/audit.md`). This module is the console's read-only side of that contract:
 //!
-//! - The file is `ORBIT_AUDIT_FILE`, or `$ORBIT_HOME/audit/usage.jsonl` when the variable is
+//! - The file is `LIMES_AUDIT_FILE`, or `$LIMES_HOME/audit/usage.jsonl` when the variable is
 //!   unset — the same variable the gateway writes with.
 //! - A line counts toward a user only when it carries `"owner": "<user>"`. That field is
 //!   **optional** by contract: older ledgers and deployments without attribution do not have
@@ -12,7 +12,7 @@
 //!   be exact (every line attributed), under-count (some lines unattributed) or useless (no
 //!   line attributed) — never *over*-count, and the API's 403 says the number it used.
 //! - Malformed lines are skipped, like every other reader of this file. The ledger's own
-//!   verifier (`orbitd-audit`) is what decides whether a chain is intact; the console only
+//!   verifier (`limes-audit`) is what decides whether a chain is intact; the console only
 //!   needs a number, and refusing to start a session because one line is torn would make an
 //!   audit problem into an outage.
 //!
@@ -22,7 +22,7 @@
 //! session the ledger typically lives on a volume that disappears with the session; a
 //! deployment that wants the spend quota to mean anything must ship each Pod's ledger to one
 //! file (see `docs/multi-user.md`). The count also depends on the gateway recording
-//! `ORBIT_LEDGER_OWNER`, which the launcher passes and the gateway's ledger writer must copy
+//! `LIMES_LEDGER_OWNER`, which the launcher passes and the gateway's ledger writer must copy
 //! into the line. When those two pieces are missing, the quota reads 0 and enforces nothing —
 //! documented, not hidden.
 
@@ -56,7 +56,7 @@ pub fn sum_spend<'a>(lines: impl Iterator<Item = &'a str>, owner: &str) -> f64 {
         if let Some(cost) = record.get("cost_usd").and_then(serde_json::Value::as_f64) {
             // A negative cost is a provider correction; clamp it to zero rather than letting
             // one bad line buy a user unlimited quota. A `null` cost (the provider did not
-            // price the call) is skipped, as `orbitd-audit summary` does.
+            // price the call) is skipped, as `limes-audit summary` does.
             total += cost.max(0.0);
         }
     }
@@ -112,7 +112,7 @@ mod tests {
         // capability only the launcher, the audit and retention modules hold — see
         // tests/security.rs), so it uses a unique file name instead.
         let missing = std::env::temp_dir()
-            .join(format!("orbit-console-spend-{}", std::process::id()))
+            .join(format!("limes-console-spend-{}", std::process::id()))
             .join(format!("usage-{}.jsonl", super::now_stamp()));
         assert_eq!(spend_usd_for_owner(&missing, "alice").unwrap(), 0.0);
         // A directory where the file should be is an I/O error, not "no spend".

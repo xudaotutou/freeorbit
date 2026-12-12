@@ -1,6 +1,6 @@
 //! One spend ceiling for a whole session tree, not one per process.
 //!
-//! `ORBIT_MAX_COST` used to be enforced against each `HostState`'s own counter, and every
+//! `LIMES_MAX_COST` used to be enforced against each `HostState`'s own counter, and every
 //! sub-agent gets its own `HostState`. So a root that had spent half its budget could spawn
 //! four children and each of them could spend the whole ceiling again: the number the
 //! operator set was a per-agent limit wearing the name of a session limit.
@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 /// A spend ceiling in micro-dollars shared by every session in one tree.
 ///
-/// `limit_micros == 0` means unlimited, exactly as `ORBIT_MAX_COST` does.
+/// `limit_micros == 0` means unlimited, exactly as `LIMES_MAX_COST` does.
 #[derive(Debug)]
 pub struct TreeBudget {
     limit_micros: u64,

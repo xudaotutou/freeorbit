@@ -4,22 +4,22 @@
 # The transcript is the model's memory (it may rewrite it) and `meta.json` is the outcome.
 # Neither answers "which commands ran on this machine?". Every command the host starts appends
 # one line to `<session>/exec.jsonl` in the gateway ledger's format, so the independent verifier
-# (`orbitd-audit verify`) checks it with the same code and the same meaning.
+# (`limes-audit verify`) checks it with the same code and the same meaning.
 #
 # What is asserted here:
 #   - one line per command, with the shell, the exit code and the time it took;
 #   - a command that `stop_on` cut short is marked as such instead of looking like a failure;
 #   - a background task's spawn is recorded (the task's own log has the outcome);
 #   - the chain is continuous, continues across a resumed session, and breaks where tampered;
-#   - ORBIT_EXEC_LOG moves it, ORBIT_EPHEMERAL does not affect it;
+#   - LIMES_EXEC_LOG moves it, LIMES_EPHEMERAL does not affect it;
 #   - the record is in the timeline a person reads.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
-AUDIT=${AUDIT:-$ROOT/audit/target/release/orbitd-audit}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
+AUDIT=${AUDIT:-$ROOT/audit/target/release/limes-audit}
 TMP=$(mktemp -d)
 trap cleanup EXIT
 
@@ -35,9 +35,9 @@ cleanup() {
   return 0
 }
 
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
-[ -x "$AUDIT" ] || { echo "orbitd-audit missing: $AUDIT (run make audit)" >&2; exit 1; }
+[ -x "$AUDIT" ] || { echo "limes-audit missing: $AUDIT (run make audit)" >&2; exit 1; }
 
 # --- one session that runs four things ---------------------------------------------------
 cat > "$TMP/mock.txt" <<'MOCK'
@@ -49,9 +49,9 @@ MOCK
 
 run_session() { # session id, extra env assignments...
   session=$1; shift
-  ( cd "$TMP" && env ORBIT_MOCK="$TMP/mock.txt" ORBIT_HOME="$TMP/state" \
-      ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_WORKDIR="$TMP" "$@" \
-      "$ORBITD" run --session "$session" "run three" > "$TMP/out.$session" 2> "$TMP/err.$session" )
+  ( cd "$TMP" && env LIMES_MOCK="$TMP/mock.txt" LIMES_HOME="$TMP/state" \
+      LIMES_AGENT_COMPONENT="$AGENT" LIMES_WORKDIR="$TMP" "$@" \
+      "$LIMES_BIN" run --session "$session" "run three" > "$TMP/out.$session" 2> "$TMP/err.$session" )
 }
 
 run_session s1
@@ -72,7 +72,7 @@ check "the second line links to the first" \
 
 # --- the independent verifier reads it unchanged -----------------------------------------
 rc=0; "$AUDIT" verify "$REC" > "$TMP/verify.out" 2>&1 || rc=$?
-check "orbitd-audit verifies the exec chain" "0" "$rc"
+check "limes-audit verifies the exec chain" "0" "$rc"
 contains "the verifier reports the chain intact" "$(cat "$TMP/verify.out")" "chain: OK"
 
 # --- tampering is caught where it happened -----------------------------------------------
@@ -99,20 +99,20 @@ rc=0; "$AUDIT" verify "$REC" > "$TMP/resumed.out" 2>&1 || rc=$?
 check "the resumed chain verifies as one" "0" "$rc"
 check "the sequence kept counting" "4" "$(sed -n 4p "$REC" | jq -r '.seq')"
 
-# --- ORBIT_EXEC_LOG moves it, and the override is honoured -------------------------------
-run_session s2 ORBIT_EXEC_LOG=/tmp/orbit-exec-override-$$.jsonl
-check "ORBIT_EXEC_LOG puts the record where it says" "3" \
-  "$(wc -l < "/tmp/orbit-exec-override-$$.jsonl" | tr -d ' ')"
+# --- LIMES_EXEC_LOG moves it, and the override is honoured -------------------------------
+run_session s2 LIMES_EXEC_LOG=/tmp/limes-exec-override-$$.jsonl
+check "LIMES_EXEC_LOG puts the record where it says" "3" \
+  "$(wc -l < "/tmp/limes-exec-override-$$.jsonl" | tr -d ' ')"
 if [ -e "$TMP/state/sessions/s2/exec.jsonl" ]; then
   bad "the default file was written despite the override"
 else
   ok "the default file is not written when the override is set"
 fi
-rm -f "/tmp/orbit-exec-override-$$.jsonl"
+rm -f "/tmp/limes-exec-override-$$.jsonl"
 
 # --- a record that could not be written does not stop the session ------------------------
 mkdir -p "$TMP/blocked" && : > "$TMP/blocked/not-a-dir"
-run_session s3 ORBIT_EXEC_LOG="$TMP/blocked/not-a-dir/exec.jsonl"
+run_session s3 LIMES_EXEC_LOG="$TMP/blocked/not-a-dir/exec.jsonl"
 check "an unwritable record does not fail the session" "ran three commands" "$(cat "$TMP/out.s3")"
 contains "the failure is reported on stderr" "$(cat "$TMP/err.s3")" "could not append to the exec record"
 

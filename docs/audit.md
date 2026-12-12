@@ -29,7 +29,7 @@ One forwarded model call is one JSON line, appended with `O_APPEND`. A real one:
 {"ts":1796971265,"model":"model-a","input_tokens":120,"output_tokens":30,"cached_tokens":7,"cost_usd":null,"status":200,"duration_ms":2,"prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"50103c2fbbda5bbc18814b2e026433641c2c98aaf8fd62e4ffac2fc66b850a30"}
 ```
 
-The same call with `ORBIT_LEDGER_OWNER=alice` — the only difference is one optional field:
+The same call with `LIMES_LEDGER_OWNER=alice` — the only difference is one optional field:
 
 ```json
 {"ts":1796971265,"model":"model-a","owner":"alice","input_tokens":120,"output_tokens":30,"cached_tokens":7,"cost_usd":null,"status":200,"duration_ms":2,"prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"…"}
@@ -39,7 +39,7 @@ The same call with `ORBIT_LEDGER_OWNER=alice` — the only difference is one opt
   `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd`, `status`, `duration_ms`, an
   optional `error`, then `prev`, then `hash`. A line with the same values in another order is a
   different line.
-- `owner` is present only when the gateway's `ORBIT_LEDGER_OWNER` is non-empty, and lives
+- `owner` is present only when the gateway's `LIMES_LEDGER_OWNER` is non-empty, and lives
   between `model` and `input_tokens`. When it is absent the line is byte-for-byte the old
   format, so a ledger written before this field existed still verifies (and this verifier
   accepts both shapes; see "Owner attribution" below).
@@ -69,7 +69,7 @@ as a broken chain instead of as two programs agreeing on the same mistake.
 
 The ledger's basic question is "what did this session spend". The per-user question —
 "what did *Alice* spend" — needs one more dimension, and the gateway has exactly one fact to
-give it: the environment variable `ORBIT_LEDGER_OWNER`.
+give it: the environment variable `LIMES_LEDGER_OWNER`.
 
 - **The gateway copies it into every line** (successes and failures alike, and MCP
   tool-call lines too), as the optional `owner` field between `model` and `input_tokens`.
@@ -80,24 +80,24 @@ give it: the environment variable `ORBIT_LEDGER_OWNER`.
   like any other byte change. `prev`/`hash` computation, position and the genesis constant are
   untouched.
 - **It is attribution, not authentication.** The gateway has no idea who set the variable. A
-  gateway started with `ORBIT_LEDGER_OWNER=bob` writes `bob` for every call it forwards; a
+  gateway started with `LIMES_LEDGER_OWNER=bob` writes `bob` for every call it forwards; a
   modified gateway can write any name on any line. The chain proves the label was not edited
   after the fact — it does **not** prove the label was true when written. Treat `owner` as
   "what the deployment claimed", which is exactly what a quota is enforced against, and put
   real authentication (console tokens, session ids) in front of the process that sets it.
   A deployment that gives each session its own gateway process with
-  `ORBIT_LEDGER_OWNER=<user>` gets an attributable per-user ledger; one that lets callers set
+  `LIMES_LEDGER_OWNER=<user>` gets an attributable per-user ledger; one that lets callers set
   the variable themselves gets decoration.
 - Deployment constraint unchanged: **one writer per ledger file**. Owner attribution is a
   field, not a second writer; a shared ledger still needs a single gateway process.
 
 The auditor groups by that field:
 
-- `orbitd-audit summary` prints a `by owner` section after `by model` (and `by_owner` in
+- `limes-audit summary` prints a `by owner` section after `by model` (and `by_owner` in
   `--json`). Lines with no owner — an old ledger, or a gateway started without the variable —
   are grouped under the reserved name **`unowned`**, visibly apart from any real owner.
   `summary --by-owner` is accepted as an explicit spelling of the same view.
-- `orbitd-audit spend --owner <name>` totals one owner: the sum of the `cost_usd` values the
+- `limes-audit spend --owner <name>` totals one owner: the sum of the `cost_usd` values the
   provider reported, how many of that owner's calls reported no cost at all (so `$0` from a
   provider that prices nothing is never mistaken for "free"), the call count and the tokens.
   An owner with no lines is a zero total and exit 0, not an error.
@@ -127,7 +127,7 @@ because the line simply does not exist (see "does not prove completeness"). A de
 the record is the point can ask for the opposite:
 
 ```sh
-ORBIT_AUDIT_STRICT=1   # refuse a call whose ledger line could not be written (HTTP 500)
+LIMES_AUDIT_STRICT=1   # refuse a call whose ledger line could not be written (HTTP 500)
 ```
 
 Strict mode answers `500` with the reason instead of the provider's reply. The provider was
@@ -141,7 +141,7 @@ The ledger answers "how much was spent". It does not answer "what did it do on m
 the transcript is the model's own memory (it may rewrite it), and `meta.json` records the
 outcome, not the commands. So the host also keeps its own record.
 
-Every command the host starts appends one line to `<session>/exec.jsonl` (`ORBIT_EXEC_LOG`
+Every command the host starts appends one line to `<session>/exec.jsonl` (`LIMES_EXEC_LOG`
 moves it):
 
 ```json
@@ -155,17 +155,17 @@ moves it):
 - Sub-agents write their own `<session>/agents/<name>/exec.jsonl`; the timeline a person reads
   merges them (prefixed `[agent-N]`), sorted by the record's own timestamp.
 - The format is the ledger's: `prev`/`hash` at the end of each line, SHA-256 over the line's
-  bytes. So the same tool checks it — `orbitd-audit verify <session>/exec.jsonl` works
+  bytes. So the same tool checks it — `limes-audit verify <session>/exec.jsonl` works
   unchanged, and reports a rewritten command at the line it happened.
 
 ```sh
-orbitd-audit verify "$ORBIT_HOME/sessions/<id>/exec.jsonl"
-orbitd-audit verify "$ORBIT_HOME/sessions/<id>/agents/agent-1/exec.jsonl"
+limes-audit verify "$LIMES_HOME/sessions/<id>/exec.jsonl"
+limes-audit verify "$LIMES_HOME/sessions/<id>/agents/agent-1/exec.jsonl"
 ```
 
 **What it proves, and what it does not.** The transcript is what the model says happened; this
 is what the host saw happen, written by the host as the command ran, and it is what the
-console (and `orbitd watch`) show. The chain makes an edit visible: changing a command,
+console (and `limes watch`) show. The chain makes an edit visible: changing a command,
 removing a line or reordering them breaks at that line.
 
 It is **not** proof against a hostile model. The host and the model's commands share one
@@ -182,7 +182,7 @@ Given a ledger file and its genesis:
 
 1. **The lines are the ones that were written, in the order they were written.** Changing any
    byte of any line, deleting a line, inserting one, or swapping two lines breaks the link at
-   the first affected line. `orbitd-audit verify` names that line and prints the expected and
+   the first affected line. `limes-audit verify` names that line and prints the expected and
    actual hash.
 2. **The file as a whole was appended to, not rewritten from the middle.** A chain cannot be
    edited in place and remain valid: to change line *k* you must recompute every hash from
@@ -197,7 +197,7 @@ The chain is a powerful property and a narrow one. It does **not** prove:
 - **Completeness.** A gateway that never logs a call produces a perfectly valid chain. The
   chain proves the ledger was not edited afterwards; it says nothing about whether every call
   reached the ledger, whether the gateway crashed between the provider's response and the
-  append, or whether the deployment's `ORBIT_AUDIT_FILE` ever pointed here.
+  append, or whether the deployment's `LIMES_AUDIT_FILE` ever pointed here.
 - **Attribution.** The optional `owner` field records the label the gateway was configured
   with — which is only as trustworthy as that process's configuration, because nothing in the
   line proves who set the environment variable. The chain proves the label was not edited
@@ -214,7 +214,7 @@ The chain is a powerful property and a narrow one. It does **not** prove:
 
 ## The seal
 
-`orbitd-audit seal <usage.jsonl> --key-file <key>` writes `<usage.jsonl>.seal`:
+`limes-audit seal <usage.jsonl> --key-file <key>` writes `<usage.jsonl>.seal`:
 
 ```json
 {
@@ -238,7 +238,7 @@ The chain is a powerful property and a narrow one. It does **not** prove:
   anything happened.
 - The seal does **not** protect the key, and a leaked key makes every seal forgeable. Key
   custody is the operator's problem; the format does not pretend otherwise.
-- The gateway refuses nothing about keys because it has none. `orbitd-audit verify --seal`
+- The gateway refuses nothing about keys because it has none. `limes-audit verify --seal`
   requires `--key-file`; a seal checked without its key would be theatre.
 - Sealing is refused on a ledger whose chain does not verify: a seal over a known-broken file
   would bless the break.
@@ -252,12 +252,12 @@ error. `verify` uses the same codes.
 ## Commands
 
 ```
-orbitd-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
-orbitd-audit hashchain check <usage.jsonl> [--json]     # chain only, no seal options
-orbitd-audit summary <usage.jsonl> [--json] [--by-owner] [--allow-broken]
-orbitd-audit spend <usage.jsonl> --owner <name> [--json] [--allow-broken]
-orbitd-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>] [--allow-broken]
-orbitd-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
+limes-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
+limes-audit hashchain check <usage.jsonl> [--json]     # chain only, no seal options
+limes-audit summary <usage.jsonl> [--json] [--by-owner] [--allow-broken]
+limes-audit spend <usage.jsonl> --owner <name> [--json] [--allow-broken]
+limes-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>] [--allow-broken]
+limes-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
 ```
 
 Exit codes are the scripting interface:
@@ -310,7 +310,7 @@ with no lines is `$0.000000` and exit 0. The reserved name `unowned` totals the 
 owner.
 
 ```
-$ orbitd-audit spend /audit/usage.jsonl --owner alice
+$ limes-audit spend /audit/usage.jsonl --owner alice
 usage ledger: /audit/usage.jsonl
 owner: alice
 calls: 3
@@ -333,10 +333,10 @@ not the key.
 
 - **One writer per ledger file.** The chain head is process-local precisely so an append is
   deterministic. Two gateways appending to the same path would fork the chain and `verify`
-  would (correctly) report a break. Deployments give each session its own `ORBIT_AUDIT_FILE`,
+  would (correctly) report a break. Deployments give each session its own `LIMES_AUDIT_FILE`,
   which is what the shipped manifests do.
 - **Multi-user attribution:** give each user's gateway/session its own
-  `ORBIT_LEDGER_OWNER=<user>` (and, as above, its own ledger file). `summary` then shows one
+  `LIMES_LEDGER_OWNER=<user>` (and, as above, its own ledger file). `summary` then shows one
   `by owner` row per user and `spend --owner` totals one of them. This is the ledger's side of
   a per-user quota; enforcement needs the console/session side to agree on the same name. A
   ledger from a single no-owner gateway remains valid and groups under `unowned`.
@@ -365,7 +365,7 @@ make audit-musl        # static x86_64-unknown-linux-musl build
 make gateway-ledger-test   # tests/gateway_ledger_tests.sh (the writer's field-level contract)
 ```
 
-`tests/audit_tests.sh` drives a real `orbit-llm-gateway` against the scripted mock provider and
+`tests/audit_tests.sh` drives a real `limes-llm-gateway` against the scripted mock provider and
 pins the end-to-end story: three calls verify; one changed number is reported on its line; a
 deleted line breaks the join; a restarted gateway continues the chain; summary numbers match a
 hand calculation; the CSV header and row count are stable; a sealed file that gains a byte, is

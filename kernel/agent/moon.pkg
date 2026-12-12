@@ -1,4 +1,4 @@
 import {
-  "freeorbit/kernel/loop" @loop,
-  "freeorbit/kernel/async-core" @async-core,
+  "limes/kernel/loop" @loop,
+  "limes/kernel/async-core" @async-core,
 }

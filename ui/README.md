@@ -1,4 +1,4 @@
-# FreeOrbit console UI
+# Limes console UI
 
 The browser front end of the console control plane: a session list (with start and delete),
 a live timeline, a message box and a stop button, compiled from MoonBit with
@@ -27,7 +27,7 @@ to the token form with *"invalid or expired token"* instead of retrying or white
 
 Starting and deleting are the two actions that can be refused by policy, and each refusal is
 shown in the console's own words rather than as a generic HTTP error: a `501` means the
-deployment is read-only (`ORBIT_LAUNCHER=none`; the New form stays open so the task can be
+deployment is read-only (`LIMES_LAUNCHER=none`; the New form stays open so the task can be
 edited and retried elsewhere), while `400`/`403`/`409`/`404` show the server's `{"error":…}`
 sentence. Deleting asks first: the Delete button turns into *"Confirm delete?"* and only a
 second click within 3 s sends the request (a repaint, not `window.confirm`).
@@ -37,7 +37,7 @@ second click within 3 s sends the request (a repaint, not `window.confirm`).
 `/api/*` is deny-by-default, while the page shell is public. The page therefore asks for the
 token once:
 
-- the token is read from `sessionStorage["orbitToken"]` on load;
+- the token is read from `sessionStorage["limesToken"]` on load;
 - if it is absent, the page shows a password field and a **Connect** button;
 - submitting stores it in `sessionStorage` and loads the data.
 
@@ -68,20 +68,20 @@ git-ignored.
 
 ```sh
 # from the repository root
-export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"
-export ORBIT_HOME="$PWD/.orbit"          # where session directories live
-export ORBIT_UI_DIST="$PWD/ui/dist"
-export ORBIT_CONSOLE_LISTEN=127.0.0.1:18991
+export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
+export LIMES_HOME="$PWD/.limes"          # where session directories live
+export LIMES_UI_DIST="$PWD/ui/dist"
+export LIMES_CONSOLE_LISTEN=127.0.0.1:18991
 cargo run --release --manifest-path console/Cargo.toml
-# orbitd-console listening on http://127.0.0.1:18991
+# limes-console listening on http://127.0.0.1:18991
 ```
 
 Open <http://127.0.0.1:18991/>, paste the token, press Connect. A session appears once
-`$ORBIT_HOME/sessions/<id>/meta.json` exists (the host writes it); its timeline is the
+`$LIMES_HOME/sessions/<id>/meta.json` exists (the host writes it); its timeline is the
 session's `transcript.json` plus its task ledger. The console's own README has the full
 environment and security model.
 
-If the token is lost, restarting the console with a new `ORBIT_CONSOLE_TOKEN` is enough — the
+If the token is lost, restarting the console with a new `LIMES_CONSOLE_TOKEN` is enough — the
 page notices the 401, drops the old token and asks again.
 
 ## Test

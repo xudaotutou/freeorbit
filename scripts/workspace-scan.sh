@@ -33,7 +33,7 @@ report() { # path, kind, advice
 # Fast, portable prune: dependency outputs and VCS internals are not where a secret lives.
 files=$(find "$DIR" \
   \( -name node_modules -o -name target -o -name _build -o -name dist \
-     -o -name .git -o -name .mooncakes -o -name .orbit -o -name vendor \) -prune -o \
+     -o -name .git -o -name .mooncakes -o -name .limes -o -name vendor \) -prune -o \
   -type f -print 2>/dev/null || true)
 
 while IFS= read -r path; do

@@ -484,7 +484,7 @@ fn stop_touches_the_stop_file_and_nothing_else() {
 fn malformed_session_ids_are_refused() {
     let fixture = Fixture::new("ids-bad");
     fixture.write_session("demo", "");
-    // A directory outside `sessions/` (but inside `$ORBIT_HOME`), reachable only by
+    // A directory outside `sessions/` (but inside `$LIMES_HOME`), reachable only by
     // traversal, holding a sentinel: if a request ever escapes the root, this text shows up
     // in the response.
     let evil = fixture.home().join("outside").join("evil");

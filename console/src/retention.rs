@@ -1,16 +1,16 @@
 //! Retention: prune disposable **workspace copies**, never session records.
 //!
-//! `orbitd run --ephemeral` copies a project into `$ORBIT_HOME/ephemeral/<session>/` (the
+//! `limes run --ephemeral` copies a project into `$LIMES_HOME/ephemeral/<session>/` (the
 //! host's `workspace.rs` writes `work/` and, with `--apply`, `workspace.diff`). Those copies
-//! are seeds, not evidence: they are the one thing under `$ORBIT_HOME` that is safe to throw
+//! are seeds, not evidence: they are the one thing under `$LIMES_HOME` that is safe to throw
 //! away, and they are exactly what fills a long-lived volume.
 //!
 //! This module removes an `ephemeral/<session>` entry once nothing inside it has been touched
-//! for `ORBIT_RETENTION_DAYS`. Two rules make that safe:
+//! for `LIMES_RETENTION_DAYS`. Two rules make that safe:
 //!
 //! 1. **Only `ephemeral/` is in scope.** `sessions/` holds the record — transcript, meta,
 //!    logs, the launch record's evidence — and is never read, changed or removed here. The
-//!    prune code builds every path below `$ORBIT_HOME/ephemeral` and refuses to leave it.
+//!    prune code builds every path below `$LIMES_HOME/ephemeral` and refuses to leave it.
 //! 2. **Age is the newest modification under the entry, not the directory's own mtime.** A
 //!    workspace is written through nested directories, so the top-level mtime of
 //!    `ephemeral/<session>` is not "last activity"; taking the maximum over the tree is. A
@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-/// The directory under `$ORBIT_HOME` holding disposable workspaces.
+/// The directory under `$LIMES_HOME` holding disposable workspaces.
 pub const EPHEMERAL_DIR: &str = "ephemeral";
 
 /// How much retention work one sweep would do, and (for the endpoint) what it found.
@@ -38,7 +38,7 @@ pub const EPHEMERAL_DIR: &str = "ephemeral";
 pub struct PruneCandidate {
     /// The session id (the entry's name under `ephemeral/`).
     pub session: String,
-    /// The path relative to `$ORBIT_HOME`, which is always `ephemeral/<session>`.
+    /// The path relative to `$LIMES_HOME`, which is always `ephemeral/<session>`.
     pub path: String,
     /// Unix seconds of the newest modification found under the entry.
     pub last_modified: u64,
@@ -256,7 +256,7 @@ mod tests {
 
     fn fixture(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "orbit-console-retention-{}-{tag}-{}",
+            "limes-console-retention-{}-{tag}-{}",
             std::process::id(),
             now_seconds()
         ));

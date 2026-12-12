@@ -1,4 +1,4 @@
-# FreeOrbit on Kubernetes: one session = one Pod with two containers.
+# Limes on Kubernetes: one session = one Pod with two containers.
 #
 #   gateway  holds the provider key and forwards model calls
 #   agent    runs the model loop and the model's `bash -lc` commands
@@ -13,26 +13,26 @@
 # docs/deploy.md.
 #
 # On Kubernetes:
-#   kubectl create secret generic freeorbit-credentials --from-literal=api-key="$ORBIT_API_KEY"
+#   kubectl create secret generic limes-credentials --from-literal=api-key="$LIMES_API_KEY"
 #   kubectl apply -f deploy/kubernetes.yaml
-#   kubectl logs -f freeorbit-session -c agent
+#   kubectl logs -f limes-session -c agent
 #
 # Without a cluster, with podman (there is no kubectl, so the key comes from deploy/secret.yaml):
-#   sed "s|REPLACE_ME|$ORBIT_API_KEY|" deploy/secret.yaml > /tmp/orbit-secret.yaml
-#   podman secret create freeorbit-credentials /tmp/orbit-secret.yaml
-#   rm -f /tmp/orbit-secret.yaml
+#   sed "s|REPLACE_ME|$LIMES_API_KEY|" deploy/secret.yaml > /tmp/limes-secret.yaml
+#   podman secret create limes-credentials /tmp/limes-secret.yaml
+#   rm -f /tmp/limes-secret.yaml
 #   podman play kube deploy/kubernetes.yaml
-#   podman logs -f freeorbit-session-agent
+#   podman logs -f limes-session-agent
 #
 # The image must be reachable: push it to a registry, or with kind load it locally
-# (`kind load docker-image freeorbit:dev`); `podman play kube` uses the local image directly.
+# (`kind load docker-image limes:dev`); `podman play kube` uses the local image directly.
 ---
 apiVersion: v1
 kind: Pod
 metadata:
-  name: freeorbit-session
+  name: limes-session
   labels:
-    app: freeorbit
+    app: limes
 spec:
   restartPolicy: Never
   # No API credential is needed inside the session, and the default token would be a
@@ -49,41 +49,41 @@ spec:
       type: RuntimeDefault
   containers:
     - name: gateway
-      # `make image` builds freeorbit:dev; push it under your own tag instead.
-      image: freeorbit:dev
+      # `make image` builds limes:dev; push it under your own tag instead.
+      image: limes:dev
       imagePullPolicy: IfNotPresent
-      command: ["/usr/local/bin/orbit-llm-gateway"]
+      command: ["/usr/local/bin/limes-llm-gateway"]
       env:
-        - name: ORBIT_API_KEY
+        - name: LIMES_API_KEY
           valueFrom:
             secretKeyRef:
-              name: freeorbit-credentials
+              name: limes-credentials
               key: api-key
-        - name: ORBIT_API_BASE
+        - name: LIMES_API_BASE
           value: "https://api.openai.com/v1"
-        - name: ORBIT_API_STYLE
+        - name: LIMES_API_STYLE
           value: "openai"
-        - name: ORBIT_GATEWAY_LISTEN
+        - name: LIMES_GATEWAY_LISTEN
           value: "127.0.0.1:18990"
         # The agent writes this file when the session ends, and the gateway leaves with it:
         # without that handshake a one-shot Pod would never reach Succeeded.
-        - name: ORBIT_GATEWAY_EXIT_FILE
+        - name: LIMES_GATEWAY_EXIT_FILE
           value: "/session/agent.done"
         # The authoritative usage ledger. Written here, on a volume the agent's container
         # never mounts, so what a session spent is the gateway's record, not its own.
-        - name: ORBIT_AUDIT_FILE
+        - name: LIMES_AUDIT_FILE
           value: "/audit/usage.jsonl"
         # External tools (MCP Phase 1). The catalog's server names (github -> GITHUB) key
         # these variables; the credential lives in this container only, exactly like the
         # provider key above. Mount the secret file and use *_KEY_FILE where you can.
-        # - name: ORBIT_MCP_GITHUB_URL
+        # - name: LIMES_MCP_GITHUB_URL
         #   value: "https://api.githubcopilot.com/mcp/"
-        # - name: ORBIT_MCP_GITHUB_KEY
+        # - name: LIMES_MCP_GITHUB_KEY
         #   valueFrom:
         #     secretKeyRef:
-        #       name: freeorbit-mcp-credentials
+        #       name: limes-mcp-credentials
         #       key: github
-        # - name: ORBIT_MCP_GITHUB_AUTH_HEADER   # default "authorization"
+        # - name: LIMES_MCP_GITHUB_AUTH_HEADER   # default "authorization"
         #   value: "authorization"
       securityContext:
         allowPrivilegeEscalation: false
@@ -99,51 +99,51 @@ spec:
         - { name: audit, mountPath: /audit }
 
     - name: agent
-      image: freeorbit:dev
+      image: limes:dev
       imagePullPolicy: IfNotPresent
-      # The image entrypoint waits for the gateway, then execs orbitd with these arguments.
+      # The image entrypoint waits for the gateway, then execs limes with these arguments.
       # Edit the task text here; everything else is environment.
       args: ["run", "inspect this repository and write a short report to REPORT.md"]
       env:
-        - name: ORBIT_LLM_PROXY
+        - name: LIMES_LLM_PROXY
           value: "1"
-        - name: ORBIT_API_BASE
+        - name: LIMES_API_BASE
           value: "http://127.0.0.1:18990/v1"
-        - name: ORBIT_API_STYLE
+        - name: LIMES_API_STYLE
           value: "openai"
-        - name: ORBIT_MODEL
+        - name: LIMES_MODEL
           value: "gpt-4o-mini"
         # Session state, separate from the workspace: losing /work keeps the record. The
         # record is the host's word; a model that edits it is visible in the chain, not
         # prevented (docs/limitations.md).
-        - name: ORBIT_HOME
+        - name: LIMES_HOME
           value: "/state"
-        - name: ORBIT_WORKDIR
+        - name: LIMES_WORKDIR
           value: "/work"
         # A read-only catalog of SKILL.md files. Populate it from a ConfigMap (small text
         # skills) or a PVC; empty means the run simply has no catalog.
-        - name: ORBIT_SKILLS
+        - name: LIMES_SKILLS
           value: "/skills"
         # Turn the workspace into a copy: the session works in /state/ephemeral/<id>/work and
         # returns a diff, so the seed below can be mounted read-only. Uncomment both this and
         # the `readOnly: true` on the workspace mount for the physical guarantee.
-        # - name: ORBIT_EPHEMERAL
+        # - name: LIMES_EPHEMERAL
         #   value: "1"
         # The human's side, mounted read-only below: a session may read what a person said
         # and must not be able to write it.
-        - name: ORBIT_HUMAN_DIR
+        - name: LIMES_HUMAN_DIR
           value: "/human"
         # External tools (MCP Phase 1): a read-only catalog mounted below. It names the
         # servers and tools; the credentials for them live in the gateway, so a model
         # command that calls a tool never possesses the key that authenticates it.
-        - name: ORBIT_MCP_CATALOG
+        - name: LIMES_MCP_CATALOG
           value: "/mcp/catalog.json"
         # Ceilings. Delete a line to leave that knob open.
-        - { name: ORBIT_MAX_TURNS, value: "60" }
-        - { name: ORBIT_MAX_COST, value: "2000000" }   # micro-dollars: $2
-        - { name: ORBIT_PRICE_IN, value: "0.15" }
-        - { name: ORBIT_PRICE_OUT, value: "0.60" }
-        - { name: ORBIT_DONE_FILE, value: "/session/agent.done" }
+        - { name: LIMES_MAX_TURNS, value: "60" }
+        - { name: LIMES_MAX_COST, value: "2000000" }   # micro-dollars: $2
+        - { name: LIMES_PRICE_IN, value: "0.15" }
+        - { name: LIMES_PRICE_OUT, value: "0.60" }
+        - { name: LIMES_DONE_FILE, value: "/session/agent.done" }
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -153,7 +153,7 @@ spec:
         requests: { cpu: "250m", memory: "256Mi" }
         limits: { cpu: "2", memory: "2Gi" }
       volumeMounts:
-        # Add `, readOnly: true` with ORBIT_EPHEMERAL above: the copy is what a session writes.
+        # Add `, readOnly: true` with LIMES_EPHEMERAL above: the copy is what a session writes.
         - { name: workspace, mountPath: /work }
         - { name: state, mountPath: /state }
         - { name: tmp, mountPath: /tmp }
@@ -170,7 +170,7 @@ spec:
     # The session's own record, on a volume of its own so losing the workspace does not
     # lose it. The session shares the uid, so the chain shows an edit; it does not prevent
     # one. emptyDir is deliberate: a session is one Pod, so its record needs no life
-    # beyond it, and moving a session to another node is `orbitd ship` / `orbitd adopt`
+    # beyond it, and moving a session to another node is `limes ship` / `limes adopt`
     # (a verified bundle), not a shared filesystem. Swap in a PVC instead only if records
     # must outlive the Pod on this cluster.
     - name: state

@@ -12,7 +12,7 @@
 #   7. a seal notices a change the chain cannot (an appended newline, truncation) and a wrong
 #      key; sealing a broken chain is refused;
 #   8. exit codes: 0 intact, 1 broken, 2 usage/IO error;
-#   9. owner attribution: ORBIT_LEDGER_OWNER writes an `owner` field without breaking the chain,
+#   9. owner attribution: LIMES_LEDGER_OWNER writes an `owner` field without breaking the chain,
 #      summary groups by owner (`unowned` for lines without one), spend totals one owner, and
 #      the CSV owner column is stable. Attribution, not authentication.
 #
@@ -21,8 +21,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-GATEWAY=${GATEWAY:-$ROOT/gateway/orbit-llm-gateway}
-AUDIT=${AUDIT:-$ROOT/audit/target/release/orbitd-audit}
+GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
+AUDIT=${AUDIT:-$ROOT/audit/target/release/limes-audit}
 MOCK=$ROOT/tests/mock_llm.py
 TMP=$(mktemp -d)
 
@@ -118,9 +118,9 @@ start_mock() { # port, replies
 # start_gateway <listen-port> <audit-file> <mock-port> [extra env assignments...]
 start_gateway() {
   listen=$1; ledger=$2; mock_port=$3; shift 3
-  (cd "$TMP" && exec env ORBIT_GATEWAY_LISTEN="127.0.0.1:$listen" \
-    ORBIT_API_BASE="http://127.0.0.1:$mock_port/v1" ORBIT_API_KEY=sk-test-secret \
-    ORBIT_AUDIT_FILE="$ledger" "$@" "$GATEWAY") \
+  (cd "$TMP" && exec env LIMES_GATEWAY_LISTEN="127.0.0.1:$listen" \
+    LIMES_API_BASE="http://127.0.0.1:$mock_port/v1" LIMES_API_KEY=sk-test-secret \
+    LIMES_AUDIT_FILE="$ledger" "$@" "$GATEWAY") \
     > "$TMP/gw.$listen.out" 2> "$TMP/gw.$listen.err" &
   track $!
   echo $! > "$TMP/gw.$listen.pid"
@@ -388,7 +388,7 @@ run_rc badformat_rc "$AUDIT" export "$LEDGER" --format yaml
 check "an unknown export format is a usage error (2)" "2" "$badformat_rc"
 
 # ---- owner attribution: the `owner` field, by-owner summary and spend --------------------
-# The gateway copies ORBIT_LEDGER_OWNER into every line as an `owner` field between `model`
+# The gateway copies LIMES_LEDGER_OWNER into every line as an `owner` field between `model`
 # and `input_tokens`. Two instances with different owners write two separate, independently
 # valid chains. This is attribution, not authentication: the label is only as trustworthy as
 # the gateway's own environment.
@@ -400,10 +400,10 @@ MOCK
 start_mock "$MOCK_OWNER_PORT" "$TMP/replies-owner.jsonl"
 LEDGER_ALICE=$TMP/owner-alice.jsonl
 LEDGER_BOB=$TMP/owner-bob.jsonl
-start_gateway "$GW_ALICE_PORT" "$LEDGER_ALICE" "$MOCK_OWNER_PORT" ORBIT_LEDGER_OWNER=alice
+start_gateway "$GW_ALICE_PORT" "$LEDGER_ALICE" "$MOCK_OWNER_PORT" LIMES_LEDGER_OWNER=alice
 check "the alice gateway forwards her first call" "200" "$(request "$GW_ALICE_PORT" model-a owner-alice-one)"
 check "the alice gateway forwards her second call" "200" "$(request "$GW_ALICE_PORT" model-a owner-alice-two)"
-start_gateway "$GW_BOB_PORT" "$LEDGER_BOB" "$MOCK_OWNER_PORT" ORBIT_LEDGER_OWNER=bob
+start_gateway "$GW_BOB_PORT" "$LEDGER_BOB" "$MOCK_OWNER_PORT" LIMES_LEDGER_OWNER=bob
 check "the bob gateway forwards his call" "200" "$(request "$GW_BOB_PORT" model-b owner-bob-one)"
 check "the two owners wrote two separate ledgers" "2 1" \
   "$(lines "$LEDGER_ALICE") $(lines "$LEDGER_BOB")"
@@ -548,7 +548,7 @@ PY
 track $!
 wait_port "$PRICED_PORT"
 LEDGER_PRICED=$TMP/owner-alice-priced.jsonl
-start_gateway "$GW_SPEND_PORT" "$LEDGER_PRICED" "$PRICED_PORT" ORBIT_LEDGER_OWNER=alice
+start_gateway "$GW_SPEND_PORT" "$LEDGER_PRICED" "$PRICED_PORT" LIMES_LEDGER_OWNER=alice
 check "the priced owner call is forwarded" "200" \
   "$(request "$GW_SPEND_PORT" model-a owner-alice-priced)"
 run_rc priced_verify_rc "$AUDIT" verify "$LEDGER_PRICED"
@@ -663,7 +663,7 @@ run_rc unknown_rc "$AUDIT" frobnicate
 check "an unknown command is a usage error (2)" "2" "$unknown_rc"
 run_rc help_rc "$AUDIT" --help
 check "--help exits 0" "0" "$help_rc"
-contains "the help text shows the commands" "$out" "orbitd-audit verify"
+contains "the help text shows the commands" "$out" "limes-audit verify"
 
 if [ "$fails" -eq 0 ]; then
   echo "all audit checks passed"

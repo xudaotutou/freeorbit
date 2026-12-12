@@ -5,8 +5,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 SERVER_PID=""
 cleanup() {
@@ -21,7 +21,7 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock endpoint; skipping"; exit 0; }
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 
 start_server() { # port, replies file, [usage]
   python3 "$ROOT/tests/mock_llm.py" "$1" "$2" ${3:-} &
@@ -56,10 +56,10 @@ cat > "$TMP/replies1.jsonl" <<'MOCK'
 MOCK
 work=$TMP/work && mkdir -p "$work"
 start_server "$port" "$TMP/replies1.jsonl" "120,30,0"
-(cd "$work" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-  ORBIT_PRICE_IN=1.0 ORBIT_PRICE_OUT=2.0 \
-  ORBIT_HOME="$work/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session s "work over http" > "$TMP/out1" 2> "$TMP/err1")
+(cd "$work" && LIMES_API_BASE="http://127.0.0.1:$port/v1" LIMES_API_KEY=test-key \
+  LIMES_PRICE_IN=1.0 LIMES_PRICE_OUT=2.0 \
+  LIMES_HOME="$work/.limes" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session s "work over http" > "$TMP/out1" 2> "$TMP/err1")
 stop_server
 check "the loop completes over real HTTP" "finished over real HTTP" "$(cat "$TMP/out1")"
 check "the command the model asked for ran" "over http" "$(cat "$work/net.txt")"
@@ -68,7 +68,7 @@ check "the guest made two model calls over HTTP" "2" "$(wc -l < "$TMP/replies1.j
 check "the second call carried the first turn's result" "yes" \
   "$([ "$(sed -n '2p' "$TMP/replies1.jsonl.requests" | cut -f1)" -gt "$(sed -n '1p' "$TMP/replies1.jsonl.requests" | cut -f1)" ] \
     && echo yes || echo no)"
-check "the transcript the guest persisted has the tool turn" "4" "$(jq 'length' "$work/.orbit/sessions/s/transcript.json")"
+check "the transcript the guest persisted has the tool turn" "4" "$(jq 'length' "$work/.limes/sessions/s/transcript.json")"
 
 # ---- the spend is real: same run, a ceiling below the second turn's cost -------------
 port=18472
@@ -79,10 +79,10 @@ MOCK
 work2=$TMP/work2 && mkdir -p "$work2"
 start_server "$port" "$TMP/replies2.jsonl" "1000,200,0"
 set +e
-(cd "$work2" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-  ORBIT_PRICE_IN=1.0 ORBIT_PRICE_OUT=1.0 ORBIT_MAX_COST=0.001 \
-  ORBIT_HOME="$work2/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" \
-  "$ORBITD" run --session s "spend it" > /dev/null 2> "$TMP/err2")
+(cd "$work2" && LIMES_API_BASE="http://127.0.0.1:$port/v1" LIMES_API_KEY=test-key \
+  LIMES_PRICE_IN=1.0 LIMES_PRICE_OUT=1.0 LIMES_MAX_COST=0.001 \
+  LIMES_HOME="$work2/.limes" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session s "spend it" > /dev/null 2> "$TMP/err2")
 rc=$?
 set -e
 stop_server
@@ -98,9 +98,9 @@ MOCK
 work3=$TMP/work3 && mkdir -p "$work3"
 start_server "$port" "$TMP/replies3.jsonl"
 set +e
-(cd "$work3" && ORBIT_API_BASE="http://127.0.0.1:$port/v1" ORBIT_API_KEY=test-key \
-  ORBIT_HOME="$work3/.orbit" ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_LLM_RETRIES=0 \
-  "$ORBITD" run --session s "fail cleanly" > /dev/null 2> "$TMP/err3")
+(cd "$work3" && LIMES_API_BASE="http://127.0.0.1:$port/v1" LIMES_API_KEY=test-key \
+  LIMES_HOME="$work3/.limes" LIMES_AGENT_COMPONENT="$AGENT" LIMES_LLM_RETRIES=0 \
+  "$LIMES_BIN" run --session s "fail cleanly" > /dev/null 2> "$TMP/err3")
 rc=$?
 set -e
 stop_server

@@ -1,11 +1,11 @@
-# orbit-session
+# limes-session
 
-The shared reader for a FreeOrbit session directory, used by the console API and the host's
-terminal commands `orbitd watch` and `orbitd say` (and available to any future CLI). No UI
+The shared reader for a Limes session directory, used by the console API and the host's
+terminal commands `limes watch` and `limes say` (and available to any future CLI). No UI
 dependency: only `serde_json` and `anyhow`, so the console can read sessions without dragging
 a terminal toolkit in.
 
-A session is a plain directory under `$ORBIT_HOME/sessions/<id>`:
+A session is a plain directory under `$LIMES_HOME/sessions/<id>`:
 
 | path | what it is |
 |---|---|
@@ -18,7 +18,7 @@ A session is a plain directory under `$ORBIT_HOME/sessions/<id>`:
 ## API
 
 ```rust
-use orbit_session::Session;
+use limes_session::Session;
 
 let sessions = Session::list(&home);            // newest first; non-sessions skipped
 let session = Session::open(&dir)?;             // a directory, nothing read yet
@@ -29,13 +29,13 @@ session.send_human("please run the tests")?;    // appends to human/inbox.jsonl
 session.request_stop()?;                        // touches stop
 
 // The same thing addressed from outside a session, which is what the console API and
-// `orbitd say` use: the channel resolution (ORBIT_HUMAN_DIR, else <home>/human/<id>/ for a
+// `limes say` use: the channel resolution (LIMES_HUMAN_DIR, else <home>/human/<id>/ for a
 // launched session, else <session>/human/) lives in one place.
-orbit_session::send_human(&home, "night-1", "use make -j4")?;
+limes_session::send_human(&home, "night-1", "use make -j4")?;
 ```
 
 `TimelineCache` wraps the same timeline with the `(len, mtime)` fingerprint the console and
-`orbitd watch` poll with, so a poller does not re-parse an unchanged transcript.
+`limes watch` poll with, so a poller does not re-parse an unchanged transcript.
 
 ## The two rules
 
@@ -61,5 +61,5 @@ cd session && cargo test
 The demo prints a real session's timeline:
 
 ```bash
-cargo run --example timeline -- /path/to/.orbit/sessions/<id>
+cargo run --example timeline -- /path/to/.limes/sessions/<id>
 ```

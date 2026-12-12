@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 817 shell checks + 215 Rust tests, all offline
+make check   # 819 shell checks + 215 Rust tests, all offline
 ```
 
 The two totals are the only counts published here, and `scripts/check-docs.sh` fails if README
@@ -35,10 +35,10 @@ sections below say what each suite covers, not how many lines it prints.
   cannot nest past the cap, and is stopped when its parent ends. A command with `stop_on`
   stops on the pattern (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion
   when the pattern never appears. The human channel is covered here too: a command no longer
-  sees `$ORBIT_INBOX`, writing through it fails, a decoy path exported by the deployment is
+  sees `$LIMES_INBOX`, writing through it fails, a decoy path exported by the deployment is
   not inherited, and a message written to the isolated inbox still reaches the model.
 - **The harness set.** The host suite loads a second component
-  (`ORBIT_HARNESSES`), proves both loops run in one session with the same seven imports,
+  (`LIMES_HARNESSES`), proves both loops run in one session with the same seven imports,
   proves each child's prompt describes the loop it actually runs, that the task ledger records
   which harness ran which subtask, and that a run without the variable offers only its own loop.
   The session records are checked too: the root names `minimal`, each child names its own
@@ -62,17 +62,17 @@ sections below say what each suite covers, not how many lines it prints.
   session ids that try to leave the sessions directory (including one arriving inside a bundle,
   which must be refused *and* must leave the directory it named untouched), an error naming its
   cause rather than only its action, `show` printing a readable time, and the stdout-is-the-
-  summary / stderr-is-progress split with `ORBIT_QUIET=1` silencing the latter,
+  summary / stderr-is-progress split with `LIMES_QUIET=1` silencing the latter,
   `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, `prompt`/`version`
   coming from the component, `sessions --json` being parseable, `doctor` naming where the credential
   lives (and warning when the model can read it), and the component pin: a wrong
-  `ORBIT_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
+  `LIMES_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
   prints the hash.
 - **The HTTP surface**, against a local mock endpoint: request shape, usage decoding, errors.
 - **The model layer**: a 429 is retried and `Retry-After` honoured, a 400 is not
   retried and is classified, a truncated reply becomes a correction instead of a dead run, a
   context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
-  the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
+  the top level with `max_tokens` and reads its blocks/usage, and `limes models` reports the
   endpoint's context windows.
 - **Workspace hygiene**: the scanner catches `.env*`, private keys, `.npmrc`,
   `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
@@ -103,39 +103,43 @@ sections below say what each suite covers, not how many lines it prints.
   the directory name; the prompt names the index exactly once and contains no skill content.
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
-  writes nothing, `ORBIT_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
+  writes nothing, `LIMES_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
   producing ten whole JSON documents with no interleaving.
 - **The disposable workspace**: the copy is what commands see, the source tree is
   byte-identical afterwards, a same-size edit is still detected, `--apply` carries edits and
-  deletions back, `ORBIT_EPHEMERAL=1` does the same as the flag, a missing source refuses to
+  deletions back, `LIMES_EPHEMERAL=1` does the same as the flag, a missing source refuses to
   run rather than editing the wrong tree, and version-control metadata is handled
   deliberately: jj's machine-local `.jj/` is not copied, `.git/` is kept so history inspection
   can be the task, and the diff ignores both.
-- **Process isolation** (`tests/isolation_tests.sh`): `orbitd doctor` reports which
+- **Process isolation** (`tests/isolation_tests.sh`): `limes doctor` reports which
   command-isolation mode is active, a host that forbids nested namespaces degrades to the
-  shared PID namespace and says so, `ORBIT_ISOLATE_COMMANDS=0` forces the old behaviour, a
+  shared PID namespace and says so, `LIMES_ISOLATE_COMMANDS=0` forces the old behaviour, a
   forced-off command still sees the shared process tree, and the deadline still kills the
   whole group under isolation.
 - **The exec record** (`tests/exec_log_tests.sh`): every command the host starts appends
   one hash-chained line to `<session>/exec.jsonl` (one line per command, the exit code, the
   workdir, `stopped_early`, sequence numbers from one, genesis as the first `prev`); the
-  independent `orbitd-audit` verifier accepts the chain and reports a rewritten command at the
-  line it happened; a resumed run appends instead of truncating; `ORBIT_EXEC_LOG` moves the
+  independent `limes-audit` verifier accepts the chain and reports a rewritten command at the
+  line it happened; a resumed run appends instead of truncating; `LIMES_EXEC_LOG` moves the
   record; an unwritable record does not fail the session; and the timeline shows the command
   with its exit code and duration.
-- **MCP**: `orbit-mcp list` and `call`, the JSON-RPC body the upstream really
+- **MCP**: `limes-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the
   ledger as `mcp:<server>/<tool>`.
 - **Audit**: a real gateway and mock provider produce a ledger whose chain
-  `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
+  `limes-audit verify` accepts; changing one digit or deleting a line is reported at the
   line it happened; the chain continues across a gateway restart; `summary` totals match;
   CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
+- **Rename check** (`scripts/check-names.sh`): every current file says Limes — no pre-rename
+  product, binary or environment-variable name outside the historical places
+  [docs/rename.md](rename.md) lists; the guard exists so a copy-paste cannot bring the old
+  name back.
 - **The console suite** (unit and integration tests): the API's auth
   split (data needs the token, the page shell does not, 401 before 404), id and static-path
   traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
   and quotas, and — with a stub container runtime — the launcher's argv: state and workspace
-  mounts, `ORBIT_HOME=/state`, and no key in the agent's command line or environment.
+  mounts, `LIMES_HOME=/state`, and no key in the agent's command line or environment.
 - **The UI wire test** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
   `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
   poll, and a 401 returning to the token form.
@@ -152,7 +156,7 @@ wire test: it needs node/jsdom and the MoonBit toolchain, so CI runs `make ui-ch
 
 The offline suite never calls a model. For that there is `make smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
-It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local loop stay
+It skips unless `LIMES_API_KEY` and `LIMES_MODEL` are set, so CI and the local loop stay
 key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
 (2 turns, $0, `hello.txt` written, record done with a finish time).
 

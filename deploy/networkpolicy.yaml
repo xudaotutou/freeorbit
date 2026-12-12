@@ -1,4 +1,4 @@
-# FreeOrbit on Kubernetes: an OPT-IN egress policy for the session Pod.
+# Limes on Kubernetes: an OPT-IN egress policy for the session Pod.
 #
 # This file is deliberately NOT part of deploy/kubernetes.yaml: that manifest must stay
 # valid for `podman play kube`, which does not apply NetworkPolicy (and has no cluster
@@ -27,14 +27,14 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: freeorbit-session
+  name: limes-session
   labels:
-    app: freeorbit
+    app: limes
 spec:
   # The Pod's own label (metadata.labels.app in deploy/kubernetes.yaml).
   podSelector:
     matchLabels:
-      app: freeorbit
+      app: limes
   policyTypes:
     - Ingress
     - Egress

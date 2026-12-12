@@ -1,6 +1,6 @@
 //! Session layout, metadata and the per-session lock.
 //!
-//! A session is a plain directory under `$ORBIT_HOME/sessions/<id>` — the same layout the
+//! A session is a plain directory under `$LIMES_HOME/sessions/<id>` — the same layout the
 //! shell driver used, so nothing on disk changed meaning when the CLI moved to Rust.
 
 use std::fs;
@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 
-pub const DEFAULT_HOME: &str = ".orbit";
+pub const DEFAULT_HOME: &str = ".limes";
 
-/// Root that holds every session (`$ORBIT_HOME`, default `./.orbit`).
+/// Root that holds every session (`$LIMES_HOME`, default `./.limes`).
 pub fn home() -> PathBuf {
-    std::env::var_os("ORBIT_HOME")
+    std::env::var_os("LIMES_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_HOME))
 }
@@ -102,7 +102,7 @@ pub struct Meta {
     /// Which harness (agent loop) ran it. Recorded by the host when the session starts, so
     /// a record answers "what approached this task", not only "what did it spend".
     pub harness: Option<String>,
-    /// The digest of that harness's component bytes. The pin (`ORBIT_AGENT_SHA256`) is an
+    /// The digest of that harness's component bytes. The pin (`LIMES_AGENT_SHA256`) is an
     /// operator's promise; this is what actually ran, and it is what an audit needs.
     pub component_sha256: Option<String>,
 }
@@ -264,7 +264,7 @@ impl SessionLock {
         let rc = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&file), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
             return Err(anyhow!(
-                "session {id} is already open in another orbitd process ({})",
+                "session {id} is already open in another limes process ({})",
                 path.display()
             ));
         }

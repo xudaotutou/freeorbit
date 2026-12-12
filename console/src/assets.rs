@@ -60,7 +60,7 @@ fn serve(state: &AppState, requested: &str) -> Response {
             text(
                 StatusCode::OK,
                 format!(
-                    "orbit console: no UI build at {} — run `make ui` to build it; \
+                    "limes console: no UI build at {} — run `make ui` to build it; \
                      the JSON API is at /api/*.\n",
                     root.display()
                 ),
@@ -68,7 +68,7 @@ fn serve(state: &AppState, requested: &str) -> Response {
         } else {
             text(
                 StatusCode::NOT_FOUND,
-                format!("orbit console: no UI build at {}\n", root.display()),
+                format!("limes console: no UI build at {}\n", root.display()),
             )
         };
     }

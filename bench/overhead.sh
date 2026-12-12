@@ -14,8 +14,8 @@ trap 'rm -rf "$W"' EXIT
 now() { date +%s%N; }
 
 run_script() { # dir, mock, task
-  (cd "$1" && ORBIT_MOCK="$2" ORBIT_HOME="$1/.orbit" ORBIT_WORKDIR="$1" \
-    ORBIT_AGENT_COMPONENT="$COMPONENT" "$BIN" run --session s "$3" >/dev/null 2>&1)
+  (cd "$1" && LIMES_MOCK="$2" LIMES_HOME="$1/.limes" LIMES_WORKDIR="$1" \
+    LIMES_AGENT_COMPONENT="$COMPONENT" "$BIN" run --session s "$3" >/dev/null 2>&1)
 }
 
 # ---- startup: process start, engine + component instantiation, one scripted call ------
@@ -48,11 +48,11 @@ echo "per_command_ms=$per   (20 commands: total ${total}ms minus startup ${media
 # ---- resident memory of one session waiting on a command -----------------------------
 printf '{"action":"exec","shell":"sleep 1","timeout_s":5}\n{"action":"done","summary":"ok"}\n' > "$W/slow.jsonl"
 d="$W/rss"; mkdir -p "$d"
-# `exec` so the background pid *is* orbitd (a subshell would only report its own RSS).
+# `exec` so the background pid *is* limes (a subshell would only report its own RSS).
 (
   cd "$d"
-  exec env ORBIT_MOCK="$W/slow.jsonl" ORBIT_HOME="$d/.orbit" ORBIT_WORKDIR="$d" \
-    ORBIT_AGENT_COMPONENT="$COMPONENT" "$BIN" run --session s wait
+  exec env LIMES_MOCK="$W/slow.jsonl" LIMES_HOME="$d/.limes" LIMES_WORKDIR="$d" \
+    LIMES_AGENT_COMPONENT="$COMPONENT" "$BIN" run --session s wait
 ) >/dev/null 2>&1 &
 pid=$!
 sleep 0.8
@@ -69,7 +69,7 @@ echo "binary_bytes=$(wc -c < "$BIN" | tr -d ' ')"
 
 # ---- container, when this host has one ------------------------------------------------
 if command -v podman >/dev/null 2>&1; then
-  img=${BENCH_IMAGE:-freeorbit:dev}
+  img=${BENCH_IMAGE:-limes:dev}
   size=$(podman images --format '{{.Size}}' "$img" 2>/dev/null | head -1 || true)
   [ -n "$size" ] && echo "container_size=$size"
   if [ -n "$size" ]; then

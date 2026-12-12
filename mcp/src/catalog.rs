@@ -120,7 +120,7 @@ pub fn load(path: &str) -> Result<Catalog, CatalogError> {
     let text = fs::read_to_string(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => CatalogError::new(
             path,
-            "catalog not found (set ORBIT_MCP_CATALOG or mount the catalog read-only)",
+            "catalog not found (set LIMES_MCP_CATALOG or mount the catalog read-only)",
         ),
         std::io::ErrorKind::PermissionDenied => {
             CatalogError::new(path, "catalog is not readable (expected a read-only mount)")
@@ -193,10 +193,10 @@ mod tests {
 
     #[test]
     fn a_missing_catalog_is_a_clear_error_not_a_panic() {
-        let error = load("/nonexistent/orbit-mcp-test/catalog.json").unwrap_err();
+        let error = load("/nonexistent/limes-mcp-test/catalog.json").unwrap_err();
         assert!(error.to_string().contains("catalog not found"), "{error}");
         assert!(
-            error.to_string().contains("ORBIT_MCP_CATALOG"),
+            error.to_string().contains("LIMES_MCP_CATALOG"),
             "the error should name the variable to fix: {error}"
         );
     }

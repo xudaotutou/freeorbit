@@ -69,7 +69,7 @@ impl Session {
         self.dir.join("exec.jsonl")
     }
 
-    /// `human/inbox.jsonl` (or wherever `ORBIT_HUMAN_DIR` moved it).
+    /// `human/inbox.jsonl` (or wherever `LIMES_HUMAN_DIR` moved it).
     pub fn human_inbox_path(&self) -> PathBuf {
         human_inbox_path(&self.dir)
     }
@@ -168,7 +168,7 @@ impl Session {
     }
 
     /// Send one line to the human's inbox: `<session>/human/inbox.jsonl`, or the directory
-    /// `ORBIT_HUMAN_DIR` names (absolute, or relative to the session) — the same resolution
+    /// `LIMES_HUMAN_DIR` names (absolute, or relative to the session) — the same resolution
     /// the host uses when reading.
     ///
     /// Append-only by construction; the directories are created if they do not exist yet.
@@ -285,14 +285,14 @@ impl SessionInfo {
 
 /// Resolve the human inbox the way the host does (`session_inbox` in `host/src/agent_host.rs`):
 ///
-/// - `ORBIT_HUMAN_DIR`, when set, replaces the location outright — absolute as-is, a
+/// - `LIMES_HUMAN_DIR`, when set, replaces the location outright — absolute as-is, a
 ///   relative path joined onto the session directory.
 /// - Otherwise it is `<session>/human/inbox.jsonl`.
 ///
 /// The legacy `<session>/inbox.jsonl` is deliberately not written: the host switches to the
 /// new location the moment this file exists, and P0-2 made the new location the one owner.
 pub fn human_inbox_path(session_dir: &Path) -> PathBuf {
-    if let Some(dir) = std::env::var_os("ORBIT_HUMAN_DIR") {
+    if let Some(dir) = std::env::var_os("LIMES_HUMAN_DIR") {
         let dir = PathBuf::from(dir);
         let dir = if dir.is_absolute() {
             dir
@@ -306,7 +306,7 @@ pub fn human_inbox_path(session_dir: &Path) -> PathBuf {
 
 /// Where a person's words go for a session identified by id, from the *outside*.
 ///
-/// Two doors write here — the console API and `orbitd say` — and they used to disagree,
+/// Two doors write here — the console API and `limes say` — and they used to disagree,
 /// which is worse than either choice: the console wrote `<home>/human/<id>/` (the directory a
 /// launched agent mounts read-only at `/human`) while everything else wrote
 /// `<session>/human/`. A message sent from the terminal to a console-launched session landed
@@ -314,12 +314,12 @@ pub fn human_inbox_path(session_dir: &Path) -> PathBuf {
 ///
 /// The rule, in order:
 ///
-/// 1. `ORBIT_HUMAN_DIR`, when the deployment moved it (absolute, or relative to the session).
+/// 1. `LIMES_HUMAN_DIR`, when the deployment moved it (absolute, or relative to the session).
 /// 2. `<home>/human/<id>/`, when it exists — the shape both launchers create.
 /// 3. `<session>/human/` — the default for a session started by hand.
 pub fn human_inbox_for(home: &Path, session: &str) -> PathBuf {
     let session_dir = home.join("sessions").join(session);
-    if std::env::var_os("ORBIT_HUMAN_DIR").is_some() {
+    if std::env::var_os("LIMES_HUMAN_DIR").is_some() {
         return human_inbox_path(&session_dir);
     }
     let launched = home.join("human").join(session);

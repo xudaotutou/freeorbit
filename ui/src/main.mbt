@@ -1,4 +1,4 @@
-/// FreeOrbit console — the luna.mbt front end, wired to the orbitd-console JSON API.
+/// Limes console — the luna.mbt front end, wired to the limes-console JSON API.
 ///
 /// The page asks for the console's bearer token once, keeps it in `sessionStorage` (never
 /// in the URL, never in `localStorage`) and then talks to `/api/*` with
@@ -311,17 +311,17 @@ fn storage_remove(key : String) -> Unit {
 
 ///|
 fn read_token() -> String {
-  storage_get("orbitToken")
+  storage_get("limesToken")
 }
 
 ///|
 fn save_token(token : String) -> Unit {
-  storage_set("orbitToken", token)
+  storage_set("limesToken", token)
 }
 
 ///|
 fn clear_token() -> Unit {
-  storage_remove("orbitToken")
+  storage_remove("limesToken")
 }
 
 ///|
@@ -1040,11 +1040,11 @@ fn session_task(sessions : Array[SessionInfo], id : String) -> String {
 fn auth_view(app : App) -> DomNode {
   div(class="auth") <|
     [
-      h1() <| [text("FreeOrbit console")],
+      h1() <| [text("Limes console")],
       p(class="hint") <|
         [
           text(
-            "Paste the console token (ORBIT_CONSOLE_TOKEN). It is kept in this tab's " +
+            "Paste the console token (LIMES_CONSOLE_TOKEN). It is kept in this tab's " +
             "sessionStorage: never in the URL, never in localStorage.",
           ),
         ],
@@ -1071,7 +1071,7 @@ fn auth_view(app : App) -> DomNode {
 fn loading_view() -> DomNode {
   div(class="auth") <|
     [
-      h1() <| [text("FreeOrbit console")],
+      h1() <| [text("Limes console")],
       p(class="hint") <| [text("Loading sessions…")],
     ]
 }
@@ -1080,7 +1080,7 @@ fn loading_view() -> DomNode {
 fn error_view(app : App) -> DomNode {
   div(class="auth") <|
     [
-      h1() <| [text("FreeOrbit console")],
+      h1() <| [text("Limes console")],
       p(id="auth-notice", class="notice") <| [text(app.notice.get())],
       div(class="row") <|
         [

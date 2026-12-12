@@ -1,7 +1,7 @@
-# Positioning: where FreeOrbit sits
+# Positioning: where Limes sits
 
 **Status: positioning, not a benchmark.** This page maps the competition around "agent
-harnesses" and states where FreeOrbit differs. No head-to-head benchmark was run for it, and
+harnesses" and states where Limes differs. No head-to-head benchmark was run for it, and
 none of the claims below is a measured result — the only measured numbers in this repository
 live in [docs/benchmarks.md](benchmarks.md) and [docs/verification.md](verification.md).
 Date: 2026-12-12.
@@ -11,27 +11,27 @@ competitor at one layer and a customer at another.
 
 ## The four-layer map
 
-| layer | who plays there | what they optimise | FreeOrbit's relationship |
+| layer | who plays there | what they optimise | Limes's relationship |
 |---|---|---|---|
 | **1. the loop as swappable plugins** | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (its agent loop is a mounted Cordis plugin, `@deepseek-ai/dsh-agent-loop`); [Nexus AI Harness](https://pypi.org/project/nexus-ai-harness/) (loop, model, memory, tools, permissions and subagents are all plugins); [SuperQode](https://pypi.org/project/superqode/) (build or select a harness from a `HarnessSpec`) | flexibility: compose, swap, and re-wire the pieces inside one harness | **refuses this**: the loop is a pinned component and there is deliberately no plugin API for it |
 | **2. whole-harness swap** | [Omnigent](https://www.databricks.com/blog/introducing-omnigent-meta-harness-combine-control-and-share-your-agents) (Databricks; one agent definition, swap the harness or model underneath, combine Claude Code/Codex/Cursor/Pi); [AC2 BYOH](https://docs.appliedcompute.com/platform/custom-harnesses) (bring an existing harness to evals and RL, with AC2 choosing tasks and models) | let a person or a training job pick the harness without rewriting the surrounding system | **adjacent and compatible**: the harness is the pinned component; the runtime around it does not change when the brain does |
-| **3. harness evaluation and optimisation** | [@coder/aegis](https://www.npmjs.com/package/@coder/aegis) (A/B skills, prompts, models and harnesses on success, cost and latency); [Warp Factories Benchmarks](https://www.warp.dev/factories/benchmarks/warpbench) (benchmarks on your own tasks, varying model/harness/runner); [AWS Bedrock AgentCore harness](https://aws.amazon.com/blogs/machine-learning/amazon-bedrock-agentcore-harness-is-now-generally-available-go-from-idea-to-production-grade-agent-in-minutes/) (evaluate traces, then generate prompt/tool-description recommendations with online A/B) | measure and tune harnesses; make "which configuration wins" an experiment | **not a competitor**: this is the layer that measures work like FreeOrbit's, and FreeOrbit's own bench measures the harness rather than the model |
-| **4. sandboxes and durable runtimes** | [E2B](https://e2b.dev), [Daytona](https://www.daytona.io), [Modal](https://modal.com), [Fly.io](https://fly.io) (sandboxes and machines); [Golem](https://golem.cloud) (durable, WASM-based agent runtime with replay and exactly-once execution) | isolation, durability, elastic execution for someone else's agent code | **a customer, not a vendor**: FreeOrbit assumes a container boundary and supplies the process/exec/metering contract inside it; it is not a sandbox product and not a durable-execution engine |
+| **3. harness evaluation and optimisation** | [@coder/aegis](https://www.npmjs.com/package/@coder/aegis) (A/B skills, prompts, models and harnesses on success, cost and latency); [Warp Factories Benchmarks](https://www.warp.dev/factories/benchmarks/warpbench) (benchmarks on your own tasks, varying model/harness/runner); [AWS Bedrock AgentCore harness](https://aws.amazon.com/blogs/machine-learning/amazon-bedrock-agentcore-harness-is-now-generally-available-go-from-idea-to-production-grade-agent-in-minutes/) (evaluate traces, then generate prompt/tool-description recommendations with online A/B) | measure and tune harnesses; make "which configuration wins" an experiment | **not a competitor**: this is the layer that measures work like Limes's, and Limes's own bench measures the harness rather than the model |
+| **4. sandboxes and durable runtimes** | [E2B](https://e2b.dev), [Daytona](https://www.daytona.io), [Modal](https://modal.com), [Fly.io](https://fly.io) (sandboxes and machines); [Golem](https://golem.cloud) (durable, WASM-based agent runtime with replay and exactly-once execution) | isolation, durability, elastic execution for someone else's agent code | **a customer, not a vendor**: Limes assumes a container boundary and supplies the process/exec/metering contract inside it; it is not a sandbox product and not a durable-execution engine |
 
 The layers stack. Layer 1 chooses how a harness is built; layer 2 chooses which harness runs;
-layer 3 decides which one is better; layer 4 decides where it runs. FreeOrbit is not the
+layer 3 decides which one is better; layer 4 decides where it runs. Limes is not the
 best at any of those four layers as a market — it is a fixed runtime contract that the other
 layers can plug into.
 
-## What FreeOrbit is not
+## What Limes is not
 
 - **Not a plugin marketplace, and not a plugin API for the loop.** The README says what the
   runtime refuses on purpose, and a plugin interface for the loop is one of them. A plugin
-  system makes the loop's behaviour a property of what was installed at boot; FreeOrbit
+  system makes the loop's behaviour a property of what was installed at boot; Limes
   makes it a property of the pinned bytes. Layer-1 projects are the right tool when
   composability is the goal.
 - **Not hot-swap of a running session.** There is no code reload into a live process: one
-  session is one process with one component, and `ORBIT_AGENT_SHA256` can pin exactly which
+  session is one process with one component, and `LIMES_AGENT_SHA256` can pin exactly which
   bytes run. Replacing the harness means starting a new session/process, not mutating a
   running one.
 - **Does not trust third-party brains.** The runtime supplies capabilities; the component is
@@ -41,7 +41,7 @@ layers can plug into.
   boundary — it never mutates the loop it is currently running.
 - **Not competing with Codex, Claude Code or OpenCode as an end-user coding CLI.** Those are
   harnesses with their own UX, and the bench compares several of them on one model rather
-  than claiming this repository is a better terminal agent. FreeOrbit is the layer *below*
+  than claiming this repository is a better terminal agent. Limes is the layer *below*
   that question: which process, which capabilities, whose credential, which record.
 - **Not a scheduler and not a multi-tenant service.** One runtime, one root session per
   process, one human task per container; the console starts sessions but does not supervise or
@@ -69,7 +69,7 @@ is loaded:
 
 Why that is the defensible position: layer-1 and layer-2 tools tend to inherit the trust model
 of whichever harness they compose (its sandbox, its key handling, its record), and layer-4
-products sell isolation without a harness contract. FreeOrbit fixes the contract around the
+products sell isolation without a harness contract. Limes fixes the contract around the
 brain and leaves the brain's strategy open. It is also a narrow claim on purpose — it is
 about *where the choice happens* and *what cannot change with it*, not about being a better
 harness.

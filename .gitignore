@@ -1,7 +1,7 @@
 !docs/*.wasm
 *.wasm
-.orbit/
-.orbit-state/
+.limes/
+.limes-state/
 human/inbox.jsonl
 dist/
 host/target/
@@ -13,7 +13,7 @@ ui/site/app.js
 ui/.mooncakes/
 gateway/target/
 gateway/_build/
-gateway/orbit-llm-gateway
+gateway/limes-llm-gateway
 console/target/
 session/target/
 mcp/target/

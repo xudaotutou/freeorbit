@@ -1,4 +1,4 @@
-// Wire test for the FreeOrbit console UI (luna.mbt compiled to one ES module).
+// Wire test for the Limes console UI (luna.mbt compiled to one ES module).
 //
 // jsdom has no real network stack, so `fetch` is stubbed with the exact JSON shapes
 // `console/src/api.rs` returns. The test then drives the page the way a person does:
@@ -100,12 +100,12 @@ let createStatus = 201;
 let createError = { error: "this deployment does not start sessions" };
 let deleteStatus = 200;
 let deleteError = { error: "not started by this console" };
-// The exact 501 body a real `ORBIT_LAUNCHER=none` console returns (304 bytes, both POST and
+// The exact 501 body a real `LIMES_LAUNCHER=none` console returns (304 bytes, both POST and
 // DELETE); the 501 test asserts the page shows it byte for byte under its read-only note.
 const READ_ONLY_ERROR =
-  "this deployment does not start sessions: ORBIT_LAUNCHER=none is the read-only default. " +
-  "Restart the console with ORBIT_LAUNCHER=local (and a container runtime it may call) or " +
-  "ORBIT_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything " +
+  "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. " +
+  "Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or " +
+  "LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything " +
   "else on this API keeps working.";
 // A deferred create response lets a test look at the page while the request is in flight.
 let deferNextCreate = false;
@@ -286,7 +286,7 @@ await wait();
 assert($("#token-input") !== null, "no token: token input is shown");
 assert($("#connect") !== null, "no token: Connect button is shown");
 assert($(".app") === null, "no token: the session panes are not shown");
-assert(dom.window.sessionStorage.getItem("orbitToken") === null, "no token: sessionStorage is empty");
+assert(dom.window.sessionStorage.getItem("limesToken") === null, "no token: sessionStorage is empty");
 
 // 2. Connect with a pasted token: GET /api/sessions with the bearer header.
 const tokenInput = $("#token-input");
@@ -302,7 +302,7 @@ assert(
   "connect: Authorization: Bearer devtoken was sent",
   JSON.stringify(listCalls[0]?.init?.headers ?? null),
 );
-assert(dom.window.sessionStorage.getItem("orbitToken") === "devtoken", "connect: token is kept in sessionStorage");
+assert(dom.window.sessionStorage.getItem("limesToken") === "devtoken", "connect: token is kept in sessionStorage");
 assert(
   dom.window.location.href.indexOf("devtoken") === -1,
   "connect: token never appears in the URL",
@@ -640,7 +640,7 @@ await wait();
 assert($("#token-input") !== null, "401: the token form is shown again");
 assert($("#auth-notice")?.textContent.includes("invalid or expired token"), "401: the page explains why", $("#auth-notice")?.textContent);
 assert($(".app") === null, "401: the session panes are gone");
-assert(dom.window.sessionStorage.getItem("orbitToken") === null, "401: the stale token was removed");
+assert(dom.window.sessionStorage.getItem("limesToken") === null, "401: the stale token was removed");
 
 // 14. The two new actions follow the same 401 rule: the page returns to the token form.
 unauthorized = false;
@@ -661,7 +661,7 @@ assert(
   "401: the create 401 explains why",
   $("#auth-notice")?.textContent,
 );
-assert(dom.window.sessionStorage.getItem("orbitToken") === null, "401: the create 401 dropped the token");
+assert(dom.window.sessionStorage.getItem("limesToken") === null, "401: the create 401 dropped the token");
 
 // DELETE /api/sessions/{id} -> 401
 unauthorized = false;
@@ -675,7 +675,7 @@ assert($("#delete-session")?.textContent === "Confirm delete?", "401: the delete
 click($("#delete-session"));
 await wait();
 assert($("#token-input") !== null, "401: a delete request sends the page back to the token form");
-assert(dom.window.sessionStorage.getItem("orbitToken") === null, "401: the delete 401 dropped the token");
+assert(dom.window.sessionStorage.getItem("limesToken") === null, "401: the delete 401 dropped the token");
 
 // 15. A reload keeps the token: a page opened with sessionStorage already set must load
 //    straight into the session list without asking again.
@@ -686,7 +686,7 @@ const dom2 = new JSDOM(fs.readFileSync(htmlPath, "utf8"), {
   url: "http://127.0.0.1:18991/",
   runScripts: "outside-only",
 });
-dom2.window.sessionStorage.setItem("orbitToken", "devtoken");
+dom2.window.sessionStorage.setItem("limesToken", "devtoken");
 globalThis.window = dom2.window;
 globalThis.document = dom2.window.document;
 globalThis.sessionStorage = dom2.window.sessionStorage;

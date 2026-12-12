@@ -13,8 +13,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-ORBITD=${ORBITD:-$ROOT/host/target/release/orbitd}
-AGENT=${ORBIT_AGENT_COMPONENT:-$ROOT/dist/orbit-agent.component.wasm}
+LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
 
@@ -23,7 +23,7 @@ ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$3] got [$2]"; fi; }
 
-[ -x "$ORBITD" ] || { echo "orbitd missing: $ORBITD (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
 
 # A project tree with a nested file, so a basename-only copy would be caught.
@@ -39,8 +39,8 @@ MOCK
 
 run_ephemeral() { # session, mock, extra args...
   session=$1; mock=$2; shift 2
-  ( cd "$TMP" && ORBIT_MOCK="$mock" ORBIT_HOME="$TMP/state" ORBIT_AGENT_COMPONENT="$AGENT" \
-      ORBIT_WORKDIR="$proj" "$ORBITD" run --ephemeral --session "$session" "$@" "edit the copy" \
+  ( cd "$TMP" && LIMES_MOCK="$mock" LIMES_HOME="$TMP/state" LIMES_AGENT_COMPONENT="$AGENT" \
+      LIMES_WORKDIR="$proj" "$LIMES_BIN" run --ephemeral --session "$session" "$@" "edit the copy" \
       > "$TMP/out.$session" 2> "$TMP/err.$session" )
 }
 
@@ -73,8 +73,8 @@ cat > "$TMP/samesize.txt" <<'MOCK'
 {"action":"done","summary":"one byte changed"}
 MOCK
 proj2=$TMP/proj2 && mkdir -p "$proj2/src" && printf 'hello\n' > "$proj2/src/a.txt"
-( cd "$TMP" && ORBIT_MOCK="$TMP/samesize.txt" ORBIT_HOME="$TMP/state2" ORBIT_AGENT_COMPONENT="$AGENT" \
-    ORBIT_WORKDIR="$proj2" "$ORBITD" run --ephemeral --session s2 "same size" > /dev/null 2>&1 )
+( cd "$TMP" && LIMES_MOCK="$TMP/samesize.txt" LIMES_HOME="$TMP/state2" LIMES_AGENT_COMPONENT="$AGENT" \
+    LIMES_WORKDIR="$proj2" "$LIMES_BIN" run --ephemeral --session s2 "same size" > /dev/null 2>&1 )
 check "a same-size edit is detected" "yes" \
   "$(grep -q '^-hello' "$TMP/state2/ephemeral/s2/workspace.diff" && echo yes || echo no)"
 
@@ -95,11 +95,11 @@ cat > "$TMP/env.txt" <<'MOCK'
 {"action":"exec","shell":"printf 'y' > f.txt","timeout_s":5}
 {"action":"done","summary":"through the environment"}
 MOCK
-( cd "$TMP" && ORBIT_EPHEMERAL=1 ORBIT_MOCK="$TMP/env.txt" ORBIT_HOME="$TMP/state3" \
-    ORBIT_AGENT_COMPONENT="$AGENT" ORBIT_WORKDIR="$proj3" \
-    "$ORBITD" run --session s4 "env" > /dev/null 2>&1 )
-check "ORBIT_EPHEMERAL turns the copy on without a flag" "x" "$(cat "$proj3/f.txt")"
-check "ORBIT_EPHEMERAL produced a diff" "yes" \
+( cd "$TMP" && LIMES_EPHEMERAL=1 LIMES_MOCK="$TMP/env.txt" LIMES_HOME="$TMP/state3" \
+    LIMES_AGENT_COMPONENT="$AGENT" LIMES_WORKDIR="$proj3" \
+    "$LIMES_BIN" run --session s4 "env" > /dev/null 2>&1 )
+check "LIMES_EPHEMERAL turns the copy on without a flag" "x" "$(cat "$proj3/f.txt")"
+check "LIMES_EPHEMERAL produced a diff" "yes" \
   "$([ -f "$TMP/state3/ephemeral/s4/workspace.diff" ] && echo yes || echo no)"
 
 # ---- jj metadata is skipped on copy-in; the diff ignores jj and git metadata ------
@@ -115,8 +115,8 @@ cat > "$TMP/vcs-copy.txt" <<'MOCK'
 {"action":"exec","shell":"printf 'edited\n' > src/a.txt","timeout_s":5}
 {"action":"done","summary":"edited the copy"}
 MOCK
-( cd "$TMP" && ORBIT_MOCK="$TMP/vcs-copy.txt" ORBIT_HOME="$TMP/state5" ORBIT_AGENT_COMPONENT="$AGENT" \
-    ORBIT_WORKDIR="$proj4" "$ORBITD" run --ephemeral --session s5 "vcs copy" \
+( cd "$TMP" && LIMES_MOCK="$TMP/vcs-copy.txt" LIMES_HOME="$TMP/state5" LIMES_AGENT_COMPONENT="$AGENT" \
+    LIMES_WORKDIR="$proj4" "$LIMES_BIN" run --ephemeral --session s5 "vcs copy" \
     > "$TMP/out.s5" 2> "$TMP/err.s5" )
 work5=$TMP/state5/ephemeral/s5/work
 check "the copy keeps .git for history, skips jj's .jj" "yes" \
@@ -128,8 +128,8 @@ cat > "$TMP/vcs-diff.txt" <<'MOCK'
 {"action":"exec","shell":"printf 'edited\n' > src/a.txt && mkdir -p .jj/repo && printf 'op' > .jj/repo/op_store && printf 'ref: x\n' > .git/HEAD","timeout_s":5}
 {"action":"done","summary":"edited with jj and git metadata present"}
 MOCK
-( cd "$TMP" && ORBIT_MOCK="$TMP/vcs-diff.txt" ORBIT_HOME="$TMP/state6" ORBIT_AGENT_COMPONENT="$AGENT" \
-    ORBIT_WORKDIR="$proj4" "$ORBITD" run --ephemeral --session s6 "vcs diff" \
+( cd "$TMP" && LIMES_MOCK="$TMP/vcs-diff.txt" LIMES_HOME="$TMP/state6" LIMES_AGENT_COMPONENT="$AGENT" \
+    LIMES_WORKDIR="$proj4" "$LIMES_BIN" run --ephemeral --session s6 "vcs diff" \
     > "$TMP/out.s6" 2> "$TMP/err.s6" )
 diff6=$TMP/state6/ephemeral/s6/workspace.diff
 check "the diff reports the real edit, not the .jj/.git metadata" "yes" \
@@ -139,17 +139,17 @@ check "the diff reports the real edit, not the .jj/.git metadata" "yes" \
 
 # ---- flags that make no sense are refused, not ignored ---------------------------
 check "--apply without --ephemeral is refused" "yes" \
-  "$("$ORBITD" run --apply "x" 2>&1 | grep -q -- '--apply needs --ephemeral' && echo yes || echo no)"
+  "$("$LIMES_BIN" run --apply "x" 2>&1 | grep -q -- '--apply needs --ephemeral' && echo yes || echo no)"
 
 # ---- a missing source stops the run instead of editing the wrong tree ------------
 check "a missing workspace is an error, not a silent run" "yes" \
-  "$(ORBIT_MOCK="$TMP/env.txt" ORBIT_HOME="$TMP/state4" ORBIT_AGENT_COMPONENT="$AGENT" \
-      ORBIT_WORKDIR="$TMP/does-not-exist" "$ORBITD" run --ephemeral "x" 2>&1 \
+  "$(LIMES_MOCK="$TMP/env.txt" LIMES_HOME="$TMP/state4" LIMES_AGENT_COMPONENT="$AGENT" \
+      LIMES_WORKDIR="$TMP/does-not-exist" "$LIMES_BIN" run --ephemeral "x" 2>&1 \
       | grep -q 'does not exist' && echo yes || echo no)"
 
 # ---- nothing was written into the source by the runtime itself -------------------
 check "no session state was created inside the project tree" "no" \
-  "$([ -d "$proj/.orbit" ] && echo yes || echo no)"
+  "$([ -d "$proj/.limes" ] && echo yes || echo no)"
 
 printf '\n'
 if [ "$fails" -eq 0 ]; then

@@ -7,10 +7,10 @@
 # is bounded so a missing sidecar fails fast instead of hanging.
 set -u
 
-if [ "${ORBIT_LLM_PROXY:-}" = "1" ]; then
+if [ "${LIMES_LLM_PROXY:-}" = "1" ]; then
   host=127.0.0.1
   port=18990
-  base=${ORBIT_API_BASE:-}
+  base=${LIMES_API_BASE:-}
   if [ -n "$base" ]; then
     rest=${base#http://}
     rest=${rest#https://}
@@ -30,18 +30,18 @@ if [ "${ORBIT_LLM_PROXY:-}" = "1" ]; then
     sleep 0.1
   done
   if [ $i -ge 100 ]; then
-    echo "freeorbit: no credential gateway at $host:$port; refusing to run keyless" >&2
+    echo "limes: no credential gateway at $host:$port; refusing to run keyless" >&2
     exit 1
   fi
 fi
 
 # A one-shot deployment needs a way to see that the session ended: the gateway sidecar
 # exits when this file appears, so a Pod or a compose stack can finish by itself.
-if [ -n "${ORBIT_DONE_FILE:-}" ]; then
-  orbitd "$@"
+if [ -n "${LIMES_DONE_FILE:-}" ]; then
+  limes "$@"
   code=$?
-  : > "$ORBIT_DONE_FILE" 2>/dev/null || true
+  : > "$LIMES_DONE_FILE" 2>/dev/null || true
   exit $code
 fi
 
-exec orbitd "$@"
+exec limes "$@"

@@ -20,16 +20,16 @@
 //! It reproduces the shape of [`container/run.sh`](../../container/run.sh) with `run -d`
 //! instead of `run` + `wait`: the agent container first (`<image> run --session <id> <task>`)
 //! and then the gateway sidecar in the agent's network namespace
-//! (`--network=container:<agent>`, `--entrypoint /usr/local/bin/orbit-llm-gateway`). Both are
+//! (`--network=container:<agent>`, `--entrypoint /usr/local/bin/limes-llm-gateway`). Both are
 //! hardened the same way (read-only root, no capabilities, no new privileges, memory/pids/cpu
 //! ceilings), the workspace is `/work`, and session state is `/state` (the agent's
-//! `ORBIT_HOME`), outside the workspace the model writes.
+//! `LIMES_HOME`), outside the workspace the model writes.
 //!
 //! ## The key
 //!
 //! The provider key is the gateway's, never the agent's. It is read from
 //! [`PROVIDER_KEY_FILE_VAR`] at launch time and handed to the *runtime process's environment*
-//! (podman's `-e ORBIT_API_KEY` with no `=value` inherits it from there), so it never appears
+//! (podman's `-e LIMES_API_KEY` with no `=value` inherits it from there), so it never appears
 //! on a command line, in `ps`, in a log line or in the launch record. The agent argument list
 //! never mentions it, and the agent container's environment is assembled separately from the
 //! gateway's. The console itself never uses a key for a model call.
@@ -37,7 +37,7 @@
 //! ## The Kubernetes backend
 //!
 //! [`K8sLauncher`] reaches a cluster the same way an operator does: through `kubectl` as a
-//! child process (`ORBIT_LAUNCHER_CMD`, default `kubectl`). There is no `kube`/`k8s-openapi`
+//! child process (`LIMES_LAUNCHER_CMD`, default `kubectl`). There is no `kube`/`k8s-openapi`
 //! dependency on purpose. This crate's whole dependency story is "pure Rust, no SDK, no
 //! socket client, no TLS", and a Kubernetes client library would pull all of that in for
 //! three subcommands. The operator already configures a ServiceAccount and a kubeconfig for
@@ -61,7 +61,7 @@
 //!
 //! ## Evidence
 //!
-//! Every launch is appended to `$ORBIT_HOME/launches.jsonl` (one JSON object per line:
+//! Every launch is appended to `$LIMES_HOME/launches.jsonl` (one JSON object per line:
 //! `ts`, `session`, `backend`, `task`, `containers`) before `start` returns. That file is the
 //! console's own record of *who started what*, and it lives outside every directory the
 //! model can write: the agent's `/state` is a read-only mount of the console home with only
@@ -127,21 +127,21 @@ async fn spawn_retrying(command: &mut Command) -> std::io::Result<tokio::process
 use crate::config::{LauncherBackend, LauncherSettings, PROVIDER_KEY_FILE_VAR};
 use crate::ids::validate_session_id;
 
-/// The file, under `$ORBIT_HOME`, that records every session this console started.
+/// The file, under `$LIMES_HOME`, that records every session this console started.
 ///
 /// Append-only and outside anything the model can write; see the module docs. A session with
 /// no line here was not started by this console, and `DELETE /api/sessions/{id}` refuses it.
 pub const LAUNCHES_FILE: &str = "launches.jsonl";
 
 /// The image's gateway entrypoint (the image starts the agent by default).
-pub const GATEWAY_ENTRYPOINT: &str = "/usr/local/bin/orbit-llm-gateway";
+pub const GATEWAY_ENTRYPOINT: &str = "/usr/local/bin/limes-llm-gateway";
 
 /// The loopback port the gateway listens on inside the shared network namespace.
 pub const GATEWAY_PORT: u16 = 18990;
 
 /// The source of the gateway's key, inherited by the runtime process and passed to the
 /// gateway container by name. It is never put on a command line.
-pub const GATEWAY_KEY_VAR: &str = "ORBIT_API_KEY";
+pub const GATEWAY_KEY_VAR: &str = "LIMES_API_KEY";
 
 /// The environment variable the gateway records as a usage-ledger line's optional `owner`.
 ///
@@ -149,9 +149,9 @@ pub const GATEWAY_KEY_VAR: &str = "ORBIT_API_KEY";
 /// container's `env`), so the gateway's authoritative ledger can attribute spend to the person
 /// who asked for the session. The variable name is the contract another component writes; it
 /// is named once here and referenced from both backends.
-pub const LEDGER_OWNER_VAR: &str = "ORBIT_LEDGER_OWNER";
+pub const LEDGER_OWNER_VAR: &str = "LIMES_LEDGER_OWNER";
 
-/// The console's per-session ownership metadata: `$ORBIT_HOME/sessions/<id>/owner`.
+/// The console's per-session ownership metadata: `$LIMES_HOME/sessions/<id>/owner`.
 ///
 /// Written once, never overwritten (see [`write_owner_if_absent`]). It is a convenience for
 /// other tools and for an operator looking at a session; the **authoritative** ownership is
@@ -160,7 +160,7 @@ pub const LEDGER_OWNER_VAR: &str = "ORBIT_LEDGER_OWNER";
 /// `launches.jsonl` lives outside every writable mount.
 pub const OWNER_FILE: &str = "owner";
 
-/// The session directory's name inside the container: `$ORBIT_HOME/sessions/<id>`.
+/// The session directory's name inside the container: `$LIMES_HOME/sessions/<id>`.
 pub const STATE_ROOT_IN_CONTAINER: &str = "/state";
 
 /// The workspace inside the agent container.
@@ -169,7 +169,7 @@ pub const WORKDIR_IN_CONTAINER: &str = "/work";
 /// The person's side of a conversation, inside the agent container.
 ///
 /// Mounted **read-only**: the session may read what a person said and must not be able to
-/// write it. Both launchers set `ORBIT_HUMAN_DIR` to this path, so the host reads the human
+/// write it. Both launchers set `LIMES_HUMAN_DIR` to this path, so the host reads the human
 /// channel from here instead of falling back to `<session>/human/inbox.jsonl` — which lives
 /// in the one directory the model can write (it has to, to keep the transcript). That
 /// fallback is how the forgery hole came back through the launcher path.
@@ -205,33 +205,33 @@ pub fn human_dir(home: &Path, session: &str) -> PathBuf {
 
 /// Container names are `<prefix><session>` and `<prefix><session>-gateway`, matching
 /// `container/run.sh`'s naming so an operator can find a session with `podman ps`.
-pub const CONTAINER_PREFIX: &str = "freeorbit-";
+pub const CONTAINER_PREFIX: &str = "limes-";
 
 /// The `SessionHandle.backend` value of the local backend.
 pub const BACKEND_LOCAL: &str = "local";
 
 /// The `SessionHandle.backend` value of the Kubernetes backend.
 ///
-/// Deliberately the same short word as `ORBIT_LAUNCHER=k8s`, so a launch record and a
+/// Deliberately the same short word as `LIMES_LAUNCHER=k8s`, so a launch record and a
 /// configuration variable cannot drift apart.
 pub const BACKEND_K8S: &str = "k8s";
 
-/// The prefix of a session's Pod name: `freeorbit-<session>`.
-pub const POD_PREFIX: &str = "freeorbit-";
+/// The prefix of a session's Pod name: `limes-<session>`.
+pub const POD_PREFIX: &str = "limes-";
 
-/// The label every session Pod carries: `app.kubernetes.io/name=freeorbit`.
+/// The label every session Pod carries: `app.kubernetes.io/name=limes`.
 pub const APP_NAME_LABEL: &str = "app.kubernetes.io/name";
 
-/// The label whose value is the session id: `freeorbit/session=<id>`.
-pub const SESSION_LABEL: &str = "freeorbit/session";
+/// The label whose value is the session id: `limes/session=<id>`.
+pub const SESSION_LABEL: &str = "limes/session";
 
-/// The label that marks a Pod as this console's: `freeorbit/managed-by=console`.
-pub const MANAGED_BY_LABEL: &str = "freeorbit/managed-by";
+/// The label that marks a Pod as this console's: `limes/managed-by=console`.
+pub const MANAGED_BY_LABEL: &str = "limes/managed-by";
 
 /// The `app.kubernetes.io/name` label value.
-pub const APP_NAME: &str = "freeorbit";
+pub const APP_NAME: &str = "limes";
 
-/// The `freeorbit/managed-by` label value.
+/// The `limes/managed-by` label value.
 pub const MANAGED_BY: &str = "console";
 
 /// The agent container's name in the Pod.
@@ -240,14 +240,14 @@ pub const AGENT_CONTAINER: &str = "agent";
 /// The gateway container's name in the Pod.
 pub const GATEWAY_CONTAINER: &str = "gateway";
 
-/// The data key inside `ORBIT_LAUNCHER_KEY_SECRET` that holds the provider key.
+/// The data key inside `LIMES_LAUNCHER_KEY_SECRET` that holds the provider key.
 ///
 /// Fixed so an operator has one documented shape:
-/// `kubectl create secret generic freeorbit-credentials --from-file=provider-key=<file>`.
+/// `kubectl create secret generic limes-credentials --from-file=provider-key=<file>`.
 pub const KEY_SECRET_FIELD: &str = "provider-key";
 
 /// The agent's command inside the Pod, before the session id and task.
-pub const AGENT_COMMAND: &str = "orbitd";
+pub const AGENT_COMMAND: &str = "limes";
 
 /// What the API reports when the deployment has no launcher.
 pub const NOOP_REFUSAL: &str = "this deployment does not start sessions";
@@ -270,13 +270,13 @@ pub struct SessionSpec {
     pub session: Option<String>,
     /// The workspace to mount at `/work`. `None` uses `<home>/workspaces/<session>`.
     pub workspace: Option<PathBuf>,
-    /// The model to tell the agent about (`ORBIT_MODEL`). `None` leaves the image default.
+    /// The model to tell the agent about (`LIMES_MODEL`). `None` leaves the image default.
     pub model: Option<String>,
-    /// An optional spend ceiling (`ORBIT_MAX_COST`), in USD.
+    /// An optional spend ceiling (`LIMES_MAX_COST`), in USD.
     pub max_cost_usd: Option<f64>,
     /// The authenticated owner the session was started for. Recorded in the launch record
     /// (authoritative) and in `<session>/owner` (convenience), and passed to the gateway as
-    /// `ORBIT_LEDGER_OWNER` so its ledger can attribute spend. `None` means the console did not
+    /// `LIMES_LEDGER_OWNER` so its ledger can attribute spend. `None` means the console did not
     /// authenticate a caller (every API start has one; a direct launcher call in a test may
     /// not).
     pub owner: Option<String>,
@@ -349,7 +349,7 @@ impl Launcher for NoopLauncher {
 
 /// The local backend: one container pair per session via the operator's container runtime.
 ///
-/// The runtime is a **command**, not a library: `ORBIT_LAUNCHER_CMD` (default `podman`) is
+/// The runtime is a **command**, not a library: `LIMES_LAUNCHER_CMD` (default `podman`) is
 /// run as a child process exactly as an operator would run it by hand. That keeps the
 /// console free of container SDKs, sockets and TLS, and means a wrapper script works too.
 #[derive(Debug, Clone)]
@@ -359,7 +359,7 @@ pub struct LocalLauncher {
 }
 
 impl LocalLauncher {
-    /// Build the backend. `home` is the console's `$ORBIT_HOME`: sessions live under
+    /// Build the backend. `home` is the console's `$LIMES_HOME`: sessions live under
     /// `home/sessions`, the launch record at `home/launches.jsonl`.
     pub fn new(settings: LauncherSettings, home: PathBuf) -> Self {
         Self { settings, home }
@@ -383,7 +383,7 @@ impl LocalLauncher {
         }
 
         // 2. Prepare the two host directories: the workspace the model writes, and the
-        //    session record (the agent's ORBIT_HOME) which is mounted outside it.
+        //    session record (the agent's LIMES_HOME) which is mounted outside it.
         let home = std::fs::canonicalize(ensure_dir(&self.home)?)
             .with_context(|| format!("could not resolve {}", self.home.display()))?;
         let sessions_root = ensure_dir(&home.join("sessions"))?;
@@ -478,7 +478,7 @@ impl LocalLauncher {
         if key.is_empty() {
             bail!(
                 "the provider key file {} is empty (set {PROVIDER_KEY_FILE_VAR} or remove \
-                 ORBIT_LAUNCHER=local)",
+                 LIMES_LAUNCHER=local)",
                 path.display()
             );
         }
@@ -547,7 +547,7 @@ impl LocalLauncher {
     /// Run the runtime with `args` and return its output, without interpreting the exit code.
     ///
     /// `key` is the gateway's provider key. When present it is set in the *child process's
-    /// environment* (podman's `-e ORBIT_API_KEY` then inherits it); the value is never put on
+    /// environment* (podman's `-e LIMES_API_KEY` then inherits it); the value is never put on
     /// the command line. When absent it is explicitly removed, so the agent invocation cannot
     /// carry it even if the console's own environment has it.
     async fn output_of(&self, args: &[String], key: Option<&str>) -> Result<std::process::Output> {
@@ -567,10 +567,10 @@ impl LocalLauncher {
         }
         // The console's own bearer token is not part of what a container runtime needs, and
         // the launched containers must never inherit it.
-        command.env_remove("ORBIT_CONSOLE_TOKEN");
+        command.env_remove("LIMES_CONSOLE_TOKEN");
         let child = spawn_retrying(&mut command).await.with_context(|| {
             format!(
-                "could not run {:?} (set ORBIT_LAUNCHER_CMD if the container runtime is not \
+                "could not run {:?} (set LIMES_LAUNCHER_CMD if the container runtime is not \
                  on PATH)",
                 self.settings.command
             )
@@ -619,7 +619,7 @@ impl Launcher for LocalLauncher {
 
 /// Where a session Pod's gateway finds its provider key.
 ///
-/// `Inline` is the launch-time value read from `ORBIT_PROVIDER_KEY_FILE`: the console builds
+/// `Inline` is the launch-time value read from `LIMES_PROVIDER_KEY_FILE`: the console builds
 /// it into the Pod spec and sends that spec on `kubectl`'s **stdin**. `Secret` is a reference
 /// to an existing Secret; the console never reads the key at all. The second form wins when
 /// both are configured (see [`K8sLauncher::gateway_key_source`]).
@@ -633,7 +633,7 @@ pub enum GatewayKeySource {
 
 /// The Kubernetes backend: one Pod per session, created through `kubectl`.
 ///
-/// `kubectl` is a **command**, not a library: `ORBIT_LAUNCHER_CMD` (default `kubectl`) is run
+/// `kubectl` is a **command**, not a library: `LIMES_LAUNCHER_CMD` (default `kubectl`) is run
 /// as a child process exactly as an operator would run it by hand, using the kubeconfig and
 /// ServiceAccount the operator already configured. That keeps the console free of a
 /// Kubernetes SDK, a TLS stack and a watch connection. The cost is that `status` is a poll of
@@ -648,7 +648,7 @@ impl K8sLauncher {
     /// Validate the Kubernetes-specific settings and that the `kubectl` command exists.
     ///
     /// Validation happens at **startup**, not at the first launch: a deployment that says
-    /// `ORBIT_LAUNCHER=k8s` with no `kubectl` on `PATH` is a configuration error, and finding
+    /// `LIMES_LAUNCHER=k8s` with no `kubectl` on `PATH` is a configuration error, and finding
     /// it when the console comes up is far cheaper than finding it on the first request.
     pub fn new(settings: LauncherSettings, home: PathBuf) -> Result<Self> {
         if !matches!(
@@ -656,14 +656,14 @@ impl K8sLauncher {
             "Always" | "IfNotPresent" | "Never"
         ) {
             bail!(
-                "ORBIT_LAUNCHER_PULL_POLICY must be Always, IfNotPresent or Never, got {:?}",
+                "LIMES_LAUNCHER_PULL_POLICY must be Always, IfNotPresent or Never, got {:?}",
                 settings.image_pull_policy
             );
         }
         if let Some(namespace) = settings.namespace.as_deref() {
             if !valid_dns1123_label(namespace) {
                 bail!(
-                    "ORBIT_LAUNCHER_NAMESPACE {namespace:?} is not a valid Kubernetes \
+                    "LIMES_LAUNCHER_NAMESPACE {namespace:?} is not a valid Kubernetes \
                      namespace name (lowercase DNS-1123 label)"
                 );
             }
@@ -671,17 +671,17 @@ impl K8sLauncher {
         if let Some(secret) = settings.key_secret.as_deref() {
             if !valid_dns1123_subdomain(secret) {
                 bail!(
-                    "ORBIT_LAUNCHER_KEY_SECRET {secret:?} is not a valid Kubernetes Secret \
+                    "LIMES_LAUNCHER_KEY_SECRET {secret:?} is not a valid Kubernetes Secret \
                      name (a lowercase DNS-1123 subdomain)"
                 );
             }
         }
         for (variable, value) in [
             (
-                "ORBIT_LAUNCHER_SKILLS_CONFIGMAP",
+                "LIMES_LAUNCHER_SKILLS_CONFIGMAP",
                 &settings.skills_config_map,
             ),
-            ("ORBIT_LAUNCHER_MCP_CONFIGMAP", &settings.mcp_config_map),
+            ("LIMES_LAUNCHER_MCP_CONFIGMAP", &settings.mcp_config_map),
         ] {
             if let Some(value) = value.as_deref() {
                 if !valid_dns1123_subdomain(value) {
@@ -694,15 +694,15 @@ impl K8sLauncher {
         }
         if settings.provider_key_file.is_none() && settings.key_secret.is_none() {
             bail!(
-                "ORBIT_LAUNCHER=k8s needs either {PROVIDER_KEY_FILE_VAR} (inlined into the \
-                 Pod spec at launch time) or ORBIT_LAUNCHER_KEY_SECRET (referenced by the \
+                "LIMES_LAUNCHER=k8s needs either {PROVIDER_KEY_FILE_VAR} (inlined into the \
+                 Pod spec at launch time) or LIMES_LAUNCHER_KEY_SECRET (referenced by the \
                  Pod and never read by the console); neither is configured"
             );
         }
         if !command_available(&settings.command) {
             bail!(
-                "ORBIT_LAUNCHER=k8s needs `kubectl`, but {:?} is not an executable on PATH.\n\n\
-                 Set ORBIT_LAUNCHER_CMD to the kubectl binary (or a wrapper that sets \
+                "LIMES_LAUNCHER=k8s needs `kubectl`, but {:?} is not an executable on PATH.\n\n\
+                 Set LIMES_LAUNCHER_CMD to the kubectl binary (or a wrapper that sets \
                  KUBECONFIG), and make sure the console's ServiceAccount may create, get and \
                  delete Pods in its namespace. The console only ever runs `kubectl` as a \
                  child process; it has no Kubernetes client library.",
@@ -719,8 +719,8 @@ impl K8sLauncher {
         }
         let Some(path) = self.settings.provider_key_file.as_deref() else {
             bail!(
-                "no provider key source is configured for ORBIT_LAUNCHER=k8s; set \
-                 {PROVIDER_KEY_FILE_VAR} or ORBIT_LAUNCHER_KEY_SECRET"
+                "no provider key source is configured for LIMES_LAUNCHER=k8s; set \
+                 {PROVIDER_KEY_FILE_VAR} or LIMES_LAUNCHER_KEY_SECRET"
             );
         };
         let text = std::fs::read_to_string(path).with_context(|| {
@@ -733,7 +733,7 @@ impl K8sLauncher {
         if key.is_empty() {
             bail!(
                 "the provider key file {} is empty (set {PROVIDER_KEY_FILE_VAR} or use \
-                 ORBIT_LAUNCHER_KEY_SECRET)",
+                 LIMES_LAUNCHER_KEY_SECRET)",
                 path.display()
             );
         }
@@ -772,12 +772,12 @@ impl K8sLauncher {
                 std::process::Stdio::null()
             });
         command.env_remove(GATEWAY_KEY_VAR);
-        command.env_remove("ORBIT_CONSOLE_TOKEN");
+        command.env_remove("LIMES_CONSOLE_TOKEN");
         // If writing the manifest fails, do not leave a half-fed `kubectl` behind.
         command.kill_on_drop(true);
         let mut child = spawn_retrying(&mut command).await.with_context(|| {
             format!(
-                "could not run {:?} (set ORBIT_LAUNCHER_CMD if kubectl is not on PATH)",
+                "could not run {:?} (set LIMES_LAUNCHER_CMD if kubectl is not on PATH)",
                 self.settings.command
             )
         })?;
@@ -1001,11 +1001,11 @@ pub fn pod_manifest(
 
     let mut gateway_env = vec![gateway_key];
     gateway_env.extend([
-        env_pair("ORBIT_GATEWAY_LISTEN", format!("127.0.0.1:{GATEWAY_PORT}")),
+        env_pair("LIMES_GATEWAY_LISTEN", format!("127.0.0.1:{GATEWAY_PORT}")),
         // The agent writes this file when the session ends and the gateway leaves with it.
-        env_pair("ORBIT_GATEWAY_EXIT_FILE", "/session/agent.done"),
+        env_pair("LIMES_GATEWAY_EXIT_FILE", "/session/agent.done"),
         // The authoritative usage ledger: written here, never mounted into the agent.
-        env_pair("ORBIT_AUDIT_FILE", "/audit/usage.jsonl"),
+        env_pair("LIMES_AUDIT_FILE", "/audit/usage.jsonl"),
     ]);
     // Attribution for the ledger, on the gateway only: the agent has no business knowing who
     // pays for the session (and it is not its credential anyway).
@@ -1014,21 +1014,21 @@ pub fn pod_manifest(
     }
 
     let mut agent_env = vec![
-        env_pair("ORBIT_LLM_PROXY", "1".to_string()),
+        env_pair("LIMES_LLM_PROXY", "1".to_string()),
         env_pair(
-            "ORBIT_API_BASE",
+            "LIMES_API_BASE",
             format!("http://127.0.0.1:{GATEWAY_PORT}/v1"),
         ),
-        env_pair("ORBIT_HOME", STATE_ROOT_IN_CONTAINER.to_string()),
-        env_pair("ORBIT_WORKDIR", WORKDIR_IN_CONTAINER.to_string()),
-        env_pair("ORBIT_SKILLS", "/skills".to_string()),
-        env_pair("ORBIT_MCP_CATALOG", "/mcp/catalog.json".to_string()),
-        env_pair("ORBIT_DONE_FILE", "/session/agent.done".to_string()),
+        env_pair("LIMES_HOME", STATE_ROOT_IN_CONTAINER.to_string()),
+        env_pair("LIMES_WORKDIR", WORKDIR_IN_CONTAINER.to_string()),
+        env_pair("LIMES_SKILLS", "/skills".to_string()),
+        env_pair("LIMES_MCP_CATALOG", "/mcp/catalog.json".to_string()),
+        env_pair("LIMES_DONE_FILE", "/session/agent.done".to_string()),
         // The workspace below is a read-only seed; the session works on a copy in `/state`.
-        env_pair("ORBIT_EPHEMERAL", "1".to_string()),
+        env_pair("LIMES_EPHEMERAL", "1".to_string()),
         // The person's side, read-only. Nothing mounts it writable, so a Pod's human channel
         // cannot be written by the session even if it finds the path.
-        env_pair("ORBIT_HUMAN_DIR", HUMAN_ROOT_IN_CONTAINER.to_string()),
+        env_pair("LIMES_HUMAN_DIR", HUMAN_ROOT_IN_CONTAINER.to_string()),
     ];
     if let Some(model) = spec
         .model
@@ -1036,10 +1036,10 @@ pub fn pod_manifest(
         .map(str::trim)
         .filter(|model| !model.is_empty())
     {
-        agent_env.push(env_pair("ORBIT_MODEL", model.to_string()));
+        agent_env.push(env_pair("LIMES_MODEL", model.to_string()));
     }
     if let Some(cost) = spec.max_cost_usd {
-        agent_env.push(env_pair("ORBIT_MAX_COST", format!("{cost}")));
+        agent_env.push(env_pair("LIMES_MAX_COST", format!("{cost}")));
     }
 
     let session_security = container_security_context();
@@ -1183,10 +1183,10 @@ fn read_only_volume(name: &str, config_map: Option<&str>) -> Value {
 
 // --- Pod names and the ownership labels ---------------------------------------------------
 
-/// The Pod name for a session: `freeorbit-<session>`, a legal DNS-1123 label.
+/// The Pod name for a session: `limes-<session>`, a legal DNS-1123 label.
 ///
 /// A session id is only required to be one path component, which is wider than DNS-1123:
-/// it may contain `_`, uppercase or a space. The Pod name (and the `freeorbit/session` label
+/// it may contain `_`, uppercase or a space. The Pod name (and the `limes/session` label
 /// value) therefore lowercases it and replaces every other character with `-`. A name that
 /// would exceed the 63-character label limit keeps a readable prefix plus a stable hash of
 /// the full id, so the mapping is deterministic and collisions need a hash collision, not
@@ -1198,7 +1198,7 @@ pub fn pod_name(session: &str) -> Result<String> {
     Ok(format!("{POD_PREFIX}{}", dns_escape(session, room)))
 }
 
-/// The `freeorbit/session` label value for a session (DNS-1123-safe, like the Pod name).
+/// The `limes/session` label value for a session (DNS-1123-safe, like the Pod name).
 pub fn session_label_value(session: &str) -> Result<String> {
     validate_session_id(session).map_err(|error| anyhow!("invalid session id: {error}"))?;
     Ok(dns_escape(session, 63))
@@ -1472,7 +1472,7 @@ pub fn handle_for_backend(session: &str, backend: &str) -> Result<SessionHandle>
     }
 }
 
-/// One line of `$ORBIT_HOME/launches.jsonl`: the console's record that it started a session.
+/// One line of `$LIMES_HOME/launches.jsonl`: the console's record that it started a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRecord {
     /// Unix seconds when the launch was recorded.
@@ -1672,15 +1672,15 @@ fn agent_arguments(
     ];
     args.extend(hardening_arguments());
     // The workspace is a **seed**, mounted read-only. The session copies it into its own
-    // state and works on the copy (`ORBIT_EPHEMERAL`), so `rm -rf` costs the copy and the
+    // state and works on the copy (`LIMES_EPHEMERAL`), so `rm -rf` costs the copy and the
     // real tree comes back as a diff. A writable mount here is how the console path used to
     // hand out the one irreversible action the runtime cannot take back.
     args.push("-v".to_string());
     args.push(format!("{}:{WORKDIR_IN_CONTAINER}:ro,z", workspace.display()));
-    // The agent's ORBIT_HOME (`/state`) is the console home *read-only*, so the model can
+    // The agent's LIMES_HOME (`/state`) is the console home *read-only*, so the model can
     // read its own session (and the audit record) but cannot forge either. Its own session
     // directory is the one writable mount, so `/state/sessions/<id>` is exactly the console's
-    // `$ORBIT_HOME/sessions/<id>`: the console reads what the agent wrote, without the
+    // `$LIMES_HOME/sessions/<id>`: the console reads what the agent wrote, without the
     // container being able to rewrite anything else.
     args.push("-v".to_string());
     args.push(format!("{}:{STATE_ROOT_IN_CONTAINER}:ro,z", home.display()));
@@ -1689,7 +1689,7 @@ fn agent_arguments(
         "{}:{STATE_ROOT_IN_CONTAINER}/sessions/{session}:z",
         state_dir.display()
     ));
-    // The workspace copy needs a writable place inside ORBIT_HOME; everything else under
+    // The workspace copy needs a writable place inside LIMES_HOME; everything else under
     // `/state` stays read-only, so a session can write its copy but not its own record.
     args.push("-v".to_string());
     args.push(format!(
@@ -1715,7 +1715,7 @@ fn agent_arguments(
 /// The gateway container: the provider credential's only home, sharing the agent's network.
 ///
 /// `owner` is the authenticated user the session is for. It goes to the **gateway** (never the
-/// agent) as `ORBIT_LEDGER_OWNER`, where the ledger writer records it on each usage line. It is
+/// agent) as `LIMES_LEDGER_OWNER`, where the ledger writer records it on each usage line. It is
 /// not a secret, so a plain `NAME=value` argument is fine; unlike the provider key, which is
 /// passed by name only so the value never appears in `ps`.
 fn gateway_arguments(image: &str, name: &str, agent: &str, owner: Option<&str>) -> Vec<String> {
@@ -1728,7 +1728,7 @@ fn gateway_arguments(image: &str, name: &str, agent: &str, owner: Option<&str>) 
     args.extend(hardening_arguments());
     args.push(format!("--network=container:{agent}"));
     args.push("-e".to_string());
-    args.push(format!("ORBIT_GATEWAY_LISTEN=127.0.0.1:{GATEWAY_PORT}"));
+    args.push(format!("LIMES_GATEWAY_LISTEN=127.0.0.1:{GATEWAY_PORT}"));
     if let Some(owner) = owner {
         args.push("-e".to_string());
         args.push(format!("{LEDGER_OWNER_VAR}={owner}"));
@@ -1746,18 +1746,18 @@ fn gateway_arguments(image: &str, name: &str, agent: &str, owner: Option<&str>) 
 /// The agent's environment, assembled separately from the gateway's so a key cannot leak in.
 fn agent_environment(spec: &SessionSpec) -> Vec<(&'static str, String)> {
     let mut env = vec![
-        ("ORBIT_LLM_PROXY", "1".to_string()),
+        ("LIMES_LLM_PROXY", "1".to_string()),
         (
-            "ORBIT_API_BASE",
+            "LIMES_API_BASE",
             format!("http://127.0.0.1:{GATEWAY_PORT}/v1"),
         ),
-        ("ORBIT_HOME", STATE_ROOT_IN_CONTAINER.to_string()),
-        ("ORBIT_WORKDIR", WORKDIR_IN_CONTAINER.to_string()),
+        ("LIMES_HOME", STATE_ROOT_IN_CONTAINER.to_string()),
+        ("LIMES_WORKDIR", WORKDIR_IN_CONTAINER.to_string()),
         // The workspace is a copy; the diff comes back with the session.
-        ("ORBIT_EPHEMERAL", "1".to_string()),
+        ("LIMES_EPHEMERAL", "1".to_string()),
         // Where the person's words are, read-only. The host reads this path instead of the
         // session directory, which the model can write.
-        ("ORBIT_HUMAN_DIR", HUMAN_ROOT_IN_CONTAINER.to_string()),
+        ("LIMES_HUMAN_DIR", HUMAN_ROOT_IN_CONTAINER.to_string()),
     ];
     if let Some(model) = spec
         .model
@@ -1765,10 +1765,10 @@ fn agent_environment(spec: &SessionSpec) -> Vec<(&'static str, String)> {
         .map(str::trim)
         .filter(|m| !m.is_empty())
     {
-        env.push(("ORBIT_MODEL", model.to_string()));
+        env.push(("LIMES_MODEL", model.to_string()));
     }
     if let Some(cost) = spec.max_cost_usd {
-        env.push(("ORBIT_MAX_COST", format!("{cost}")));
+        env.push(("LIMES_MAX_COST", format!("{cost}")));
     }
     env
 }
@@ -1913,7 +1913,7 @@ mod tests {
             ..Default::default()
         };
         let args = agent_arguments(
-            "freeorbit:test",
+            "limes:test",
             "1a2b3c-abcdef",
             Path::new("/srv/work"),
             Path::new("/srv/home"),
@@ -1921,30 +1921,30 @@ mod tests {
             Path::new("/srv/home/human/1a2b3c-abcdef"),
             Path::new("/srv/home/ephemeral/1a2b3c-abcdef"),
             &spec,
-            "freeorbit-1a2b3c-abcdef",
+            "limes-1a2b3c-abcdef",
         );
         assert_eq!(args.first().map(String::as_str), Some("run"));
         assert!(args.contains(&"-d".to_string()));
-        assert!(args.contains(&"freeorbit:test".to_string()));
+        assert!(args.contains(&"limes:test".to_string()));
         // The seed is read-only and the copy has its own writable mount: a launcher session
         // cannot destroy the real tree any more than a CLI one can.
         assert!(args.contains(&"/srv/work:/work:ro,z".to_string()));
-        assert!(args.contains(&"ORBIT_EPHEMERAL=1".to_string()));
+        assert!(args.contains(&"LIMES_EPHEMERAL=1".to_string()));
         assert!(args.contains(
             &"/srv/home/ephemeral/1a2b3c-abcdef:/state/ephemeral/1a2b3c-abcdef:z".to_string()
         ));
         // The human's side is read-only and outside the session directory: the model cannot
         // write it even by guessing the path.
         assert!(args.contains(&"/srv/home/human/1a2b3c-abcdef:/human:ro,z".to_string()));
-        assert!(args.contains(&"ORBIT_HUMAN_DIR=/human".to_string()));
+        assert!(args.contains(&"LIMES_HUMAN_DIR=/human".to_string()));
         assert!(args.contains(&"/srv/home:/state:ro,z".to_string()));
         assert!(args.contains(
             &"/srv/home/sessions/1a2b3c-abcdef:/state/sessions/1a2b3c-abcdef:z".to_string()
         ));
-        assert!(args.contains(&"ORBIT_HOME=/state".to_string()));
-        assert!(args.contains(&"ORBIT_WORKDIR=/work".to_string()));
-        assert!(args.contains(&"ORBIT_MODEL=test-model".to_string()));
-        assert!(args.contains(&"ORBIT_MAX_COST=1.5".to_string()));
+        assert!(args.contains(&"LIMES_HOME=/state".to_string()));
+        assert!(args.contains(&"LIMES_WORKDIR=/work".to_string()));
+        assert!(args.contains(&"LIMES_MODEL=test-model".to_string()));
+        assert!(args.contains(&"LIMES_MAX_COST=1.5".to_string()));
         // The session and the task are the last two arguments, after `run --session`.
         assert_eq!(
             &args[args.len() - 4..],
@@ -1958,19 +1958,19 @@ mod tests {
         assert_eq!(args.last(), Some(&"tidy the build".to_string()));
         // No key material, by name or value, may be in the agent's arguments.
         assert!(!args.iter().any(|arg| arg == GATEWAY_KEY_VAR));
-        assert!(!args.iter().any(|arg| arg.contains("ORBIT_API_KEY")));
+        assert!(!args.iter().any(|arg| arg.contains("LIMES_API_KEY")));
     }
 
     #[test]
     fn the_gateway_arguments_name_the_key_without_carrying_it() {
         let args = gateway_arguments(
-            "freeorbit:test",
-            "freeorbit-1a2b3c-abcdef-gateway",
-            "freeorbit-1a2b3c-abcdef",
+            "limes:test",
+            "limes-1a2b3c-abcdef-gateway",
+            "limes-1a2b3c-abcdef",
             None,
         );
-        assert!(args.contains(&"--network=container:freeorbit-1a2b3c-abcdef".to_string()));
-        assert!(args.contains(&"ORBIT_GATEWAY_LISTEN=127.0.0.1:18990".to_string()));
+        assert!(args.contains(&"--network=container:limes-1a2b3c-abcdef".to_string()));
+        assert!(args.contains(&"LIMES_GATEWAY_LISTEN=127.0.0.1:18990".to_string()));
         // The variable is named, the value is inherited from the runtime's environment.
         let key_index = args
             .iter()
@@ -1978,7 +1978,7 @@ mod tests {
             .expect("the gateway gets the key variable");
         assert_eq!(args[key_index - 1], "-e");
         assert!(
-            !args.iter().any(|arg| arg.starts_with("ORBIT_API_KEY=")),
+            !args.iter().any(|arg| arg.starts_with("LIMES_API_KEY=")),
             "the key must not be passed as NAME=value on the command line"
         );
         assert!(args.contains(&GATEWAY_ENTRYPOINT.to_string()));
@@ -1987,7 +1987,7 @@ mod tests {
     #[test]
     fn a_launch_record_is_appended_and_read_back() {
         let root = std::env::temp_dir().join(format!(
-            "orbit-launcher-record-{}-{}",
+            "limes-launcher-record-{}-{}",
             std::process::id(),
             now_seconds()
         ));
@@ -1998,8 +1998,8 @@ mod tests {
             backend: BACKEND_LOCAL.into(),
             task: "tidy the build".into(),
             containers: vec![
-                "freeorbit-1a2b3c-abcdef".into(),
-                "freeorbit-1a2b3c-abcdef-gateway".into(),
+                "limes-1a2b3c-abcdef".into(),
+                "limes-1a2b3c-abcdef-gateway".into(),
             ],
             owner: Some("alice".into()),
         };
@@ -2021,9 +2021,9 @@ mod tests {
     #[test]
     fn the_gateway_is_told_who_owns_the_session() {
         let args = gateway_arguments(
-            "freeorbit:test",
-            "freeorbit-1a2b3c-abcdef-gateway",
-            "freeorbit-1a2b3c-abcdef",
+            "limes:test",
+            "limes-1a2b3c-abcdef-gateway",
+            "limes-1a2b3c-abcdef",
             Some("alice"),
         );
         assert!(
@@ -2037,7 +2037,7 @@ mod tests {
             ..Default::default()
         };
         let agent = agent_arguments(
-            "freeorbit:test",
+            "limes:test",
             "1a2b3c-abcdef",
             Path::new("/srv/work"),
             Path::new("/srv/home"),
@@ -2045,19 +2045,19 @@ mod tests {
             Path::new("/srv/home/human/1a2b3c-abcdef"),
             Path::new("/srv/home/ephemeral/1a2b3c-abcdef"),
             &spec,
-            "freeorbit-1a2b3c-abcdef",
+            "limes-1a2b3c-abcdef",
         );
         assert!(!agent.iter().any(|arg| arg.contains(LEDGER_OWNER_VAR)));
 
         // No owner, no variable: an unauthenticated launcher call records none.
-        let args = gateway_arguments("freeorbit:test", "g", "a", None);
+        let args = gateway_arguments("limes:test", "g", "a", None);
         assert!(!args.iter().any(|arg| arg.contains(LEDGER_OWNER_VAR)));
     }
 
     #[test]
     fn the_owner_file_is_written_once_and_never_overwritten() {
         let root = std::env::temp_dir().join(format!(
-            "orbit-owner-file-{}-{}",
+            "limes-owner-file-{}-{}",
             std::process::id(),
             now_seconds()
         ));
@@ -2094,8 +2094,8 @@ mod tests {
         assert_eq!(
             handle.containers,
             vec![
-                "freeorbit-1a2b3c-abcdef".to_string(),
-                "freeorbit-1a2b3c-abcdef-gateway".to_string()
+                "limes-1a2b3c-abcdef".to_string(),
+                "limes-1a2b3c-abcdef-gateway".to_string()
             ]
         );
         assert!(handle_for_session("../etc").is_err());

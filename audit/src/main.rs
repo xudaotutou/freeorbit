@@ -1,4 +1,4 @@
-//! `orbitd-audit`: verify, summarise, export and seal the gateway's usage ledger.
+//! `limes-audit`: verify, summarise, export and seal the gateway's usage ledger.
 //!
 //! Exit codes are part of the interface and are what a script (or a CI gate) branches on:
 //!
@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow};
-use orbit_audit::chain::{ChainBreak, ChainReport, read_ledger, read_raw_ledger, verify_chain};
-use orbit_audit::export::{export, Filter, Format};
-use orbit_audit::seal::{check_seal, compute_seal, read_key_file, read_seal, write_seal};
-use orbit_audit::summary::{Spend, Summary, spend, summarize};
+use limes_audit::chain::{ChainBreak, ChainReport, read_ledger, read_raw_ledger, verify_chain};
+use limes_audit::export::{export, Filter, Format};
+use limes_audit::seal::{check_seal, compute_seal, read_key_file, read_seal, write_seal};
+use limes_audit::summary::{Spend, Summary, spend, summarize};
 use serde::Serialize;
 
 /// Exit code for a ledger that failed verification.
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     match dispatch(&args) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("orbitd-audit: {error:#}");
+            eprintln!("limes-audit: {error:#}");
             ExitCode::from(EXIT_USAGE)
         }
     }
@@ -47,7 +47,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
     let Some(command) = args.first() else {
         print_help();
         return Err(anyhow!(
-            "no command given (try `orbitd-audit --help`)"
+            "no command given (try `limes-audit --help`)"
         ));
     };
     let rest = &args[1..];
@@ -79,7 +79,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
         "export" => export_command(rest),
         "seal" => seal_command(rest),
         other => Err(anyhow!(
-            "unknown command {other:?} (try `orbitd-audit --help`)"
+            "unknown command {other:?} (try `limes-audit --help`)"
         )),
     }
 }
@@ -87,15 +87,15 @@ fn dispatch(args: &[String]) -> Result<u8> {
 fn print_help() {
     println!(
         "\
-orbitd-audit — verify, summarise, export and seal the gateway's usage ledger
+limes-audit — verify, summarise, export and seal the gateway's usage ledger
 
 usage:
-  orbitd-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
-  orbitd-audit hashchain check <usage.jsonl> [--json]
-  orbitd-audit summary <usage.jsonl> [--json] [--by-owner]
-  orbitd-audit spend <usage.jsonl> --owner <name> [--json]
-  orbitd-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>]
-  orbitd-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
+  limes-audit verify <usage.jsonl> [--json] [--seal <file.seal> --key-file <key>]
+  limes-audit hashchain check <usage.jsonl> [--json]
+  limes-audit summary <usage.jsonl> [--json] [--by-owner]
+  limes-audit spend <usage.jsonl> --owner <name> [--json]
+  limes-audit export <usage.jsonl> --format jsonl|csv [--since <unix-seconds>] [--until <unix-seconds>] [--model <name>]
+  limes-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]
 
 The ledger is the gateway's record of forwarded model calls: one JSON line per call, each
 line carrying `prev` (the previous line's hash) and `hash` (SHA-256 of the line). `verify`
@@ -103,7 +103,7 @@ recomputes both and reports the first line that does not add up. A seal is an HM
 over the whole file under an operator-held key; it is what catches truncation and edits that
 leave a still-valid chain.
 
-When the gateway runs with ORBIT_LEDGER_OWNER, each line also carries an `owner` field, and
+When the gateway runs with LIMES_LEDGER_OWNER, each line also carries an `owner` field, and
 `summary` groups by it (lines without one are shown as `unowned`) while `spend --owner <name>`
 totals one owner's calls. That label is attribution, not authentication: the gateway copies
 it from its environment, so it is only as trustworthy as the process configuration.
@@ -199,7 +199,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyOptions> {
         return Err(anyhow!("--key-file only has meaning together with --seal <file.seal>"));
     }
     Ok(VerifyOptions {
-        ledger: require_path(ledger, "verify", "orbitd-audit verify <usage.jsonl>")?,
+        ledger: require_path(ledger, "verify", "limes-audit verify <usage.jsonl>")?,
         json,
         seal,
         key_file,
@@ -412,7 +412,7 @@ fn gate_chain(path: &Path, allow_broken: bool) -> Result<Option<ChainState>> {
     if !allow_broken {
         eprintln!(
             "{}: the ledger's hash chain is broken at line {} — {}\n\n\
-             These numbers would not be evidence of anything. Run `orbitd-audit verify {}` for \
+             These numbers would not be evidence of anything. Run `limes-audit verify {}` for \
              the full report, or pass --allow-broken to read the file anyway (forensics only; \
              the totals will be wrong).",
             path.display(),
@@ -425,7 +425,7 @@ fn gate_chain(path: &Path, allow_broken: bool) -> Result<Option<ChainState>> {
         return Ok(None);
     }
     eprintln!(
-        "orbitd-audit: WARNING: the chain is broken at line {} ({}); reading anyway because \
+        "limes-audit: WARNING: the chain is broken at line {} ({}); reading anyway because \
          --allow-broken was given. These totals are NOT evidence.",
         line,
         break_description
@@ -474,7 +474,7 @@ fn summary_command(args: &[String]) -> Result<u8> {
             }
         }
     }
-    let ledger = require_path(ledger, "summary", "orbitd-audit summary <usage.jsonl>")?;
+    let ledger = require_path(ledger, "summary", "limes-audit summary <usage.jsonl>")?;
     let Some(chain) = gate_chain(&ledger, allow_broken)? else {
         return Ok(1);
     };
@@ -535,10 +535,10 @@ fn spend_command(args: &[String]) -> Result<u8> {
             }
         }
     }
-    let ledger = require_path(ledger, "spend", "orbitd-audit spend <usage.jsonl> --owner <name>")?;
+    let ledger = require_path(ledger, "spend", "limes-audit spend <usage.jsonl> --owner <name>")?;
     let owner = owner.ok_or_else(|| {
         anyhow!(
-            "spend needs --owner <name>: `orbitd-audit spend <usage.jsonl> --owner alice` (the reserved name `unowned` totals the lines with no owner)"
+            "spend needs --owner <name>: `limes-audit spend <usage.jsonl> --owner alice` (the reserved name `unowned` totals the lines with no owner)"
         )
     })?;
     let Some(chain) = gate_chain(&ledger, allow_broken)? else {
@@ -606,7 +606,7 @@ fn export_command(args: &[String]) -> Result<u8> {
             }
         }
     }
-    let ledger = require_path(ledger, "export", "orbitd-audit export <usage.jsonl> --format jsonl|csv")?;
+    let ledger = require_path(ledger, "export", "limes-audit export <usage.jsonl> --format jsonl|csv")?;
     let format = format.ok_or_else(|| {
         anyhow!("export needs --format: `--format jsonl` for the exact lines, `--format csv` for a table")
     })?;
@@ -627,7 +627,7 @@ fn export_command(args: &[String]) -> Result<u8> {
     // consume stdout whole.
     let _ = out.flush();
     eprintln!(
-        "orbitd-audit: exported {rows} line(s) from {} as {format}",
+        "limes-audit: exported {rows} line(s) from {} as {format}",
         ledger.display()
     );
     Ok(0)
@@ -664,7 +664,7 @@ fn seal_command(args: &[String]) -> Result<u8> {
     let ledger = require_path(
         ledger,
         "seal",
-        "orbitd-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]",
+        "limes-audit seal <usage.jsonl> --key-file <key> [--out <file.seal>]",
     )?;
     let key_file = key_file.ok_or_else(|| {
         anyhow!("seal needs --key-file <path>: the key is what makes the seal unforgeable")
@@ -676,7 +676,7 @@ fn seal_command(args: &[String]) -> Result<u8> {
     let report = verify_chain(&raw);
     if let Some(broken) = &report.broken {
         eprintln!(
-            "orbitd-audit: refusing to seal {}: its chain does not verify (line {})",
+            "limes-audit: refusing to seal {}: its chain does not verify (line {})",
             ledger.display(),
             broken.line()
         );

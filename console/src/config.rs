@@ -1,7 +1,7 @@
 //! Startup configuration, read from the environment once and then passed around.
 //!
 //! The one non-negotiable rule lives here: **no token, no process**. A console that came up
-//! without `ORBIT_CONSOLE_TOKEN` would be an open control plane on whatever interface it
+//! without `LIMES_CONSOLE_TOKEN` would be an open control plane on whatever interface it
 //! bound (or, at best, an unusable one), so an unset, blank or malformed token is a startup
 //! failure with instructions rather than a warning or a generated default.
 //!
@@ -23,37 +23,37 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:18991";
 pub const DEFAULT_UI_DIST: &str = "ui/dist";
 
 /// The bearer token every request except `GET /api/health` must carry.
-pub const TOKEN_VAR: &str = "ORBIT_CONSOLE_TOKEN";
+pub const TOKEN_VAR: &str = "LIMES_CONSOLE_TOKEN";
 
 /// Where to listen (`host:port`; the default is `127.0.0.1:18991`).
-pub const LISTEN_VAR: &str = "ORBIT_CONSOLE_LISTEN";
+pub const LISTEN_VAR: &str = "LIMES_CONSOLE_LISTEN";
 
 /// The sessions root's parent, resolved exactly as the host resolves it.
-pub const HOME_VAR: &str = "ORBIT_HOME";
+pub const HOME_VAR: &str = "LIMES_HOME";
 
 /// Optional override for the directory holding the built UI (`ui/dist` by default).
-pub const UI_DIST_VAR: &str = "ORBIT_UI_DIST";
+pub const UI_DIST_VAR: &str = "LIMES_UI_DIST";
 
 /// Which launch backend to use: `none` (read-only, the default) or `local`.
 ///
 /// `none` keeps a read-only deployment working: the console still reads, shows and messages
 /// sessions, but `POST /api/sessions` answers 501 instead of starting anything. Starting a
 /// session is a deliberate operational choice, so it is opt-in.
-pub const LAUNCHER_VAR: &str = "ORBIT_LAUNCHER";
+pub const LAUNCHER_VAR: &str = "LIMES_LAUNCHER";
 
 /// The command a launch backend shells out to: `podman` for `local`, `kubectl` for `k8s`.
 ///
 /// Both backends execute a command, not a client library; see the module docs in
 /// `launcher.rs` and ADR 0006.
-pub const LAUNCHER_CMD_VAR: &str = "ORBIT_LAUNCHER_CMD";
+pub const LAUNCHER_CMD_VAR: &str = "LIMES_LAUNCHER_CMD";
 
-/// The image a launched session runs (`freeorbit:dev` by default, both backends).
-pub const LAUNCHER_IMAGE_VAR: &str = "ORBIT_LAUNCHER_IMAGE";
+/// The image a launched session runs (`limes:dev` by default, both backends).
+pub const LAUNCHER_IMAGE_VAR: &str = "LIMES_LAUNCHER_IMAGE";
 
 /// The Kubernetes namespace to create a session Pod in (`--namespace` on every `kubectl`).
 ///
 /// Unset means the current context's namespace, exactly as a bare `kubectl create` would.
-pub const LAUNCHER_NAMESPACE_VAR: &str = "ORBIT_LAUNCHER_NAMESPACE";
+pub const LAUNCHER_NAMESPACE_VAR: &str = "LIMES_LAUNCHER_NAMESPACE";
 
 /// The name of an existing Secret whose data key holds the provider key.
 ///
@@ -61,61 +61,61 @@ pub const LAUNCHER_NAMESPACE_VAR: &str = "ORBIT_LAUNCHER_NAMESPACE";
 /// Secret (`secretKeyRef`) and the console never reads the key at all. The Secret must live
 /// in [`LAUNCHER_NAMESPACE_VAR`] (or the current namespace) and have one data key,
 /// [`crate::launcher::KEY_SECRET_FIELD`].
-pub const LAUNCHER_KEY_SECRET_VAR: &str = "ORBIT_LAUNCHER_KEY_SECRET";
+pub const LAUNCHER_KEY_SECRET_VAR: &str = "LIMES_LAUNCHER_KEY_SECRET";
 
 /// The `imagePullPolicy` for a session Pod: `Always`, `IfNotPresent` (default) or `Never`.
-pub const LAUNCHER_PULL_POLICY_VAR: &str = "ORBIT_LAUNCHER_PULL_POLICY";
+pub const LAUNCHER_PULL_POLICY_VAR: &str = "LIMES_LAUNCHER_PULL_POLICY";
 
 /// CPU request for a session Pod's agent container (`250m` by default for `k8s`).
-pub const LAUNCHER_CPU_REQUEST_VAR: &str = "ORBIT_LAUNCHER_CPU_REQUEST";
+pub const LAUNCHER_CPU_REQUEST_VAR: &str = "LIMES_LAUNCHER_CPU_REQUEST";
 
 /// CPU limit for a session Pod's agent container (`2` by default for `k8s`).
-pub const LAUNCHER_CPU_LIMIT_VAR: &str = "ORBIT_LAUNCHER_CPU_LIMIT";
+pub const LAUNCHER_CPU_LIMIT_VAR: &str = "LIMES_LAUNCHER_CPU_LIMIT";
 
 /// Memory request for a session Pod's agent container (`256Mi` by default for `k8s`).
-pub const LAUNCHER_MEMORY_REQUEST_VAR: &str = "ORBIT_LAUNCHER_MEMORY_REQUEST";
+pub const LAUNCHER_MEMORY_REQUEST_VAR: &str = "LIMES_LAUNCHER_MEMORY_REQUEST";
 
 /// Memory limit for a session Pod's agent container (`2Gi` by default for `k8s`).
-pub const LAUNCHER_MEMORY_LIMIT_VAR: &str = "ORBIT_LAUNCHER_MEMORY_LIMIT";
+pub const LAUNCHER_MEMORY_LIMIT_VAR: &str = "LIMES_LAUNCHER_MEMORY_LIMIT";
 
 /// A ConfigMap to mount read-only at `/skills` instead of an emptyDir.
 ///
 /// The skills catalog is plain text; a ConfigMap is how a cluster ships it. Unset means an
 /// empty emptyDir, which is the safe default (no catalog).
-pub const LAUNCHER_SKILLS_CONFIGMAP_VAR: &str = "ORBIT_LAUNCHER_SKILLS_CONFIGMAP";
+pub const LAUNCHER_SKILLS_CONFIGMAP_VAR: &str = "LIMES_LAUNCHER_SKILLS_CONFIGMAP";
 
 /// A ConfigMap to mount read-only at `/mcp` instead of an emptyDir (the `catalog.json`).
-pub const LAUNCHER_MCP_CONFIGMAP_VAR: &str = "ORBIT_LAUNCHER_MCP_CONFIGMAP";
+pub const LAUNCHER_MCP_CONFIGMAP_VAR: &str = "LIMES_LAUNCHER_MCP_CONFIGMAP";
 
 /// A PersistentVolumeClaim for the session record (`/state`) instead of an `emptyDir`.
 ///
 /// Without it, a session Pod's record — transcript, meta, logs — dies with the Pod, so the
 /// console cannot show the session and nobody can read it afterwards. With it, the record
 /// outlives the Pod exactly as it does in the single-host deployment.
-pub const LAUNCHER_STATE_PVC_VAR: &str = "ORBIT_LAUNCHER_STATE_PVC";
+pub const LAUNCHER_STATE_PVC_VAR: &str = "LIMES_LAUNCHER_STATE_PVC";
 
 /// A PersistentVolumeClaim for the gateway's usage ledger (`/audit`) instead of an `emptyDir`.
 ///
 /// The ledger is the authoritative record of what a session spent. An `emptyDir` makes that
 /// claim false for Kubernetes sessions: the record disappears when the Pod does.
-pub const LAUNCHER_AUDIT_PVC_VAR: &str = "ORBIT_LAUNCHER_AUDIT_PVC";
+pub const LAUNCHER_AUDIT_PVC_VAR: &str = "LIMES_LAUNCHER_AUDIT_PVC";
 
 /// A file holding the provider key that the *gateway* sidecar of a launched session gets.
 ///
 /// Only the gateway container receives this value; the agent container never does. The
 /// console reads the file at launch time and hands it to the runtime's own environment (it
 /// is never put on a command line, logged or written anywhere). Required when
-/// `ORBIT_LAUNCHER=local`.
-pub const PROVIDER_KEY_FILE_VAR: &str = "ORBIT_PROVIDER_KEY_FILE";
+/// `LIMES_LAUNCHER=local`.
+pub const PROVIDER_KEY_FILE_VAR: &str = "LIMES_PROVIDER_KEY_FILE";
 
-/// The default container runtime command for `ORBIT_LAUNCHER=local`.
+/// The default container runtime command for `LIMES_LAUNCHER=local`.
 pub const DEFAULT_LAUNCHER_CMD: &str = "podman";
 
-/// The default Kubernetes command for `ORBIT_LAUNCHER=k8s`.
+/// The default Kubernetes command for `LIMES_LAUNCHER=k8s`.
 pub const DEFAULT_KUBECTL_CMD: &str = "kubectl";
 
 /// The default image for a launched session.
-pub const DEFAULT_LAUNCHER_IMAGE: &str = "freeorbit:dev";
+pub const DEFAULT_LAUNCHER_IMAGE: &str = "limes:dev";
 
 /// The default `imagePullPolicy` for a session Pod.
 pub const DEFAULT_PULL_POLICY: &str = "IfNotPresent";
@@ -134,55 +134,55 @@ pub const DEFAULT_MEMORY_LIMIT: &str = "2Gi";
 
 // --- multi-user authentication ------------------------------------------------------------
 //
-// `ORBIT_CONSOLE_AUTH` picks the identity source; every mode turns into one
+// `LIMES_CONSOLE_AUTH` picks the identity source; every mode turns into one
 // [`crate::auth::Identity`] and the rest of the console is written against that. The modes are
 // deliberately narrow: the console sits behind a proxy or on loopback, and it verifies who the
 // caller is rather than storing a user database.
 
 /// The identity mode: `token` (the default, one shared bearer token), `header` (a trusted
 /// proxy's `X-Forwarded-User`) or `jwt` (an HS256 token from an SSO issuer).
-pub const AUTH_VAR: &str = "ORBIT_CONSOLE_AUTH";
+pub const AUTH_VAR: &str = "LIMES_CONSOLE_AUTH";
 
 /// Token mode: the user name the single shared token stands for (`operator` by default).
 ///
 /// Token mode is a single-user deployment: the identity is always this name and always an
 /// administrator, which is exactly the behaviour the console had before multi-user existed.
-pub const TOKEN_USER_VAR: &str = "ORBIT_CONSOLE_TOKEN_USER";
+pub const TOKEN_USER_VAR: &str = "LIMES_CONSOLE_TOKEN_USER";
 
 /// Header mode: which request header carries the authenticated user (`X-Forwarded-User`).
 ///
 /// Only honoured when the console listens on loopback: trusting a header on a reachable
 /// socket would be delegating authentication to the network.
-pub const USER_HEADER_VAR: &str = "ORBIT_CONSOLE_USER_HEADER";
+pub const USER_HEADER_VAR: &str = "LIMES_CONSOLE_USER_HEADER";
 
 /// Header mode: an optional shared secret the proxy must also send.
-pub const PROXY_SECRET_VAR: &str = "ORBIT_CONSOLE_PROXY_SECRET";
+pub const PROXY_SECRET_VAR: &str = "LIMES_CONSOLE_PROXY_SECRET";
 
 /// Header mode: the header carrying [`PROXY_SECRET_VAR`] (`X-Proxy-Secret`).
-pub const PROXY_SECRET_HEADER_VAR: &str = "ORBIT_CONSOLE_PROXY_SECRET_HEADER";
+pub const PROXY_SECRET_HEADER_VAR: &str = "LIMES_CONSOLE_PROXY_SECRET_HEADER";
 
-/// Header mode: an optional user who is an administrator (`ORBIT_CONSOLE_ADMIN_USER`).
+/// Header mode: an optional user who is an administrator (`LIMES_CONSOLE_ADMIN_USER`).
 ///
 /// Header mode trusts the proxy for authentication, not for roles. The proxy cannot promote
 /// anyone: the one administrator, when a deployment needs one, comes from the console's own
 /// configuration. Unset means no administrator in header mode.
-pub const ADMIN_USER_VAR: &str = "ORBIT_CONSOLE_ADMIN_USER";
+pub const ADMIN_USER_VAR: &str = "LIMES_CONSOLE_ADMIN_USER";
 
-/// JWT mode: the HS256 shared secret (`ORBIT_CONSOLE_JWT_SECRET`).
-pub const JWT_SECRET_VAR: &str = "ORBIT_CONSOLE_JWT_SECRET";
+/// JWT mode: the HS256 shared secret (`LIMES_CONSOLE_JWT_SECRET`).
+pub const JWT_SECRET_VAR: &str = "LIMES_CONSOLE_JWT_SECRET";
 
 /// JWT mode: a JWKS/PEM file for RS256. Accepted as configuration but **refused at startup**
 /// in this build: Phase 1 verifies HS256 only (see `src/jwt.rs` and `docs/multi-user.md`).
-pub const JWT_JWKS_FILE_VAR: &str = "ORBIT_CONSOLE_JWT_JWKS_FILE";
+pub const JWT_JWKS_FILE_VAR: &str = "LIMES_CONSOLE_JWT_JWKS_FILE";
 
 /// JWT mode: when set, the token's `iss` must equal this.
-pub const JWT_ISSUER_VAR: &str = "ORBIT_CONSOLE_JWT_ISSUER";
+pub const JWT_ISSUER_VAR: &str = "LIMES_CONSOLE_JWT_ISSUER";
 
 /// JWT mode: when set, the token's `aud` must contain this.
-pub const JWT_AUDIENCE_VAR: &str = "ORBIT_CONSOLE_JWT_AUDIENCE";
+pub const JWT_AUDIENCE_VAR: &str = "LIMES_CONSOLE_JWT_AUDIENCE";
 
 /// JWT mode: the role that makes an identity an administrator (`admin` by default).
-pub const ADMIN_ROLE_VAR: &str = "ORBIT_CONSOLE_ADMIN_ROLE";
+pub const ADMIN_ROLE_VAR: &str = "LIMES_CONSOLE_ADMIN_ROLE";
 
 /// The default header a proxy is expected to set (header mode).
 pub const DEFAULT_USER_HEADER: &str = "X-Forwarded-User";
@@ -204,22 +204,22 @@ pub const MIN_JWT_SECRET_BYTES: usize = 16;
 // --- quotas and retention -----------------------------------------------------------------
 
 /// The maximum number of concurrently active sessions one owner may have (0 = unlimited).
-pub const MAX_SESSIONS_VAR: &str = "ORBIT_MAX_SESSIONS_PER_OWNER";
+pub const MAX_SESSIONS_VAR: &str = "LIMES_MAX_SESSIONS_PER_OWNER";
 
 /// The maximum spend one owner may have on record before a new launch is refused
 /// (0 = unlimited). Read from the gateway's usage ledger, which must carry the optional
 /// `owner` field for this to mean anything.
-pub const MAX_SPEND_VAR: &str = "ORBIT_MAX_SPEND_USD_PER_OWNER";
+pub const MAX_SPEND_VAR: &str = "LIMES_MAX_SPEND_USD_PER_OWNER";
 
-/// How many days a disposable workspace copy under `$ORBIT_HOME/ephemeral/` is kept
+/// How many days a disposable workspace copy under `$LIMES_HOME/ephemeral/` is kept
 /// (0 = never prune). Session records under `sessions/` are never pruned.
-pub const RETENTION_DAYS_VAR: &str = "ORBIT_RETENTION_DAYS";
+pub const RETENTION_DAYS_VAR: &str = "LIMES_RETENTION_DAYS";
 
 /// The gateway's authoritative usage ledger, as the console reads it for the spend quota.
 ///
 /// This is the same variable the gateway writes with; when unset the console reads
-/// `$ORBIT_HOME/audit/usage.jsonl`.
-pub const AUDIT_FILE_VAR: &str = "ORBIT_AUDIT_FILE";
+/// `$LIMES_HOME/audit/usage.jsonl`.
+pub const AUDIT_FILE_VAR: &str = "LIMES_AUDIT_FILE";
 
 /// How often the retention sweep runs after the startup one: every 6 hours.
 pub const RETENTION_INTERVAL_SECS: u64 = 6 * 60 * 60;
@@ -227,7 +227,7 @@ pub const RETENTION_INTERVAL_SECS: u64 = 6 * 60 * 60;
 /// Which identity source the console was configured with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {
-    /// One shared bearer token; the identity is `ORBIT_CONSOLE_TOKEN_USER` and an admin.
+    /// One shared bearer token; the identity is `LIMES_CONSOLE_TOKEN_USER` and an admin.
     Token,
     /// A trusted proxy's user header; loopback listeners only.
     Header,
@@ -246,7 +246,7 @@ impl AuthMode {
     }
 }
 
-/// Everything `ORBIT_CONSOLE_AUTH` selects: the mode and the settings that mode needs.
+/// Everything `LIMES_CONSOLE_AUTH` selects: the mode and the settings that mode needs.
 ///
 /// One struct rather than an enum of settings keeps `Config` (and every test that builds one)
 /// simple: a test sets the mode and the two fields it exercises, and the rest stay at their
@@ -397,9 +397,9 @@ impl std::fmt::Debug for AuthSettings {
 pub enum LauncherBackend {
     /// No session can be started here; the console is read-mostly (the default).
     None,
-    /// One container pair per session, started through `ORBIT_LAUNCHER_CMD` (podman).
+    /// One container pair per session, started through `LIMES_LAUNCHER_CMD` (podman).
     Local,
-    /// One Pod per session, created/deleted through `ORBIT_LAUNCHER_CMD` (kubectl).
+    /// One Pod per session, created/deleted through `LIMES_LAUNCHER_CMD` (kubectl).
     K8s,
 }
 
@@ -478,7 +478,7 @@ impl Default for LauncherSettings {
 /// Everything the process needs to run. Built once at startup; the HTTP layer only reads it.
 #[derive(Clone)]
 pub struct Config {
-    /// `$ORBIT_HOME`: sessions live at `<home>/sessions/<id>`.
+    /// `$LIMES_HOME`: sessions live at `<home>/sessions/<id>`.
     pub home: PathBuf,
     /// How callers are authenticated and which identity they get. Holds the one secret of
     /// `token`/`jwt` mode; its Debug redacts every secret.
@@ -495,8 +495,8 @@ pub struct Config {
     pub max_spend_usd_per_owner: f64,
     /// How many days an ephemeral workspace copy is kept (0 = never prune).
     pub retention_days: u64,
-    /// The gateway's usage ledger the spend quota reads (`$ORBIT_AUDIT_FILE`, or
-    /// `$ORBIT_HOME/audit/usage.jsonl`).
+    /// The gateway's usage ledger the spend quota reads (`$LIMES_AUDIT_FILE`, or
+    /// `$LIMES_HOME/audit/usage.jsonl`).
     pub audit_file: PathBuf,
 }
 
@@ -522,17 +522,17 @@ impl std::fmt::Debug for Config {
 impl Config {
     /// Read the configuration from the process environment.
     ///
-    /// `$ORBIT_HOME` defaults to `./.orbit` through [`orbit_session::default_home`], so the
+    /// `$LIMES_HOME` defaults to `./.limes` through [`limes_session::default_home`], so the
     /// console and the host agree on where sessions are without a flag.
     pub fn from_env() -> Result<Self> {
-        let home = orbit_session::default_home();
+        let home = limes_session::default_home();
         Self::from_source(|name| std::env::var(name).ok(), Some(home))
     }
 
     /// The testable core of [`Config::from_env`].
     ///
     /// `get` returns a variable's raw value (if any), and `home` overrides the resolved
-    /// `$ORBIT_HOME` — tests pass a fixture home instead of mutating process-global state.
+    /// `$LIMES_HOME` — tests pass a fixture home instead of mutating process-global state.
     pub fn from_source(
         get: impl Fn(&str) -> Option<String>,
         home: Option<PathBuf>,
@@ -541,8 +541,8 @@ impl Config {
             get(HOME_VAR)
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| PathBuf::from(value.trim()))
-                // Keep the same default as `orbit_session::default_home`.
-                .unwrap_or_else(|| PathBuf::from(".orbit"))
+                // Keep the same default as `limes_session::default_home`.
+                .unwrap_or_else(|| PathBuf::from(".limes"))
         });
 
         let listen = read_listen(&get)?;
@@ -622,7 +622,7 @@ fn read_auth(get: &impl Fn(&str) -> Option<String>, listen: SocketAddr) -> Resul
                 }
                 None => None,
             };
-            // Header mode has no bearer token. A stray ORBIT_CONSOLE_TOKEN is ignored rather
+            // Header mode has no bearer token. A stray LIMES_CONSOLE_TOKEN is ignored rather
             // than half-honoured: the mode is the whole authentication decision.
             settings.token.clear();
         }
@@ -730,7 +730,7 @@ fn read_user_name(
 /// A user name is bounded, non-blank and free of control characters.
 ///
 /// It becomes a file's content (`<session>/owner`), an environment value passed to a session's
-/// gateway (`ORBIT_LEDGER_OWNER`) and a launch-record field, so the bounds are not cosmetic:
+/// gateway (`LIMES_LEDGER_OWNER`) and a launch-record field, so the bounds are not cosmetic:
 /// a newline would forge an extra line in an append-only file, and an unbounded name would
 /// make a launch record arbitrarily large.
 pub fn validate_user_name(user: &str, source: &str) -> Result<()> {
@@ -852,7 +852,7 @@ fn default_listen() -> Result<SocketAddr> {
 
 /// Parse the launcher settings, defaulting to `none`.
 ///
-/// Starting sessions is opt-in, so an unset or empty `ORBIT_LAUNCHER` means no launcher
+/// Starting sessions is opt-in, so an unset or empty `LIMES_LAUNCHER` means no launcher
 /// rather than the local one. Both real backends need a provider key for the gateway
 /// sidecar, and a launcher without one would start a gateway that cannot talk to a
 /// provider; that is refused at startup instead of failing at the first request.
@@ -910,7 +910,7 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
              gateway container receives it; the agent container never does, so the model's \
              commands cannot read it. Point the variable at a file only the console (and \
              the operator) can read:\n\n    \
-             export {PROVIDER_KEY_FILE_VAR}=/run/secrets/orbit-provider-key\n\n\
+             export {PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\n\
              It is read at launch time and never printed, logged or written by the console."
         ));
     }
@@ -918,9 +918,9 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
         return Err(anyhow!(
             "{LAUNCHER_VAR}=k8s needs a provider key for each session's gateway container. \
              Configure one of:\n\n    \
-             export {PROVIDER_KEY_FILE_VAR}=/run/secrets/orbit-provider-key\n\
+             export {PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\
              # or let the Pod reference a Secret that already holds it:\n    \
-             export {LAUNCHER_KEY_SECRET_VAR}=freeorbit-credentials\n\n\
+             export {LAUNCHER_KEY_SECRET_VAR}=limes-credentials\n\n\
              With {PROVIDER_KEY_FILE_VAR} the console reads the file at launch time and puts \
              its contents into the Pod spec it sends to `kubectl` on stdin (never on a \
              command line, never in a log). With {LAUNCHER_KEY_SECRET_VAR} the console never \
@@ -1068,7 +1068,7 @@ mod tests {
     #[test]
     fn home_and_ui_dist_default_the_way_the_runtime_does() {
         let config = parse(&[(TOKEN_VAR, "t")]).unwrap();
-        assert_eq!(config.home, PathBuf::from(".orbit"));
+        assert_eq!(config.home, PathBuf::from(".limes"));
         assert_eq!(config.ui_dist, PathBuf::from("ui/dist"));
 
         let config = parse(&[
@@ -1100,13 +1100,13 @@ mod tests {
             (TOKEN_VAR, "t"),
             (LAUNCHER_VAR, " LOCAL "),
             (LAUNCHER_CMD_VAR, " /usr/local/bin/podman "),
-            (LAUNCHER_IMAGE_VAR, " freeorbit:test "),
+            (LAUNCHER_IMAGE_VAR, " limes:test "),
             (PROVIDER_KEY_FILE_VAR, "/run/secrets/key\n"),
         ])
         .unwrap();
         assert_eq!(config.launcher.backend, LauncherBackend::Local);
         assert_eq!(config.launcher.command, "/usr/local/bin/podman");
-        assert_eq!(config.launcher.image, "freeorbit:test");
+        assert_eq!(config.launcher.image, "limes:test");
         assert_eq!(
             config.launcher.provider_key_file,
             Some(PathBuf::from("/run/secrets/key"))
@@ -1167,23 +1167,23 @@ mod tests {
             (TOKEN_VAR, "t"),
             (LAUNCHER_VAR, "k8s"),
             (LAUNCHER_CMD_VAR, "/usr/local/bin/kubectl"),
-            (LAUNCHER_IMAGE_VAR, "freeorbit:test"),
-            (LAUNCHER_KEY_SECRET_VAR, "freeorbit-credentials"),
+            (LAUNCHER_IMAGE_VAR, "limes:test"),
+            (LAUNCHER_KEY_SECRET_VAR, "limes-credentials"),
             (LAUNCHER_NAMESPACE_VAR, "sessions"),
             (LAUNCHER_PULL_POLICY_VAR, "Always"),
             (LAUNCHER_CPU_REQUEST_VAR, "100m"),
             (LAUNCHER_CPU_LIMIT_VAR, "1"),
             (LAUNCHER_MEMORY_REQUEST_VAR, "64Mi"),
             (LAUNCHER_MEMORY_LIMIT_VAR, "512Mi"),
-            (LAUNCHER_SKILLS_CONFIGMAP_VAR, "freeorbit-skills"),
-            (LAUNCHER_MCP_CONFIGMAP_VAR, "freeorbit-mcp"),
+            (LAUNCHER_SKILLS_CONFIGMAP_VAR, "limes-skills"),
+            (LAUNCHER_MCP_CONFIGMAP_VAR, "limes-mcp"),
         ])
         .unwrap();
         assert_eq!(config.launcher.command, "/usr/local/bin/kubectl");
-        assert_eq!(config.launcher.image, "freeorbit:test");
+        assert_eq!(config.launcher.image, "limes:test");
         assert_eq!(
             config.launcher.key_secret.as_deref(),
-            Some("freeorbit-credentials")
+            Some("limes-credentials")
         );
         assert_eq!(config.launcher.namespace.as_deref(), Some("sessions"));
         assert_eq!(config.launcher.image_pull_policy, "Always");
@@ -1193,11 +1193,11 @@ mod tests {
         assert_eq!(config.launcher.memory_limit, "512Mi");
         assert_eq!(
             config.launcher.skills_config_map.as_deref(),
-            Some("freeorbit-skills")
+            Some("limes-skills")
         );
         assert_eq!(
             config.launcher.mcp_config_map.as_deref(),
-            Some("freeorbit-mcp")
+            Some("limes-mcp")
         );
     }
 
@@ -1226,7 +1226,7 @@ mod tests {
         assert_eq!(config.retention_days, 0);
         assert_eq!(
             config.audit_file,
-            PathBuf::from(".orbit").join("audit").join("usage.jsonl")
+            PathBuf::from(".limes").join("audit").join("usage.jsonl")
         );
 
         // The token mode's user is configurable; an explicit `token` is the same as unset.
@@ -1325,7 +1325,7 @@ mod tests {
         // RS256/JWKS is named but refused honestly in this build.
         let error = parse(&[
             (AUTH_VAR, "jwt"),
-            (JWT_JWKS_FILE_VAR, "/etc/orbit/jwks.pem"),
+            (JWT_JWKS_FILE_VAR, "/etc/limes/jwks.pem"),
         ])
         .unwrap_err()
         .to_string();
@@ -1336,7 +1336,7 @@ mod tests {
         let error = parse(&[
             (AUTH_VAR, "jwt"),
             (JWT_SECRET_VAR, secret),
-            (JWT_JWKS_FILE_VAR, "/etc/orbit/jwks.pem"),
+            (JWT_JWKS_FILE_VAR, "/etc/limes/jwks.pem"),
         ])
         .unwrap_err()
         .to_string();
@@ -1367,7 +1367,7 @@ mod tests {
             (MAX_SESSIONS_VAR, "3"),
             (MAX_SPEND_VAR, "12.5"),
             (RETENTION_DAYS_VAR, "30"),
-            (AUDIT_FILE_VAR, "/var/lib/freeorbit/usage.jsonl"),
+            (AUDIT_FILE_VAR, "/var/lib/limes/usage.jsonl"),
         ])
         .unwrap();
         assert_eq!(config.max_sessions_per_owner, 3);
@@ -1375,7 +1375,7 @@ mod tests {
         assert_eq!(config.retention_days, 30);
         assert_eq!(
             config.audit_file,
-            PathBuf::from("/var/lib/freeorbit/usage.jsonl")
+            PathBuf::from("/var/lib/limes/usage.jsonl")
         );
 
         for (variable, bad) in [

@@ -40,44 +40,44 @@ extern "wasm" fn mbt_ffi_free(position : Int) =
 #|(func (param i32) local.get 0 call $moonbit.decref)
 
 ///|
-#export_name("freeorbit:kernel/api@0.1.0#version")
+#export_name("limes:kernel/api@0.1.0#version")
 #doc(hidden)
 pub fn wasmExportVersion() -> Int {
       @api.wasmExportVersion()
 }
 
 ///|
-#export_name("cabi_post_freeorbit:kernel/api@0.1.0#prompt")
+#export_name("cabi_post_limes:kernel/api@0.1.0#prompt")
 #doc(hidden)
 pub fn wasmExportPromptPostReturn(p0 : Int) -> Unit {
       @api.wasmExportPromptPostReturn(p0)
 }
 
 ///|
-#export_name("cabi_post_freeorbit:kernel/api@0.1.0#version")
+#export_name("cabi_post_limes:kernel/api@0.1.0#version")
 #doc(hidden)
 pub fn wasmExportVersionPostReturn(p0 : Int) -> Unit {
       @api.wasmExportVersionPostReturn(p0)
 }
 
 ///|
-#export_name("cabi_post_freeorbit:kernel/api@0.1.0#step")
+#export_name("limes:kernel/api@0.1.0#prompt")
+#doc(hidden)
+pub fn wasmExportPrompt() -> Int {
+      @api.wasmExportPrompt()
+}
+
+///|
+#export_name("cabi_post_limes:kernel/api@0.1.0#step")
 #doc(hidden)
 pub fn wasmExportStepPostReturn(p0 : Int) -> Unit {
       @api.wasmExportStepPostReturn(p0)
 }
 
 ///|
-#export_name("freeorbit:kernel/api@0.1.0#step")
+#export_name("limes:kernel/api@0.1.0#step")
 #doc(hidden)
 pub fn wasmExportStep(p0 : Int, p1 : Int, p2 : Int, p3 : Int, p4 : Int) -> Int {
       @api.wasmExportStep(p0, p1, p2, p3, p4)
-}
-
-///|
-#export_name("freeorbit:kernel/api@0.1.0#prompt")
-#doc(hidden)
-pub fn wasmExportPrompt() -> Int {
-      @api.wasmExportPrompt()
 }
 

@@ -4,18 +4,18 @@
 //!
 //! | file | written by | answers |
 //! |---|---|---|
-//! | `$ORBIT_HOME/console-audit.jsonl` | the console | **who asked the control plane to do what** (`launch`, `stop`, `message`), when, against which session, and whether it worked |
+//! | `$LIMES_HOME/console-audit.jsonl` | the console | **who asked the control plane to do what** (`launch`, `stop`, `message`), when, against which session, and whether it worked |
 //! | the gateway's `usage.jsonl` (audit docs) | the gateway | **what a model call cost**, hash-chained |
 //!
 //! They are complementary by construction: the console never sees a provider response and the
 //! gateway never sees an HTTP request, so neither can answer the other's question. "Who spent
 //! this dollar" needs both: the ledger's optional `owner` field (written by the gateway from
-//! `ORBIT_LEDGER_OWNER`, which the launcher sets per session) joins the spend to the user, and
+//! `LIMES_LEDGER_OWNER`, which the launcher sets per session) joins the spend to the user, and
 //! this file joins the user to the actions they requested.
 //!
 //! One line per action, append-only, under the same rule as `launches.jsonl`: it is the
 //! console's evidence, written outside every directory a launched agent can write (the agent
-//! sees `$ORBIT_HOME` read-only). A failed append is reported on stderr and does **not** fail
+//! sees `$LIMES_HOME` read-only). A failed append is reported on stderr and does **not** fail
 //! the request: the action already happened, and refusing to answer after doing the work would
 //! be worse than a missing audit line. The warning is the operational signal that the disk is
 //! full or the volume is read-only.
@@ -29,7 +29,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// The console's own append-only audit file, under `$ORBIT_HOME`.
+/// The console's own append-only audit file, under `$LIMES_HOME`.
 pub const CONSOLE_AUDIT_FILE: &str = "console-audit.jsonl";
 
 /// A session was started through `POST /api/sessions`.
@@ -44,7 +44,7 @@ pub const ACTION_STOP: &str = "stop";
 /// A human message was appended to a session's inbox.
 pub const ACTION_MESSAGE: &str = "message";
 
-/// One line of `$ORBIT_HOME/console-audit.jsonl`.
+/// One line of `$LIMES_HOME/console-audit.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsoleAuditEntry {
     /// Unix seconds when the action was recorded.
@@ -91,7 +91,7 @@ pub fn record(home: &Path, user: &str, action: &str, session: &str, ok: bool) {
     };
     if let Err(error) = append(home, &entry) {
         eprintln!(
-            "orbitd-console: warning: could not append to {}: {error}",
+            "limes-console: warning: could not append to {}: {error}",
             home.join(CONSOLE_AUDIT_FILE).display()
         );
     }
@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn entries_are_appended_one_per_line_with_the_documented_fields() {
         let root = std::env::temp_dir().join(format!(
-            "orbit-console-audit-{}-{}",
+            "limes-console-audit-{}-{}",
             std::process::id(),
             crate::launcher::now_seconds()
         ));

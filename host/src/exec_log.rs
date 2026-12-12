@@ -7,8 +7,8 @@
 //! my machine?" was: whatever the model chose to say.
 //!
 //! Every command the host starts now appends one chained line to `<session>/exec.jsonl`
-//! (`ORBIT_EXEC_LOG` overrides the path). The format is the gateway ledger's — `prev`/`hash`,
-//! SHA-256 over the line's own bytes — so `orbitd-audit verify` checks it with the same code
+//! (`LIMES_EXEC_LOG` overrides the path). The format is the gateway ledger's — `prev`/`hash`,
+//! SHA-256 over the line's own bytes — so `limes-audit verify` checks it with the same code
 //! and the same meaning: changing a byte, removing a line or reordering them is reported at
 //! the line it happened, and the chain continues across a restart.
 //!
@@ -37,9 +37,9 @@ pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000
 /// The file the record lives in, inside the session directory unless overridden.
 pub const LOG_FILE: &str = "exec.jsonl";
 
-/// Where the record goes: `ORBIT_EXEC_LOG`, else `<session>/exec.jsonl`.
+/// Where the record goes: `LIMES_EXEC_LOG`, else `<session>/exec.jsonl`.
 pub fn path_for(session: &Path) -> PathBuf {
-    match std::env::var_os("ORBIT_EXEC_LOG") {
+    match std::env::var_os("LIMES_EXEC_LOG") {
         Some(path) if !path.is_empty() => {
             let path = PathBuf::from(path);
             if path.is_absolute() {
@@ -131,7 +131,7 @@ impl ExecLog {
             }
             Err(error) => {
                 eprintln!(
-                    "orbitd: could not append to the exec record {}: {error}",
+                    "limes: could not append to the exec record {}: {error}",
                     self.path.display()
                 );
                 None
@@ -195,7 +195,7 @@ pub fn sha256_hex(text: &str) -> String {
 /// Verify the record's chain from genesis. Returns the head hash when it is intact.
 ///
 /// This exists so the host can check its own file in tests without the audit binary; the
-/// operator's tool is `orbitd-audit verify`, which is an independent implementation.
+/// operator's tool is `limes-audit verify`, which is an independent implementation.
 pub fn verify(path: &Path) -> Result<String, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut expected = GENESIS.to_string();
@@ -236,7 +236,7 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orbit-exec-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("limes-exec-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

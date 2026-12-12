@@ -1,7 +1,7 @@
 //! Session id validation for ids that arrive over HTTP.
 //!
 //! A session id comes from outside the program — it is a URL path segment — and it is
-//! joined onto `$ORBIT_HOME/sessions` to find a directory. `..`, an encoded separator or an
+//! joined onto `$LIMES_HOME/sessions` to find a directory. `..`, an encoded separator or an
 //! absolute path would leave that root, so the id is checked before any filesystem call.
 //! The rules are the host's (`host/src/sessions.rs`, `validate_id`), restated here because
 //! the console cannot depend on the host crate: that crate embeds wasmtime, and a control

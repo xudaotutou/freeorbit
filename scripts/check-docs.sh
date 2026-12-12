@@ -28,7 +28,7 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. Per-suite counts are deliberately not published in
 # prose (they rot faster than the total): the suites print their own `ok` lines.
-EXPECTED_CHECKS=817
+EXPECTED_CHECKS=819
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -114,7 +114,7 @@ section_ok "aggregate check counts in README.md and docs/ agree with $EXPECTED_C
 # ---- 5. the published version is the one the code reports ----------------------------
 section
 crate_version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' host/Cargo.toml | head -1)
-kernel_version=$(sed -n 's/.*freeorbit-kernel \([0-9][0-9.]*\) .*/\1/p' kernel/src/protocol.mbt | head -1)
+kernel_version=$(sed -n 's/.*limes-kernel \([0-9][0-9.]*\) .*/\1/p' kernel/src/protocol.mbt | head -1)
 readme_version=$(sed -n 's/^| version | `\([0-9][0-9.]*\)`.*/\1/p' README.md | head -1)
 [ -n "$readme_version" ] || bad "README.md: no '| version | \`x.y.z\`' row to check"
 [ "$readme_version" = "$crate_version" ] \
