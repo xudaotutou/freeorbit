@@ -99,3 +99,28 @@ frontier model, and no number is published here until one is. The honest expecta
 Freehand's ablation is that the fixed-plan arm costs more at equal accuracy on short tasks,
 and that the interesting question is *when* the chosen arm delegates — `delegated` and
 `child loops` are the columns to read first.
+
+### Running it yourself
+
+The arms need one thing this repository cannot provide: a model. Any OpenAI-compatible
+endpoint works, because the runtime speaks Chat Completions; with a GPT key nothing has to be
+pointed anywhere (the default base is `https://api.openai.com/v1`).
+
+```bash
+make host kernel                     # once; builds orbitd and both components
+
+export ORBIT_API_KEY=sk-...          # the provider key, for this shell only
+export ORBIT_MODEL=gpt-4.1-mini      # a model your account can call
+# Optional but wanted: list prices per 1M tokens, so the cost column is the model's, not a default.
+export ORBIT_PRICE_IN=0.40 ORBIT_PRICE_OUT=1.60
+orbitd models                        # check the endpoint answers and what context it reports
+
+bench/harness-arms.sh > bench/arms.jsonl
+python3 bench/arms_report.py bench/arms.jsonl > bench/ARMS.md
+```
+
+Read the report's last two columns first: `delegated` and `child loops`. On the `chosen` arm
+they say whether the model took the option at all; if it is 0 on every task, the tasks were
+too small to split and the arm measures nothing. Try `BENCH_TASKS=multi-file parse-log` for
+tasks that decompose. `BENCH_ROUNDS=3` is the default; three arms × six tasks × three rounds
+is 54 runs, so start with one task and one round to check the plumbing and the bill.

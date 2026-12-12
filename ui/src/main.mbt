@@ -62,12 +62,22 @@ struct SessionInfo {
 }
 
 /// `GET /api/sessions/{id}`: the session's counters and the model's closing summary.
+struct Subtask {
+  kind : String
+  harness : String
+  state : String
+}
+
+/// One row of `subtasks` from the session ledger: which loop approached a delegated task.
+/// A `shell` task has no harness of its own ("" here).
 struct SessionDetail {
   running : Bool
   status : String
   turns : Int
   cost_usd : Double
   summary : String
+  harness : String
+  subtasks : Array[Subtask]
 }
 
 /// One row of `GET /api/sessions/{id}/events`.
@@ -200,6 +210,28 @@ fn parse_sessions(body : String) -> Array[SessionInfo] {
   out
 }
 
+/// The `subtasks` array of a session detail, as the API sends it. A missing array is an
+/// empty list: an old console against a new UI, or the other way round, still renders.
+fn parse_subtasks(data : Json) -> Array[Subtask] {
+  let out : Array[Subtask] = []
+  match data {
+    Object(m) =>
+      match m.get("subtasks") {
+        Some(Array(items)) =>
+          for row in items {
+            out.push({
+              kind: json_string(row, "kind"),
+              harness: json_string(row, "harness"),
+              state: json_string(row, "state"),
+            })
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+  out
+}
+
 ///|
 fn parse_detail(body : String) -> SessionDetail? {
   let data = parse_json(body)
@@ -211,6 +243,8 @@ fn parse_detail(body : String) -> SessionDetail? {
         turns: json_int(data, "turns"),
         cost_usd: json_double(data, "cost_usd"),
         summary: json_string(data, "summary"),
+        harness: json_string(data, "harness"),
+        subtasks: parse_subtasks(data),
       })
     _ => None
   }
@@ -1106,16 +1140,38 @@ fn detail_view(app : App) -> DomNode {
         } else {
           meta.status
         }
+        let loop_note = if meta.harness == "" {
+          ""
+        } else {
+          " · loop " + meta.harness
+        }
         body.push(
           p(class="meta") <| [
             text(
               state + " · " + meta.turns.to_string() + " turns · $" +
-              meta.cost_usd.to_string(),
+              meta.cost_usd.to_string() + loop_note,
             ),
           ],
         )
         if meta.summary != "" {
           body.push(p(class="summary") <| [text(meta.summary)])
+        }
+        // Which loop ran each delegated subtask: the choice the model made, visible instead
+        // of living only in the transcript and the ledger.
+        if meta.subtasks.length() > 0 {
+          let rows : Array[DomNode] = []
+          for task in meta.subtasks {
+            let which = if task.harness == "" {
+              task.kind
+            } else {
+              task.kind + " · " + task.harness
+            }
+            rows.push(
+              li(class="subtask") <| [text(which + " · " + task.state)],
+            )
+          }
+          body.push(p(class="subtasks-label") <| [text("subtasks")])
+          body.push(ul(class="subtasks") <| rows)
         }
       }
       None => ()

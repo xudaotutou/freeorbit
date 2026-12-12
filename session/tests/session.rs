@@ -430,3 +430,64 @@ fn the_exec_record_appears_in_the_timeline() {
         .collect();
     assert_eq!(at, vec![Some("epoch:1700000000"), Some("epoch:1700000001")]);
 }
+
+#[test]
+fn a_record_names_the_harness_and_its_bytes() {
+    let _lock = env_lock();
+    let fixture = Fixture::new("meta-harness");
+    fixture.write(
+        "h",
+        "meta.json",
+        r#"{"session":"h","task":"split it","harness":"plan","component_sha256":"deadbeef"}"#,
+    );
+    let session = Session::open(&fixture.session_dir("h")).unwrap();
+    let meta = session.meta();
+    assert_eq!(meta.harness.as_deref(), Some("plan"));
+    assert_eq!(meta.component_sha256.as_deref(), Some("deadbeef"));
+
+    // A record written before harnesses existed reads as "unknown loop", not an error.
+    fixture.write("old", "meta.json", r#"{"session":"old","task":"t"}"#);
+    let old = Session::open(&fixture.session_dir("old")).unwrap();
+    assert_eq!(old.meta().harness, None);
+    assert_eq!(old.meta().component_sha256, None);
+}
+
+#[test]
+fn tasks_merge_start_and_end_and_keep_the_loop_that_ran_each_one() {
+    let _lock = env_lock();
+    let fixture = Fixture::new("tasks");
+    fixture.write(
+        "t",
+        "log/tasks/index.jsonl",
+        concat!(
+            r#"{"id":1,"event":"start","kind":"agent","at":"agents/agent-1","harness":"plan"}"#,
+            "\n",
+            r#"{"id":1,"event":"end","kind":"agent","at":"agents/agent-1","state":"done","output":"planned"}"#,
+            "\n",
+            r#"{"id":2,"event":"start","kind":"shell","at":"log/tasks/2.out"}"#,
+            "\n",
+            r#"{"id":3,"event":"start","kind":"agent","at":"agents/agent-3","harness":"minimal"}"#,
+            "\n",
+        ),
+    );
+    let session = Session::open(&fixture.session_dir("t")).unwrap();
+    let tasks = session.tasks();
+    assert_eq!(tasks.len(), 3, "one row per id, not one per ledger line");
+    assert_eq!(tasks[0].id, 1);
+    assert_eq!(tasks[0].kind, "agent");
+    assert_eq!(tasks[0].harness.as_deref(), Some("plan"));
+    assert_eq!(tasks[0].state, "done");
+    assert_eq!(tasks[0].output.as_deref(), Some("planned"));
+    assert_eq!(tasks[1].kind, "shell");
+    assert_eq!(tasks[1].harness, None, "a shell task has no loop of its own");
+    assert_eq!(tasks[1].state, "running", "start with no end is still running");
+    assert_eq!(tasks[2].harness.as_deref(), Some("minimal"));
+}
+
+#[test]
+fn a_missing_ledger_is_an_empty_task_list() {
+    let _lock = env_lock();
+    let fixture = Fixture::new("tasks-missing");
+    let session = Session::open(&fixture.session_dir("n")).unwrap();
+    assert!(session.tasks().is_empty());
+}

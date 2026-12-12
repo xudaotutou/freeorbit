@@ -191,6 +191,15 @@ globalThis.fetch = async (url, init = {}) => {
       finished: id === "bench" ? "epoch:300" : null,
       summary: id === "bench" ? "all clean" : "still going",
       running: id !== "bench",
+      harness: "minimal",
+      component_sha256: "abc123",
+      subtasks:
+        id === "bench"
+          ? [
+              { id: 1, kind: "agent", harness: "plan", at: "agents/agent-1", state: "done" },
+              { id: 2, kind: "shell", harness: null, at: "log/tasks/2.out", state: "done" },
+            ]
+          : [],
     });
   }
   const match = u.match(/^\/api\/sessions\/([^/]+)\/(events|messages|stop)(\?since=(-?\d+))?$/);
@@ -326,6 +335,17 @@ assert(
   "select: the events request carries the bearer header",
 );
 assert($(".detail-host") !== null, "select: the detail pane exists");
+assert(
+  $(".pane .meta")?.textContent.includes("loop minimal"),
+  "select: the meta line names the harness that ran the session",
+  $(".pane .meta")?.textContent,
+);
+const subtasks = $$(".pane .subtasks li").map((row) => row.textContent.trim());
+assert(
+  subtasks.length === 2 && subtasks[0] === "agent · plan · done" && subtasks[1] === "shell · done",
+  "select: each delegated subtask is listed with the loop that ran it",
+  "subtasks=" + JSON.stringify(subtasks),
+);
 assert($(".pane h2")?.textContent === "bench", "select: the detail header names bench", $(".pane h2")?.textContent);
 assert(
   $$("#sessions li.session")[1].classList.contains("selected"),

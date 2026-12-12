@@ -522,12 +522,26 @@ answers.
   "session": "demo", "task": "tidy the build", "status": "done", "turns": 5,
   "in_tokens": 100, "out_tokens": 20, "cached_tokens": 7, "cost_usd": 0.125,
   "started": "epoch:200", "finished": "epoch:300", "summary": "all clean",
-  "running": false, "owner": "alice"
+  "running": false, "owner": "alice",
+  "harness": "minimal", "component_sha256": "bdf3545a…",
+  "subtasks": [
+    {"id": 1, "kind": "agent", "harness": "plan", "at": "agents/agent-1",
+     "state": "done", "output": "planned it"},
+    {"id": 2, "kind": "shell", "harness": null, "at": "log/tasks/2.out",
+     "state": "done", "output": "log/tasks/2.out"}
+  ]
 }
 ```
 
 `owner` is `null` for a session with no launch record (administrator-only; a regular user
 gets a 404 first).
+
+`harness` and `component_sha256` are what the host recorded about the loop that ran the
+session: the name and the digest of the component bytes. They are **recorded, not pinned** —
+the API shows what ran, it does not vouch for it. `subtasks` is the session's append-only task
+ledger (`log/tasks/index.jsonl`) merged by id: one row per background task, and for a delegated
+`agent` task the harness the model chose. A `shell` task has `harness: null` because it has no
+loop of its own. Older records answer `null` for both fields and an empty `subtasks` list.
 
 ### `GET /api/sessions/{id}/events?since=N`
 

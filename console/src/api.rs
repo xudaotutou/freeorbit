@@ -140,6 +140,26 @@ pub struct SessionDetail {
     pub running: bool,
     /// The authenticated owner from the launch record; `null` when there is none.
     pub owner: Option<String>,
+    /// Which agent loop (harness) ran the session; `null` for records written before the
+    /// harness set existed.
+    pub harness: Option<String>,
+    /// The digest of the component bytes that ran, as the host recorded them. Recorded, not
+    /// pinned: the API shows what ran, it does not vouch for it.
+    pub component_sha256: Option<String>,
+    /// The background tasks the session started, including which loop approached each
+    /// delegated subtask. `shell` tasks carry `harness: null`.
+    pub subtasks: Vec<TaskView>,
+}
+
+/// One task as the session's append-only ledger records it.
+#[derive(Debug, serde::Serialize)]
+pub struct TaskView {
+    pub id: u32,
+    pub kind: String,
+    pub harness: Option<String>,
+    pub at: String,
+    pub state: String,
+    pub output: Option<String>,
 }
 
 /// `GET /api/sessions/{id}`.
@@ -166,6 +186,20 @@ pub async fn session_detail(
         summary: meta.summary,
         running: session.is_running(),
         owner,
+        harness: meta.harness,
+        component_sha256: meta.component_sha256,
+        subtasks: session
+            .tasks()
+            .into_iter()
+            .map(|task| TaskView {
+                id: task.id,
+                kind: task.kind,
+                harness: task.harness,
+                at: task.at,
+                state: task.state,
+                output: task.output,
+            })
+            .collect(),
     }))
 }
 

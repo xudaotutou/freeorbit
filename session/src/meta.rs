@@ -34,6 +34,12 @@ pub struct Meta {
     pub finished: Option<String>,
     /// The model's closing summary, when it gave one.
     pub summary: Option<String>,
+    /// Which harness (agent loop) ran the session — `None` for records written before the
+    /// harness set existed, and for anything that is not a host-written record.
+    pub harness: Option<String>,
+    /// The digest of that harness's component bytes. Recorded is not pinned: this says what
+    /// ran, not what the operator promised.
+    pub component_sha256: Option<String>,
 }
 
 impl Default for Meta {
@@ -50,6 +56,8 @@ impl Default for Meta {
             started: String::new(),
             finished: None,
             summary: None,
+            harness: None,
+            component_sha256: None,
         }
     }
 }
@@ -88,6 +96,8 @@ impl Meta {
             started: string_field(value, "started").unwrap_or_default(),
             finished: string_field(value, "finished"),
             summary: string_field(value, "summary"),
+            harness: string_field(value, "harness"),
+            component_sha256: string_field(value, "component_sha256"),
         }
     }
 

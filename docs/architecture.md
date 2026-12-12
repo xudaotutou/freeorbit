@@ -153,6 +153,12 @@ The browser never touches the disk: it is bytes served from the console plus `fe
 That asymmetry is deliberate — a browser cannot be given a filesystem, and a machine with no
 daemon still needs a way to look at a run.
 
+**One data model, including how the session was approached.** The directory now also answers
+which harness ran it and which loop approached each delegated subtask: `meta.json` carries
+`harness` plus the component digest, and `log/tasks/index.jsonl` carries the harness of every
+delegated task. The API exposes both (`subtasks` on the session detail) and the browser renders
+them, so a choice the model made at delegation time is visible without reading the transcript.
+
 **One data model.** A session is a directory (`$ORBIT_HOME/sessions/<id>/`) and one process
 owns it at a time (`flock`). Everyone who *displays* a session — the terminal door, the console
 API, the browser timeline — reads it through `orbit-session`, so a change to the displayed

@@ -234,7 +234,7 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of containers,
   both verified against podman ([deploying](docs/deploy.md)).
 
-**Measurement** — 810 offline shell checks and 207 Rust tests in one `make check`, plus a
+**Measurement** — 810 offline shell checks and 215 Rust tests in one `make check`, plus a
 benchmark suite that measures the harness rather than the model.
 
 ## Documentation

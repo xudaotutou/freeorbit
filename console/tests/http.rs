@@ -222,6 +222,9 @@ fn a_session_detail_is_its_meta_plus_the_summary() {
             "summary": "all clean",
             "running": false,
             "owner": null,
+            "harness": null,
+            "component_sha256": null,
+            "subtasks": [],
         })
     );
 
@@ -232,6 +235,47 @@ fn a_session_detail_is_its_meta_plus_the_summary() {
         response.json()["error"],
         json!("no session with id \"nope\"")
     );
+}
+
+#[test]
+fn a_detail_names_the_loop_and_the_subtasks_it_delegated() {
+    // The record says which harness ran the session and which bytes that was; the ledger says
+    // which loop ran each delegated subtask. Between them, "how was this approached" is
+    // answerable from the API without reading the transcript.
+    let fixture = Fixture::new("harness-detail");
+    fixture.write(
+        "loops",
+        "meta.json",
+        r#"{"session":"loops","task":"split the work","turns":4,"cost_usd":0.002,"status":"done","started":"epoch:400","harness":"minimal","component_sha256":"abc123"}"#,
+    );
+    fixture.write(
+        "loops",
+        "log/tasks/index.jsonl",
+        concat!(
+            r#"{"id":1,"event":"start","kind":"agent","at":"agents/agent-1","harness":"plan"}"#,
+            "\n",
+            r#"{"id":1,"event":"end","kind":"agent","at":"agents/agent-1","state":"done","output":"planned it"}"#,
+            "\n",
+            r#"{"id":2,"event":"start","kind":"shell","at":"log/tasks/2.out"}"#,
+            "\n",
+            r#"{"id":2,"event":"end","kind":"shell","at":"log/tasks/2.out","state":"done","output":"log/tasks/2.out","exit":0}"#,
+            "\n",
+        ),
+    );
+
+    let server = TestServer::start(&fixture);
+    let response = common::get(server.addr, "/api/sessions/loops", Some(TOKEN));
+    assert_eq!(response.status, 200);
+    let body = response.json();
+    assert_eq!(body["harness"], json!("minimal"));
+    assert_eq!(body["component_sha256"], json!("abc123"));
+    let subtasks = body["subtasks"].as_array().expect("subtasks is an array");
+    assert_eq!(subtasks.len(), 2, "one row per task, start merged with end");
+    assert_eq!(subtasks[0]["kind"], json!("agent"));
+    assert_eq!(subtasks[0]["harness"], json!("plan"));
+    assert_eq!(subtasks[0]["state"], json!("done"));
+    assert_eq!(subtasks[1]["kind"], json!("shell"));
+    assert_eq!(subtasks[1]["harness"], json!(null));
 }
 
 #[test]

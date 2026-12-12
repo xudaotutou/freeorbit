@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 810 shell checks + 207 Rust tests, all offline
+make check   # 810 shell checks + 215 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -123,7 +123,7 @@ make check   # 810 shell checks + 207 Rust tests, all offline
   `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
   line it happened; the chain continues across a gateway restart; `summary` totals match;
   CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
-- **114 console tests** (54 unit tests in the crate and 60 integration tests): the API's auth
+- **115 console tests** (54 unit tests in the crate and 61 integration tests): the API's auth
   split (data needs the token, the page shell does not, 401 before 404), id and static-path
   traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
   and quotas, and — with a stub container runtime — the launcher's argv: state and workspace

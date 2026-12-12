@@ -84,6 +84,64 @@ impl Session {
         is_running(&self.dir)
     }
 
+    /// The background tasks this session started, as the ledger records them.
+    ///
+    /// `log/tasks/index.jsonl` is append-only: a `start` line and, if the task ended, an
+    /// `end` line with the state. This merges the two by id so a caller sees one row per
+    /// task, and keeps `harness` from the start line: that is the field that says *which
+    /// loop approached a subtask*, which is otherwise invisible outside the transcript.
+    pub fn tasks(&self) -> Vec<Task> {
+        let text = match std::fs::read_to_string(self.ledger_path()) {
+            Ok(text) => text,
+            Err(_) => return Vec::new(),
+        };
+        let mut tasks: Vec<Task> = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let Some(id) = value["id"].as_u64() else {
+                continue;
+            };
+            let id = id as u32;
+            let event = value["event"].as_str().unwrap_or("");
+            match event {
+                "start" => tasks.push(Task {
+                    id,
+                    kind: value["kind"].as_str().unwrap_or("").to_string(),
+                    harness: value["harness"].as_str().map(str::to_string),
+                    at: value["at"].as_str().unwrap_or("").to_string(),
+                    state: "running".to_string(),
+                    output: None,
+                }),
+                "end" => {
+                    let state = value["state"].as_str().unwrap_or("done").to_string();
+                    let output = value["output"].as_str().map(str::to_string);
+                    match tasks.iter_mut().find(|task| task.id == id) {
+                        Some(task) => {
+                            task.state = state;
+                            task.output = output;
+                        }
+                        None => tasks.push(Task {
+                            id,
+                            kind: value["kind"].as_str().unwrap_or("").to_string(),
+                            harness: value["harness"].as_str().map(str::to_string),
+                            at: value["at"].as_str().unwrap_or("").to_string(),
+                            state,
+                            output,
+                        }),
+                    }
+                }
+                _ => {}
+            }
+        }
+        tasks
+    }
+
     /// The session's timeline, optionally skipping everything up to `since`.
     ///
     /// `since` is the last `seq` the caller has already seen: the returned events all have
@@ -183,6 +241,23 @@ impl Session {
         });
         out
     }
+}
+
+/// One background task of a session, as `log/tasks/index.jsonl` records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: u32,
+    /// `shell` or `agent`.
+    pub kind: String,
+    /// Which harness ran it, for an `agent` task; `None` for a shell task and for records
+    /// written before harnesses were chosen at delegation time.
+    pub harness: Option<String>,
+    /// Log path (shell) or session directory (agent), relative to the session.
+    pub at: String,
+    /// `running`, `done`, `failed`, `cancelled`.
+    pub state: String,
+    /// The agent's summary or the shell task's log path, when it ended.
+    pub output: Option<String>,
 }
 
 /// One session as [`Session::list`] reports it.
