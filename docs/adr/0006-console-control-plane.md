@@ -36,7 +36,7 @@ and no authority derived from anything the model can write.**
 
 | concern | where it lives | why |
 |---|---|---|
-| browser UI | `ui/` (MoonBit + luna), static ES module | one language across the stack, no Node in production, no bundler (ADR-adjacent spike: `docs/ui-spike.md`) |
+| browser UI | `ui/` (MoonBit + luna), static ES module | one language across the stack, no Node in production, no bundler ([notes](../../ui/README.md)) |
 | console API | new Rust service | reuses the host's build chain; k8s/docker clients and TLS/auth live where they can be tested |
 | starting a session | the console, through a `Launcher` backend (`LocalLauncher`, `K8sLauncher`, `NoopLauncher`) | scheduling belongs to operations; the unit is still one session = one container or Pod |
 | the human channel | `human/inbox.jsonl` + `stop`, **read-only inside the agent** | one owner per write surface, and the model cannot forge the other owner |

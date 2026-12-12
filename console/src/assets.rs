@@ -1,6 +1,6 @@
 //! Serving the built UI (`ui/dist`) — or saying, in one line, that it was never built.
 //!
-//! The front end is a static ES module (`docs/ui-spike.md`): `index.html` plus `app.js`, no
+//! The front end is a static ES module (`ui/README.md`): `index.html` plus `app.js`, no
 //! bundler, no Node in production. So serving it is a file read behind the same auth
 //! middleware as the API.
 //!

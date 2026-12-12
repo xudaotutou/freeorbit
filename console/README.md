@@ -55,7 +55,7 @@ Everything below is enforced by code and by tests in `tests/`.
 | Loopback by default | `ORBIT_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has no TLS, so put it behind a proxy that terminates TLS or on a private network. `header` mode refuses a non-loopback listener outright. |
 | Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$ORBIT_HOME/sessions` (so a symlinked session directory cannot escape either). A launcher validates the id it generated with the same rules. |
 | Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `ui/dist`. |
-| Read-mostly | Session writes are still only `Session::send_human` (append one line to `human/inbox.jsonl`) and `Session::request_stop` (touch `stop`). `meta.json` and `transcript.json` are never written. The console's one own file is `$ORBIT_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
+| Read-mostly | Session writes are still only `orbit_session::send_human` (append one line to the session's human channel) and touching `stop`. `meta.json` and `transcript.json` are never written. The console's one own file is `$ORBIT_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
 | Starting is opt-in | `ORBIT_LAUNCHER` defaults to `none`. In that mode `POST /api/sessions` and `DELETE /api/sessions/{id}` are 501 and no process is executed — a read-only deployment keeps working, and the API says so instead of pretending. `local` and `k8s` are the two opt-in backends; each validates its own command (`podman` / `kubectl`) at startup. |
 | Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The object names (containers or a Pod) are rebuilt from the validated id and the **recorded backend**, not read out of the record, so a tampered record cannot redirect a stop. The Kubernetes backend additionally reads the Pod back and refuses to delete it unless it carries all three ownership labels. |
 | The key stays out of the agent | The launcher assembles the gateway's environment separately from the agent's. For `local`, the key is set in the **runtime child's environment** and passed as `-e ORBIT_API_KEY` (name only, no `=value`), so it is not on a command line or in `ps`; the agent invocation explicitly removes it from its environment. For `k8s`, the key value is in the gateway container's `env` of the Pod spec (inlined at launch) or a `secretKeyRef` (never read by the console), and it is sent to `kubectl` on **stdin**, never on an argv. `tests/launcher.rs` asserts the agent container's `env` has no key variable for both backends. |
@@ -542,8 +542,11 @@ not and the ledger only sometimes does.
 
 ### `POST /api/sessions/{id}/messages`
 
-Body `{"text": "..."}`. Appends one line to `<session>/human/inbox.jsonl` through
-`Session::send_human`, creating `human/` if needed. That is the console → agent direction by
+Body `{"text": "..."}`. Appends one line to the session's human channel through
+`orbit_session::send_human`, creating the directory if needed. That function picks the channel
+for every door: `ORBIT_HUMAN_DIR` when the deployment moved it, else `<home>/human/<id>/` when a
+launcher created it, else `<session>/human/`. It rejected one class of bug: the console wrote
+one place and the terminal wrote another, so a message to a launched session vanished. That is the console → agent direction by
 design: the agent may only read the inbox. A blank `text`, an embedded newline, a body over
 64 KiB or malformed JSON is a 400/413 and writes nothing.
 

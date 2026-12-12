@@ -5,10 +5,10 @@ component, and a boundary stack that starts before the container.**
 
 | | |
 |---|---|
-| version | `0.15.0` (tag `v0.15.0`): commands run in their own PID namespace, a jj toolbox that is the shipped image plus Jujutsu, Apache-2.0, and docs that match |
+| version | `0.15.0` (tag `v0.15.0`): commands run in their own PID namespace, a jj toolbox that is the shipped image plus Jujutsu, Apache-2.0 |
 | checks | **734** offline — no key, no network, no container (`make check`, ~1 min) |
 | CI | green on `main`; the image job runs on tags |
-| image | 12.2 MB compressed, 28.2 MB on disk (Alpine + four static binaries + a 196 KB component) |
+| image | 12.2 MB compressed, 28.3 MB on disk (Alpine + four static binaries + a 196 KB component) |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -63,6 +63,20 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
 The full contract — all seven imports, what a turn's flow looks like, and what the toolchain
 actually allows — is in **[docs/architecture.md](docs/architecture.md)**.
 
+## Three ways in
+
+The runtime has no interface of its own: a session is a directory and one process owns it.
+Three clients drive it, and they differ only in what they need to exist.
+
+| door | what it is | needs a service | starts sessions |
+|---|---|---|---|
+| terminal | `orbitd run` / `watch` / `say` / `stop` | no — the files are enough | `orbitd run` |
+| browser | one static ES module (MoonBit + luna) served by the console | a console and a token | `POST /api/sessions` |
+| API | the console (`orbitd-console`), JSON over HTTP | a console and a token | through a `Launcher` |
+
+Who writes which file, what counts as evidence and why the browser cannot touch the disk is
+[the control plane](docs/architecture.md#the-control-plane-three-doors-one-data-model).
+
 ## Security posture
 
 The boundary is a stack, ordered by leverage. Each layer fails differently, so none of them
@@ -88,7 +102,7 @@ Three commands. Requirements: a container runtime with Compose (Docker Compose v
 [Development](docs/development.md) to build the image once.
 
 ```bash
-make image                                   # ~2 min: the Alpine image, 28.2 MB
+make image                                   # ~2 min: the Alpine image, 28.3 MB
 export ORBIT_API_KEY=sk-... ORBIT_MODEL=gpt-4o-mini
 docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
@@ -152,6 +166,8 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 
 ## What's implemented
 
+### The runtime
+
 - **Async WIT imports** — `execute`, `execute-many`, `execute-until`, `tasks`, `complete` are
   `async func` served by one tokio runtime (two 1 s commands: 2.02 s → 1.01 s).
 - **Process ownership** — every command runs in its own process group, the deadline kills the
@@ -166,66 +182,90 @@ sessions` lists what a machine has run; `orbitd watch` follows a live one.
 - **A provider layer that is not a framework** — OpenAI and Anthropic shapes, retries that
   honour `Retry-After`, typed error codes, context-window discovery.
 - **The credential gateway** — the key is not in the sandbox the model's commands run in.
-- **A checked workspace and a pinned brain** — `workspace-scan.sh` reports credentials before a
-  container starts, and `ORBIT_AGENT_SHA256` refuses a component whose bytes are not the ones
-  you pinned.
-- **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of
-  containers, both verified against podman (`docs/deploy.md`).
 - **Sessions as data** — the transcript is the model's memory (it may rewrite it), `meta.json`,
   one owner per session via `flock`, `ship`/`adopt` between nodes with per-file hashes.
-- **A console that is a control plane, not a second runtime** — a browser UI and a JSON API
-  that list sessions, show a timeline, send a message and request a stop; `POST /api/sessions`
-  starts one through a `Launcher` (`local` podman/docker, `k8s` Pod, or `none` for a read-only
-  deployment). It holds no provider key and decides nothing with model-written content.
-- **Multi-user, to the depth that is honest** — token, trusted-header or HS256-JWT identity;
-  every session has an owner; a user sees only their own and gets a 404 (not a 403) for anyone
-  else's; per-owner session and spend quotas; retention for the disposable copies.
-- **A workspace the session cannot keep** — `--ephemeral` copies the tree in and returns a
-  diff; `--apply` gives it back, and only a person can pass that. `deploy/compose.ephemeral.yaml`
-  mounts the seed read-only, which makes it a physical guarantee rather than a promise. A
-  separate toolbox image — the shipped runtime plus jj — (`make image-toolbox`) gives a session local history without
-  adding tools to the shipping image — the refusals around it are
-  [ADR 0007](docs/adr/0007-tools-and-verification.md).
 - **Skills and MCP** — a read-only skills catalog the model opens only when a task matches, and
   `orbit-mcp call` for external tools whose credentials never enter the sandbox (the gateway
   adds them).
+- **A checked workspace and a pinned brain** — `workspace-scan.sh` reports credentials before a
+  container starts, and `ORBIT_AGENT_SHA256` refuses a component whose bytes are not the ones
+  you pinned.
+
+### Driving a session
+
+- **A console that is a control plane, not a second runtime** — a JSON API over the sessions on
+  a machine; `POST /api/sessions` starts one through a `Launcher` (`local` podman/docker, `k8s`
+  Pod, or `none` for a read-only deployment). It holds no provider key and decides nothing with
+  model-written content ([ADR 0006](docs/adr/0006-console-control-plane.md)).
+- **A browser that can start and stop work** — the page lists sessions, shows a timeline with
+  incremental polling, sends a message, requests a stop, creates a session and deletes one it
+  started. A read-only deployment answers 501 and the page shows that sentence verbatim, so the
+  same build is honest in both modes.
+- **A terminal door that needs no service** — `orbitd watch` follows a timeline (and stops when
+  the session ends), `orbitd say` writes one line to the person's side, `orbitd stop`
+  interrupts the command in flight. This replaced the full-screen TUI: same three actions, one
+  binary, same channel resolution.
+- **Multi-user, to the depth that is honest** — token, trusted-header or HS256-JWT identity;
+  every session has an owner; a user sees only their own and gets a 404 (not a 403) for anyone
+  else's; per-owner session and spend quotas; retention for the disposable copies.
+
+### What is left behind
+
+- **A workspace the session cannot keep** — `--ephemeral` copies the tree in and returns a
+  diff; `--apply` gives it back, and only a person can pass that.
+  `deploy/compose.ephemeral.yaml` mounts the seed read-only, which makes the guarantee physical
+  rather than procedural.
+- **A toolbox image for version control** — `make image-toolbox` is the shipped runtime plus jj,
+  deliberately without git or a network remote, so a session can have local history without
+  adding tools to the image that ships. The refusals around it are
+  [ADR 0007](docs/adr/0007-tools-and-verification.md).
 - **A ledger you can check** — every model call is one hash-chained line in the gateway's
   `usage.jsonl`; `orbitd-audit verify` recomputes the chain from raw bytes, `summary`/`spend`
   aggregate by model and owner, and `seal` catches the tail truncation a chain cannot.
-- **A browser that can start and stop work** — the page lists sessions, shows a timeline with
-  incremental polling, sends a message, requests a stop, and now creates a session (task in,
-  `POST /api/sessions`) and deletes one it started. A read-only deployment answers 501 and the
-  page says so in the server's own words, so the same build is honest in both modes.
-- **A terminal door that needs no service** — `orbitd watch` follows a session's timeline (and
-  stops when it ends), `orbitd say` writes one line to the person's side, and `orbitd stop`
-  interrupts the command in flight. No daemon, no token, no browser. This replaced the
-  full-screen TUI: the same three actions, one binary, and the same channel resolution.
 - **A record of what actually ran** — every command the host starts is one hash-chained line in
-  `<session>/exec.jsonl`, which `orbitd-audit verify` checks with the same code it uses for the
-  usage ledger, and which the console (and `orbitd watch`) show. It is the host's word, not
-  the model's: the limitation that follows from a shared container is written down rather
-  than papered over.
-- **Measurement** — 734 offline shell checks and 206 Rust tests in one `make check`, plus a
-  benchmark suite that measures the harness rather than the model.
+  `<session>/exec.jsonl`, checked by the same verifier and shown by the console and
+  `orbitd watch`. It is the host's word, not the model's; the limitation that follows from a
+  shared container is written down rather than papered over.
+- **Two deployment files** — Compose and a Kubernetes Pod, both the same pair of containers,
+  both verified against podman ([deploying](docs/deploy.md)).
+
+**Measurement** — 734 offline shell checks and 206 Rust tests in one `make check`, plus a
+benchmark suite that measures the harness rather than the model.
 
 ## Documentation
 
+**Using it**
+
 | doc | what it covers |
 |---|---|
-| [Architecture and contract](docs/architecture.md) | the four boundaries, all seven imports, command isolation, a turn's flow, the meter, the toolchain's limits |
-| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman: two files, what they run, and how a session ends |
-| [Operations](docs/operations.md) | running, steering, sessions and moving them, the credential gateway, every command |
-| [Development](docs/development.md) | build targets, repository layout, what CI costs |
+| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the toolbox; the optional console |
+| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
+| [The console](console/README.md) | the API and its launcher backends: endpoints, auth, what it refuses |
+| [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
+| [Multi-user console](docs/multi-user.md) | identity modes (token/header/jwt), ownership, quotas, retention, the console's audit trail |
+| [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
+| [MCP](docs/mcp.md) | external tools through the gateway: the client holds no credential (Phase 1) |
+| [The human side](human/README.md) | the one file a person writes, and why the model cannot |
+
+**How it works**
+
+| doc | what it covers |
+|---|---|
+| [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all seven imports, a turn's flow, the meter |
+| [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
+| [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
+| [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
 | [Verification](docs/verification.md) | exactly what the 734 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, and four harnesses on one model |
-| [The console](docs/adr/0006-console-control-plane.md) | why the UI is a separate control plane: no key, a read-only human channel, spend recorded outside the sandbox |
-| [Multi-user console](docs/multi-user.md) | identity modes (token/header/jwt), session ownership, per-owner quotas, retention, and the console's own audit trail |
-| [Skills](skills/README.md) | a read-only catalog the model reads only when a task matches |
-| [MCP](docs/mcp.md) | external tools through the gateway: the client holds no credential (Phase 1) |
-| [Audit](docs/audit.md) | the hash-chained usage ledger: what it proves, and what it does not |
+
+**Why, and what is not solved**
+
+| doc | what it covers |
+|---|---|
+| [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove, and what they do not |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
 | [Roadmap](docs/roadmap.md) | what is next, and what is deliberately not |
-| [ADRs](docs/adr/) | the decisions behind them: kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification |
 
 ## Licence
 

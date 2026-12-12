@@ -70,6 +70,12 @@
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
+- **The session layout has two readers.** `orbit-session` is what the terminal door, the console
+  API and the browser read; `host/src/sessions.rs` is what the host uses to take the lock, write
+  `meta.json` and list sessions. Both parse the same small layout, so a new field has to be
+  added in two places and both suites have to pass. Folding them would mean the host depending
+  on the reader it feeds — worth doing only if the format grows.
+
 - **The exec record is the host's word, not a proof against the model.** Every command the host
   starts is written to `<session>/exec.jsonl` as a hash-chained line, so a person can see what
   ran instead of what the model says it ran, and an edit breaks the chain where it happened.

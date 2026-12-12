@@ -212,7 +212,7 @@ Commands are folded onto one line and bounded, so a heredoc shows what it builds
 reads the summary. In a container the same lines arrive in `podman logs`, because they are
 not gated on a terminal.
 
-Two write surfaces, one owner each — this is the point, not a detail:
+Two writers, one surface each — this is the point, not a detail:
 
 | who | file | why |
 |---|---|---|
@@ -282,8 +282,8 @@ are several processes, and that is stated plainly rather than implied.
 ## Commands
 
 ```
-orbitd run [--session <id>] [--task-file <f>] [--allow-subagents] <task>
-                                                        run one session
+orbitd run [--session <id>] [--task-file <f>] [--allow-subagents]
+           [--ephemeral] [--apply] <task>               run one session
 orbitd sessions [--json]                                list sessions
 orbitd show <id>                                        a session's record and result
 orbitd ship <id> [file]                                 bundle a session for another node
@@ -297,6 +297,10 @@ orbitd version                                          driver and component ver
 orbitd doctor                                           what this process can do
 orbitd kernel prompt|version|step …                      the kernel test fixture
 ```
+
+`orbitd` is the runtime; `orbitd-console` is the control plane, `orbitd-audit` verifies the
+chained files and `orbit-mcp` is the tool client the model runs. Each has its own README under
+its crate; the console's endpoints are in [console/README.md](../console/README.md).
 
 `run` takes one task. Several tasks are several processes:
 

@@ -86,6 +86,15 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
+`node ui/test/wire.test.mjs` runs ~100 assertions against jsdom with a stubbed `fetch`: the
+token form, the header, `sessionStorage`, the `?since=` poll, the create/delete flows and every
+refusal the API can return.
+
+**jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
+are not covered; a Playwright job would be the next step and belongs in CI (the development
+container has no `libglib`/`nss`, so it cannot run a browser locally).
+
+
 `test/wire.test.mjs` drives the compiled bundle in [jsdom](https://github.com/jsdom/jsdom)
 with a stubbed `fetch` that returns the exact JSON shapes `console/src/api.rs` documents. It
 asserts the whole wiring: the no-token form, the bearer header, the rendered session list,
@@ -134,6 +143,11 @@ dev container here lacks `libglib`/`nss`).
 - **States, never a blank page.** no token → token form; loading → "Loading sessions…";
   request failure → message + Retry; no sessions → "No sessions yet"; no selection → "Select
   a session"; empty timeline → "No events yet."; failed timeline → message + Retry.
+- **The luna gotchas that cost the most time**, in case the page is ever rewritten:
+  element constructors take children positionally (`div(class="x") <| []`, not
+  `div(class="x")`); a region whose *shape* changes needs `render_to` plus an `effect`, because
+  a tree built by the constructors is built once; and `ref_?` has awkward inference, so finding
+  the container by id is simpler than capturing it. `text_dyn` is for changing text only.
 - **`ui/site/index.html` is the source page** (styles + `<div id="app">` + the module
   script). Serve `ui/dist`, which `make ui` assembles; don't point the console at `ui/site`:
   the compiled module is only ever written next to a copy of the page in `ui/dist`.

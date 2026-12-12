@@ -10,8 +10,8 @@ person's voice is a write surface with one owner, and the owner is the person. A
 read it; it cannot write it, not even by guessing the path.
 
 ```bash
-echo "use make -j4" >> human/inbox.jsonl          # say something
-touch human/../state/sessions/<id>/stop            # ask the current command to stop
+echo "use make -j4" >> human/inbox.jsonl   # say something (or: orbitd say <id> "...")
+orbitd stop <id>                            # ask the command it is running to stop
 ```
 
 The console (ADR 0006) and `orbitd say` write here; a running `orbitd` only reads.

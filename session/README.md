@@ -27,6 +27,11 @@ let events = session.timeline(None);            // transcript + task ledger, in 
 let page = session.timeline(Some(last_seq));    // only events with seq > last_seq
 session.send_human("please run the tests")?;    // appends to human/inbox.jsonl
 session.request_stop()?;                        // touches stop
+
+// The same thing addressed from outside a session, which is what the console API and
+// `orbitd say` use: the channel resolution (ORBIT_HUMAN_DIR, else <home>/human/<id>/ for a
+// launched session, else <session>/human/) lives in one place.
+orbit_session::send_human(&home, "night-1", "use make -j4")?;
 ```
 
 `TimelineCache` wraps the same timeline with the `(len, mtime)` fingerprint the console and

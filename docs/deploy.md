@@ -236,6 +236,37 @@ spec:
 A Job finishes when every container terminates, which is why the done-file handshake above
 matters here too.
 
+## The console (optional)
+
+A session needs no console, and everything above works without one. The console is what turns
+"one container per session" into something a person can drive: a JSON API over the sessions on
+this machine, the browser UI as static files, and — if the deployment opts in — a launcher that
+starts the containers itself.
+
+```bash
+export ORBIT_CONSOLE_TOKEN="$(openssl rand -hex 32)"   # required; it refuses to start without
+ORBIT_LAUNCHER=none \
+  ORBIT_HOME=/var/lib/freeorbit \
+  ORBIT_UI_DIST=ui/dist \
+  orbitd-console                                          # listens on 127.0.0.1:18991
+```
+
+- **`ORBIT_LAUNCHER=none` is the read-only default**: list, read, message, stop — but
+  `POST /api/sessions` answers 501 and says why, so a console without a container runtime is
+  still useful (and the browser shows that sentence verbatim).
+- **`local`** starts the same two containers `container/run.sh` starts, through podman or
+  docker; **`k8s`** creates one Pod per session with `kubectl`. Both need a provider key they
+  can hand to the gateway and nowhere else: `ORBIT_LAUNCHER_KEY_SECRET` (preferred) or
+  `ORBIT_PROVIDER_KEY_FILE`.
+- **It holds no provider key itself** and decides nothing from model-written content; the
+  security model is [ADR 0006](adr/0006-console-control-plane.md) and the options are in
+  [console/README.md](../console/README.md) and [multi-user](multi-user.md).
+- **Kubernetes**: `deploy/console.yaml` is the Deployment, ServiceAccount and the minimal Role
+  (create/get/delete Pods in one namespace). It needs an image that contains the console and
+  `kubectl`; the workspace image does not.
+- The console is **single-replica by design**: `launches.jsonl` (who started what) lives on its
+  own volume, so two replicas would have two answers.
+
 ## podman, no cluster
 
 Two ways, both supported:

@@ -136,6 +136,53 @@ The pure kernel component still exists as a **test fixture**
 example of "MoonBit produces a component with zero imports that stock wasmtime can run",
 which is the measurement ADR 0001 rests on. It is not in the image.
 
+## The control plane: three doors, one data model
+
+The runtime has no interface of its own. `orbitd` runs one session and writes it to disk;
+everything that *drives* a session reads that directory and adds the one thing a file cannot:
+a way to talk back. There are three such doors, and they differ only in what they need to exist.
+
+| door | what it is | needs a service | can start a session |
+|---|---|---|---|
+| terminal | `orbitd run` and `watch` / `say` / `stop` | no — the files are enough | yes, `orbitd run` |
+| browser | `ui/`: one static ES module (MoonBit + luna) served by the console | yes: a console process and a token | yes, `POST /api/sessions` |
+| API | the console (`orbitd-console`), JSON over HTTP | yes: a console process and a token | yes, through a `Launcher` |
+
+The browser never touches the disk: it is bytes served from the console plus `fetch` calls to
+`/api/*`. The terminal never touches the network: it is the same binary that runs the session.
+That asymmetry is deliberate — a browser cannot be given a filesystem, and a machine with no
+daemon still needs a way to look at a run.
+
+**One data model.** A session is a directory (`$ORBIT_HOME/sessions/<id>/`) and one process
+owns it at a time (`flock`). Everyone who *displays* a session — the terminal door, the console
+API, the browser timeline — reads it through `orbit-session`, so a change to the displayed
+format is one change. The host has its own reader (`host/src/sessions.rs`) because it owns the
+writer side and the lock; the two must be kept in step, which is a known cost of the split
+rather than a fiction of a single parser. A session the console starts is still that directory
+plus a record of who started it — the launcher does not invent a second kind of session.
+
+**Who writes what.** Every file has exactly one writer, and the writers fall into two classes:
+the people-side (trusted input to the agent) and the agent-side (untrusted content for a
+person).
+
+| file | writer | read by | is it evidence? |
+|---|---|---|---|
+| `transcript.json` | the model (it reads it back each turn) | the model | no — the model's own memory |
+| `human/inbox.jsonl` | a person: the console API or `orbitd say` | the host, read-only mounted into the agent | yes — the model cannot write it |
+| `stop` | a person: the console or `orbitd stop` | the host | yes |
+| `meta.json`, `log/` | the host | the console, `orbitd show` | display only |
+| `exec.jsonl` | the host, chained | `orbitd watch`, the console, `orbitd-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
+| `usage.jsonl` | the gateway, chained | `orbitd-audit`, the console's quotas | yes, outside the sandbox's reach |
+| `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — who started and stopped what |
+
+**One resolution for the human side.** A launched session mounts its human directory read-only
+at `/human`; a session started by hand keeps it under its own directory. Both are chosen by
+`orbit_session::human_inbox_for` (deployment override, else the launched shape, else the
+session default), because the three doors used to disagree about it and a message could land in
+a file nobody read. [ADR 0006](adr/0006-console-control-plane.md) has the reasoning; the
+deployment shapes — `none`, `local`, `k8s` — are in the console's own
+[README](../console/README.md) and [deploying](deploy.md#the-console-optional).
+
 ## The contract
 
 `kernel/wit-agent/world.wit` is the only contract that matters:
