@@ -159,6 +159,12 @@ node2=$TMP/node2 && mkdir -p "$node2"
 check "adopt unpacks the session" "demo" "$(cd "$node2" && ORBIT_HOME="$node2/.orbit" "$ORBITD" sessions | cut -f1)"
 check "the adopted transcript is intact" "yes" \
   "$([ -s "$node2/.orbit/sessions/demo/transcript.json" ] && echo yes || echo no)"
+# The record travels with the bundle, so the node that receives it can still answer which
+# loop ran the session and which bytes that was.
+check "the adopted record keeps the harness that ran it" "minimal" \
+  "$(cd "$node2" && ORBIT_HOME="$node2/.orbit" "$ORBITD" show demo | jq -r .harness)"
+check "the adopted record keeps the component digest" "$(sha256sum "$AGENT" | cut -d' ' -f1)" \
+  "$(cd "$node2" && ORBIT_HOME="$node2/.orbit" "$ORBITD" show demo | jq -r .component_sha256)"
 
 # a damaged bundle must be refused, not half-unpacked
 head -c 40 "$TMP/demo.orbitpack" > "$TMP/bad.orbitpack"

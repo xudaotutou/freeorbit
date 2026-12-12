@@ -258,6 +258,8 @@ fn persist_meta(state: &HostState, status: &str, summary: Option<&str>) {
         } else {
             None
         },
+        harness: carried.harness.clone(),
+        component_sha256: carried.component_sha256.clone(),
     };
     // A sub-agent's record can be settled by a cancel on another thread while this write is
     // in flight; `write_agent_meta` serialises the two on the settlement lock and lets the
@@ -1648,6 +1650,15 @@ pub async fn run_subagent(
     // session path is relative and an id lookup would miss the record `spawn_agent` wrote.
     let carried = crate::tasks::meta_at(&dir)
         .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
+    let sha256 = parts
+        .harnesses
+        .iter()
+        .find(|h| h.name == harness)
+        .map(|h| h.sha256.clone())
+        .unwrap_or_default();
+    let mut carried = carried;
+    carried.harness = Some(harness.clone());
+    carried.component_sha256 = Some(sha256);
     let mut state = state_for(
         dir,
         session.clone(),
@@ -1736,6 +1747,10 @@ pub struct Runtime {
     component: Component,
     /// Every loop the model may name, by that name. Always contains the run's own.
     components: std::sync::Arc<std::collections::HashMap<String, Component>>,
+    /// The digest of the run's own component.
+    component_sha256: String,
+    /// The name the run's own component is offered under (`minimal` unless renamed).
+    default_harness: String,
     /// The same set in the order the operator listed it, with the hint the model reads.
     harnesses: Vec<AgentHarness>,
     linker: Linker<HostState>,
@@ -1743,14 +1758,33 @@ pub struct Runtime {
     allow_subagents: bool,
 }
 
-/// The name of the loop the run starts with, and the only one that always exists.
+/// The name of the loop the run starts with, and the only one that always exists. An
+/// operator may rename it with `ORBIT_HARNESS_NAME` when the component they start with is not
+/// the minimal harness (the experiment runner does this for the `plan` arm).
 pub const DEFAULT_HARNESS: &str = "minimal";
+
+fn default_harness_name() -> Result<String> {
+    let name = std::env::var("ORBIT_HARNESS_NAME").unwrap_or_else(|_| DEFAULT_HARNESS.to_string());
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(anyhow!("ORBIT_HARNESS_NAME is empty"));
+    }
+    if name.contains(',') || name.contains('=') {
+        return Err(anyhow!(
+            "ORBIT_HARNESS_NAME must not contain ',' or '=' (got {name:?})"
+        ));
+    }
+    Ok(name)
+}
 
 /// What a harness is called and what the model is told about it.
 #[derive(Debug, Clone)]
 pub struct AgentHarness {
     pub name: String,
     pub hint: String,
+    /// The digest of the component bytes this name loads. Recorded in every session it runs
+    /// and printed by `doctor`, so "which loop ran this" has an answer with a hash in it.
+    pub sha256: String,
 }
 
 /// One line the model reads before choosing a loop. It describes the loop, not a workflow
@@ -1771,17 +1805,18 @@ fn harness_hint(name: &str) -> &'static str {
 fn load_harnesses(
     engine: &Engine,
     default_path: &Path,
+    default_name: &str,
 ) -> Result<(
     std::collections::HashMap<String, Component>,
     Vec<AgentHarness>,
 )> {
     let mut specs: Vec<(String, std::path::PathBuf)> =
-        vec![(DEFAULT_HARNESS.to_string(), default_path.to_path_buf())];
+        vec![(default_name.to_string(), default_path.to_path_buf())];
     if let Some(raw) = std::env::var_os("ORBIT_HARNESSES") {
         for entry in raw.to_string_lossy().split(',').map(str::trim).filter(|e| !e.is_empty()) {
             let (name, path) = match entry.split_once('=') {
                 Some((name, path)) => (name.trim().to_string(), std::path::PathBuf::from(path.trim())),
-                None => (DEFAULT_HARNESS.to_string(), std::path::PathBuf::from(entry)),
+                None => (default_name.to_string(), std::path::PathBuf::from(entry)),
             };
             if name.is_empty() {
                 return Err(anyhow!("ORBIT_HARNESSES has an entry with no name: {entry}"));
@@ -1801,9 +1836,12 @@ fn load_harnesses(
         let component = Component::from_file(engine, &path).map_err(|e| {
             anyhow!("loading the \"{name}\" harness at {}: {e}", path.display())
         })?;
+        let sha256 = component_sha256(&path)
+            .map_err(|e| anyhow!("hashing the \"{name}\" harness at {}: {e}", path.display()))?;
         listed.push(AgentHarness {
             name: name.clone(),
             hint: harness_hint(&name).to_string(),
+            sha256,
         });
         components.insert(name, component);
     }
@@ -1819,17 +1857,27 @@ impl Runtime {
         let component = Component::from_file(&engine, component_path).map_err(|e| {
             anyhow!("loading the agent component at {}: {e}", component_path.display())
         })?;
-        let (components, harnesses) = load_harnesses(&engine, component_path)?;
+        let default_harness = default_harness_name()?;
+        let component_sha256 = component_sha256(component_path)
+            .map_err(|e| anyhow!("hashing the agent component: {e}"))?;
+        let (components, harnesses) = load_harnesses(&engine, component_path, &default_harness)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
         bindings::OrbitAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
         Ok(Self {
             engine,
             component,
             components: std::sync::Arc::new(components),
+            component_sha256,
+            default_harness,
             harnesses,
             linker,
             allow_subagents,
         })
+    }
+
+    /// The name the run's own component is offered under.
+    pub fn default_harness(&self) -> &str {
+        &self.default_harness
     }
 
     /// The harness names this run offers, in the order the operator listed them.
@@ -1894,6 +1942,10 @@ impl Runtime {
             .unwrap_or_else(|| crate::sessions::Meta::new(&session_id, &task));
         carried.task = task.clone();
         carried.finished = None;
+        // Which loop approached this session, and which bytes that was: the record answers
+        // both, and a resume records the loop it was resumed with.
+        carried.harness = Some(self.default_harness.clone());
+        carried.component_sha256 = Some(self.component_sha256.clone());
         let settings = settings_for(self.allow_subagents, &self.harnesses);
         // What earlier runs of this session already spent counts against the same ceiling:
         // a restart must not refresh a budget.

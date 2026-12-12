@@ -311,6 +311,18 @@ MOCK
   ledger="$workplan/.orbit/sessions/plan/log/tasks/index.jsonl"
   check "the ledger records which harness ran the plan child" "plan" \
     "$(jq -r 'select(.event == "start" and .kind == "agent") | .harness' "$ledger" | head -1)"
+  # the record names the loop and its digest: evidence, not a label
+  parentmeta="$workplan/.orbit/sessions/plan/meta.json"
+  check "the session record names its harness" "minimal" "$(jq -r .harness "$parentmeta")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    check "the session record carries the component digest" "$(sha256sum "$AGENT" | cut -d' ' -f1)" \
+      "$(jq -r .component_sha256 "$parentmeta")"
+    check "a plan child's record carries the plan component's digest" \
+      "$(sha256sum "$PLAN" | cut -d' ' -f1)" "$(jq -r .component_sha256 "$planmeta")"
+  fi
+  check "a plan child's record names the plan harness" "plan" "$(jq -r .harness "$planmeta")"
+  check "a minimal child's record names the minimal harness" "minimal" "$(jq -r .harness "$minimalmeta")"
+
   # the same binary, loading neither: only the run's own loop exists
   oneprompt=$(cd "$workplan" && ORBIT_AGENT_COMPONENT="$AGENT" "$ORBITD" prompt --allow-subagents 2>/dev/null)
   case $oneprompt in

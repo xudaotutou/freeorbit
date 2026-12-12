@@ -294,7 +294,10 @@ Which harness approaches a subtask is the **model's** decision, made when it del
 - the host loads each component with the **same linker**, so a harness has the same seven
   imports and no WASI; the tree budget, the credential boundary and the ledger are runtime
   properties that no choice of loop can change;
-- `log/tasks/index.jsonl` records which harness ran which subtask.
+- `log/tasks/index.jsonl` records which harness ran which subtask, and every `meta.json`
+  (the root's and each sub-agent's) carries `harness` plus `component_sha256`: the loop's
+  name and the digest of the bytes that ran it. Recorded is not pinned — only
+  `ORBIT_AGENT_SHA256` pins the run's own component.
 
 The root session's harness is the component the run was started with (`minimal`). Each level
 chooses for the next; the rule is recursive and every edge is recorded. [ADR

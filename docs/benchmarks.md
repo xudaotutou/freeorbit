@@ -73,3 +73,29 @@ python3 bench/report.py bench/results.jsonl > bench/REPORT.md
 The raw rows are in [bench/results.jsonl](../bench/results.jsonl) and the generated report in
 [bench/REPORT.md](../bench/REPORT.md); overhead numbers in [bench/overhead.txt](../bench/overhead.txt).
 
+## Harness arms: the experiment this feature exists for
+
+Everything above measures the **minimal** loop. The harness set ([ADR
+0008](adr/0008-harness-selection.md)) exists to test a different claim: a model that chooses
+how a subtask is approached beats a loop fixed before the task.
+
+```
+minimal  the run's own loop, no delegation
+plan     the planning policy as the root loop, no delegation
+chosen   minimal root, sub-agents on, plan offered; one line tells the model it may delegate
+```
+
+`bench/harness-arms.sh` runs the three arms over the same tasks and model; its rows carry the
+session's `harness`, its `component_sha256`, how many subtasks the model delegated and to
+which loops. `bench/arms_report.py` turns that into a table.
+
+```bash
+ORBIT_API_KEY=... ORBIT_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
+python3 bench/arms_report.py bench/arms.jsonl > bench/ARMS.md
+```
+
+**Status: designed, not measured.** The three arms and the runner exist; running them needs a
+frontier model, and no number is published here until one is. The honest expectation from
+Freehand's ablation is that the fixed-plan arm costs more at equal accuracy on short tasks,
+and that the interesting question is *when* the chosen arm delegates — `delegated` and
+`child loops` are the columns to read first.

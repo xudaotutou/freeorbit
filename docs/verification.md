@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 785 shell checks + 207 Rust tests, all offline
+make check   # 810 shell checks + 207 Rust tests, all offline
 ```
 
 - **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -11,7 +11,7 @@ make check   # 785 shell checks + 207 Rust tests, all offline
   clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
   rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
   budget stops, session resume, `ship`/`adopt` between two nodes.
-- **156 host checks**, including 41 cancellation checks: the guest loop really runs commands,
+- **161 host checks**, including 41 cancellation checks: the guest loop really runs commands,
   its output reaches the transcript the guest keeps, a prose reply is rejected inside the loop
   and the loop continues, the meter charges reported usage, a turn-budget stop is a typed
   failure, a batch of two 1 s commands finishes in ~1.15 s with both results in one turn, a
@@ -36,6 +36,14 @@ make check   # 785 shell checks + 207 Rust tests, all offline
   (`ORBIT_HARNESSES`), proves both loops run in one session with the same seven imports,
   proves each child's prompt describes the loop it actually runs, that the task ledger records
   which harness ran which subtask, and that a run without the variable offers only its own loop.
+  The session records are checked too: the root names `minimal`, each child names its own
+  harness, and each `component_sha256` equals the digest of the component file that ran.
+
+- **18 harness-conformance checks**: the same script runs against both shipped loops and
+  asserts the runtime's promises hold on either — the status footer the prompt promises, the
+  human channel, the terminal `done`, the record naming the loop, the ceiling stopping it, and
+  a prompt that describes the policy it actually runs (plus the plan checkpoint landing on its
+  cadence and not on the minimal loop).
 
 - **30 capability checks**: the boundary is measured, not assumed — a command under a
   different identity cannot read the provider key or another session's state, a closed

@@ -21,6 +21,11 @@ AGENT_WIT := kernel/wit-agent
 PLAN_CORE := $(DIST)/orbit-harness-plan.core.wasm
 PLAN_COMPONENT := $(DIST)/orbit-harness-plan.component.wasm
 PLAN_WASM := kernel/_build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
+# The console's own target directories, on the persistent disk rather than /tmp: a /tmp
+# target directory is lost when the machine or container restarts, which turns the next
+# build into a cold one (94 s measured). Override to keep several checkouts apart.
+CONSOLE_TARGET ?= $(HOME)/.cache/freeorbit/target-console
+CONSOLE_MUSL_TARGET ?= $(HOME)/.cache/freeorbit/target-console-musl
 
 .PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened
 
@@ -77,6 +82,7 @@ check: kernel gateway audit mcp
 	@sh tests/workspace_tests.sh
 	@sh tests/isolation_tests.sh
 	@sh tests/capability_tests.sh
+	@sh tests/harness_conformance.sh
 	@sh tests/exec_log_tests.sh
 	@$(MAKE) --no-print-directory mcp-test
 	@$(MAKE) --no-print-directory audit-test
@@ -134,24 +140,39 @@ session-test:
 # The console control plane (ADR 0006): a read-mostly JSON API over the same session reader
 # the host uses, plus the static UI. It holds no provider key and refuses to start without
 # ORBIT_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ build.
-.PHONY: console console-test console-musl
+#
+# The release profile carries LTO and `codegen-units = 1`, so a release relink costs ~40 s
+# (measured) even when one line changed: that is the shipping build, not the inner loop.
+# Use `console-check` while editing and `console-dev` when a debug binary is needed.
+.PHONY: console console-dev console-check console-test console-musl
 
 console:
-	cd console && CARGO_TARGET_DIR=/tmp/tgt-console cargo build --release
-	@printf 'built /tmp/tgt-console/release/orbitd-console (%s bytes)\n' \
-		"$$(wc -c < /tmp/tgt-console/release/orbitd-console | tr -d ' ')"
+	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo build --release
+	@printf 'built $(CONSOLE_TARGET)/release/orbitd-console (%s bytes)\n' \
+		"$$(wc -c < $(CONSOLE_TARGET)/release/orbitd-console | tr -d ' ')"
+
+# The development loop: type-check the API without linking it. Sub-second after the first
+# run, so it is cheap enough to run after every edit.
+console-check:
+	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo check
+
+# A debug binary for running the service by hand: no LTO, no codegen-units=1.
+console-dev:
+	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo build
+	@printf 'built $(CONSOLE_TARGET)/debug/orbitd-console (%s bytes)\n' \
+		"$$(wc -c < $(CONSOLE_TARGET)/debug/orbitd-console | tr -d ' ')"
 
 console-test:
-	cd console && CARGO_TARGET_DIR=/tmp/tgt-console cargo test
+	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo test
 
 # The same static-Linux promise as host-musl. The dependency tree is pure Rust, so this needs
 # no OpenSSL and no C library beyond the linker.
 console-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
-	cd console && CARGO_TARGET_DIR=/tmp/tgt-console-musl \
+	cd console && CARGO_TARGET_DIR=$(CONSOLE_MUSL_TARGET) \
 		cargo build --release --target $(MUSL_TARGET)
-	@printf 'built /tmp/tgt-console-musl/$(MUSL_TARGET)/release/orbitd-console (%s bytes, static)\n' \
-		"$$(wc -c < /tmp/tgt-console-musl/$(MUSL_TARGET)/release/orbitd-console | tr -d ' ')"
+	@printf 'built $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/orbitd-console (%s bytes, static)\n' \
+		"$$(wc -c < $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/orbitd-console | tr -d ' ')"
 
 # Real-model smoke test: skipped unless ORBIT_API_KEY (and ORBIT_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.

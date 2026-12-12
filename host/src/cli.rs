@@ -623,11 +623,7 @@ async fn doctor() -> Result<()> {
     println!("workdir:   {}", std::env::var("ORBIT_WORKDIR").unwrap_or_else(|_| ".".into()));
     let rt = runtime(false)?;
     let harnesses = rt.harness_names();
-    println!(
-        "harnesses: {} (default: {})",
-        harnesses.join(", "),
-        crate::agent_host::DEFAULT_HARNESS
-    );
+    println!("harnesses: {} (default: {})", harnesses.join(", "), rt.default_harness());
     println!("protocol:  {}", rt.version().await?);
     if let Ok(client) = crate::llm::Client::from_env() {
         println!(

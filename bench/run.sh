@@ -37,6 +37,14 @@ if [ "$config" = "fixed30" ]; then
 $prompt"
 fi
 
+# An arm may prepend instructions of its own (the harness-selection arms do: one arm tells
+# the model that delegating to another loop is allowed). The task text stays last.
+if [ -n "${BENCH_PROMPT_PREFIX:-}" ]; then
+  prompt="$BENCH_PROMPT_PREFIX
+
+$prompt"
+fi
+
 started=$(date +%s%N)
 rc=0
 ORBIT_HOME="$work/.orbit" \
@@ -44,7 +52,8 @@ ORBIT_WORKDIR="$work" \
 ORBIT_AGENT_COMPONENT="$BENCH_COMPONENT" \
 ORBIT_MAX_TURNS="$max_turns" \
 ORBIT_LLM_RETRIES="${ORBIT_LLM_RETRIES:-2}" \
-  "$BENCH_BIN" run --session bench "$prompt" > "$work/agent.out" 2> "$work/agent.err" || rc=$?
+  "$BENCH_BIN" run --session bench ${BENCH_RUN_ARGS:-} "$prompt" \
+    > "$work/agent.out" 2> "$work/agent.err" || rc=$?
 finished=$(date +%s%N)
 wall_ms=$(( (finished - started) / 1000000 ))
 
@@ -61,15 +70,20 @@ try:
 except Exception:
     m = {}
 print(m.get("turns", 0), m.get("in_tokens", 0), m.get("out_tokens", 0),
-      m.get("cost_usd", 0), m.get("status", "missing"))
+      m.get("cost_usd", 0), m.get("status", "missing"),
+      m.get("harness", ""), m.get("component_sha256", ""))
 ' "$meta")
   set -- $stats
-  turns=$1; in_tokens=$2; out_tokens=$3; cost=$4; status=$5
+  turns=$1; in_tokens=$2; out_tokens=$3; cost=$4; status=$5; harness=$6; component_sha=$7
 fi
 
-python3 - "$config" "$task" "$round" "$ok" "$rc" "$wall_ms" "$turns" "$in_tokens" "$out_tokens" "$cost" "$status" >> "$out" <<'PY'
+delegated=$(find "$work/.orbit/sessions/bench/agents" -name meta.json 2>/dev/null | wc -l | tr -d ' ')
+child_harnesses=$(find "$work/.orbit/sessions/bench/agents" -name meta.json 2>/dev/null -exec   python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("harness","?"))' {} \; 2>/dev/null   | sort | uniq -c | tr '\n' ';')
+
+python3 - "$config" "$task" "$round" "$ok" "$rc" "$wall_ms" "$turns" "$in_tokens" "$out_tokens" "$cost" "$status" "$harness" "$component_sha" "$delegated" "$child_harnesses" >> "$out" <<'PY'
 import json, sys
-config, task, round_, ok, rc, wall_ms, turns, in_tok, out_tok, cost, status = sys.argv[1:12]
+(config, task, round_, ok, rc, wall_ms, turns, in_tok, out_tok, cost, status,
+ harness, component_sha, delegated, child_harnesses) = sys.argv[1:16]
 print(json.dumps({
     "config": config,
     "task": task,
@@ -82,6 +96,10 @@ print(json.dumps({
     "out_tokens": int(out_tok),
     "cost_usd_reported": float(cost),
     "status": status,
+    "harness": harness,
+    "component_sha256": component_sha,
+    "delegated": int(delegated),
+    "child_harnesses": child_harnesses,
 }))
 PY
 

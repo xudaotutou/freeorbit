@@ -49,6 +49,7 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 | `make host` | builds `orbitd` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
 | `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`dist/`, `tests/fixtures/`) | moon, wasm-tools |
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
+| `make console-check` / `make console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `make console` costs ~40 s | cargo |
 | `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
 | `make ui` / `make ui-check` | builds / type-checks the browser bundle | moon (JS target) |
 | `make gateway` | the static MoonBit gateway binary | moon (native) + gcc/ar |

@@ -99,6 +99,12 @@ pub struct Meta {
     pub started: String,
     /// When it last reached a terminal status.
     pub finished: Option<String>,
+    /// Which harness (agent loop) ran it. Recorded by the host when the session starts, so
+    /// a record answers "what approached this task", not only "what did it spend".
+    pub harness: Option<String>,
+    /// The digest of that harness's component bytes. The pin (`ORBIT_AGENT_SHA256`) is an
+    /// operator's promise; this is what actually ran, and it is what an audit needs.
+    pub component_sha256: Option<String>,
 }
 
 impl Meta {
@@ -115,6 +121,8 @@ impl Meta {
             summary: None,
             started: now_iso(),
             finished: None,
+            harness: None,
+            component_sha256: None,
         }
     }
 
@@ -138,6 +146,8 @@ impl Meta {
                 .map(|s| s.to_string())
                 .unwrap_or_else(now_iso),
             finished: v["finished"].as_str().map(|s| s.to_string()),
+            harness: v["harness"].as_str().map(|s| s.to_string()),
+            component_sha256: v["component_sha256"].as_str().map(|s| s.to_string()),
         })
     }
 
@@ -155,6 +165,8 @@ impl Meta {
             "summary": self.summary,
             "started": self.started,
             "finished": self.finished,
+            "harness": self.harness,
+            "component_sha256": self.component_sha256,
         });
         write_atomic(&dir.join("meta.json"), value.to_string().as_bytes())
     }

@@ -469,7 +469,17 @@ impl Tasks {
         // cannot be corrected by a cancel that only rewrites an existing one. Writing it
         // here (synchronously, with the task the person gave the agent) means the record is
         // readable for exactly as long as the handle in the table is.
-        if let Err(e) = crate::sessions::Meta::new(&session, &task).write(&dir) {
+        let mut meta = crate::sessions::Meta::new(&session, &task);
+        meta.harness = Some(harness.clone());
+        meta.component_sha256 = Some(
+            self.parts
+                .harnesses
+                .iter()
+                .find(|h| h.name == harness)
+                .map(|h| h.sha256.clone())
+                .unwrap_or_default(),
+        );
+        if let Err(e) = meta.write(&dir) {
             eprintln!("orbitd: could not write the sub-agent's meta.json: {e}");
         }
 

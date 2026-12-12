@@ -2,7 +2,10 @@
 
 ## Development loop
 
-Keep the loop local and cheap; CI is a gate, not a build farm.
+Keep the loop local and cheap; CI is a gate, not a build farm. The console is the one crate
+whose release profile carries LTO and `codegen-units = 1` (a ~40 s relink after a one-line
+change), so it has its own inner loop: edit with `make console-check`, and build a release
+binary only when you need one.
 
 ```bash
 make check        # build the components + every offline check (~1 min, no key, no network)
@@ -12,7 +15,9 @@ make host-musl    # the static musl binary that ships
 make gateway      # the credential gateway, static (MoonBit native; needs gcc + ar)
 make bindings     # regenerate kernel/gen + kernel/gen-agent after editing the WIT
 
-make console      # the control-plane API (glibc, for local work)
+make console-check # type-check the control-plane API: the inner loop, sub-second once warm
+make console      # the control-plane API, release with LTO (glibc, for local work)
+make console-dev  # the same, debug: when you need a binary to run by hand
 make console-musl # the same, static, for the console image
 make ui           # build the browser UI into ui/dist (MoonBit -> one ES module)
 make ui-check     # type-check the UI without building it

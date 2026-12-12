@@ -85,3 +85,12 @@ hands it to `bash -lc` and its `env`.
    ADR 0007 apply again, and the answer is a policy, not a flag.
 3. Evidence that model-chosen harnesses do not beat a fixed one on score or cost: then the
    set collapses to one loop and this ADR is revised with the measurement, not defended.
+
+## Update (v0.16.0 — digests recorded)
+
+The decision above said "no per-harness digest pin yet", and named recording the digest as
+the next step. That step is done: every session record (`meta.json`, root and sub-agent)
+carries `harness` and `component_sha256`, so a record answers *which loop* and *which bytes*
+without trusting a label. Nothing was pinned: `ORBIT_AGENT_SHA256` still only pins the run's
+own component, and a second harness is loaded on the operator's word. The distinction the
+audit depends on — recorded is not the same as pinned — is now the honest one to state.
